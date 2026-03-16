@@ -68,9 +68,14 @@ impl StorageLayout {
     }
 }
 
-/// Compute project_hash from project_path: replace `/` with `-`.
+/// Compute project_hash from project_path: replace `/` and ` ` with `-`
+/// to match Claude Code's directory encoding under ~/.claude/projects/.
 pub fn project_hash(project_path: &str) -> String {
-    project_path.replace('/', "-").trim_start_matches('-').to_string()
+    project_path
+        .replace('/', "-")
+        .replace(' ', "-")
+        .trim_start_matches('-')
+        .to_string()
 }
 
 fn dirs_home() -> Option<PathBuf> {
@@ -85,6 +90,11 @@ mod tests {
     fn test_project_hash() {
         assert_eq!(project_hash("/home/user/project"), "home-user-project");
         assert_eq!(project_hash("/Users/example/code/chronicle"), "Users-example-code-chronicle");
+        // Spaces are encoded as hyphens, matching Claude Code's encoding
+        assert_eq!(
+            project_hash("/Users/example/Downloads/chronicle 4"),
+            "Users-example-Downloads-chronicle-4"
+        );
     }
 
     #[test]

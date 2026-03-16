@@ -1,7 +1,7 @@
 mod ingest;
 mod server;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
 use uuid::Uuid;
@@ -120,6 +120,8 @@ fn claude_projects_dir(project_path: &str) -> PathBuf {
 }
 
 /// Find all Claude Code project directories under ~/.claude/projects/
+/// Extracts the real project path from the `cwd` field in JSONL files
+/// rather than trying to reverse the hash encoding (which is lossy).
 fn all_project_dirs() -> Result<Vec<(String, PathBuf)>, Box<dyn std::error::Error>> {
     let home = std::env::var("HOME")?;
     let projects_dir = PathBuf::from(&home).join(".claude").join("projects");
@@ -132,13 +134,45 @@ fn all_project_dirs() -> Result<Vec<(String, PathBuf)>, Box<dyn std::error::Erro
     for entry in std::fs::read_dir(&projects_dir)? {
         let entry = entry?;
         if entry.file_type()?.is_dir() {
-            let dir_name = entry.file_name().to_string_lossy().to_string();
-            // Reconstruct project path from encoded name
-            let project_path = format!("/{}", dir_name.replace('-', "/"));
-            results.push((project_path, entry.path()));
+            // Extract real cwd from the first JSONL file in this directory
+            if let Some(project_path) = extract_cwd_from_dir(&entry.path()) {
+                results.push((project_path, entry.path()));
+            }
         }
     }
     Ok(results)
+}
+
+/// Read the first line with a `cwd` field from any JSONL file in the directory.
+fn extract_cwd_from_dir(dir: &Path) -> Option<String> {
+    let mut jsonl_files: Vec<_> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.path()
+                .extension()
+                .and_then(|ext| ext.to_str())
+                == Some("jsonl")
+        })
+        .collect();
+    jsonl_files.sort_by_key(|e| e.file_name());
+
+    for entry in jsonl_files {
+        if let Ok(file) = std::fs::File::open(entry.path()) {
+            use std::io::{BufRead, BufReader};
+            let reader = BufReader::new(file);
+            for line in reader.lines().take(20) {
+                if let Ok(line) = line {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+                        if let Some(cwd) = v.get("cwd").and_then(|c| c.as_str()) {
+                            return Some(cwd.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 // ─── Commands ───────────────────────────────────────────────

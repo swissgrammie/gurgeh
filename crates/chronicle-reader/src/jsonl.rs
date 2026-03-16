@@ -105,11 +105,14 @@ fn parse_raw_record(line: &str, line_num: usize) -> Result<RawRecord> {
         })?
         .to_string();
 
-    // Skip progress records
-    if record_type == "progress" {
+    // Skip record types that don't carry conversation data or timestamps
+    if matches!(
+        record_type.as_str(),
+        "progress" | "file-history-snapshot" | "last-prompt"
+    ) {
         return Err(ReaderError::MissingField {
             line: line_num,
-            field: "__skip_progress__".to_string(),
+            field: "__skip_non_conversation__".to_string(),
         });
     }
 
