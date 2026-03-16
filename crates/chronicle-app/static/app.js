@@ -649,13 +649,34 @@
     }
   });
 
-  // Task 2.5–2.9 will replace this with the full run detail
+  // ── Run Detail Page (Tasks 2.5–2.9) ─────────────
+  const runDetail = {
+    run: null,
+    sessions: [],
+    hotFiles: [],
+    failing: [],
+    dirTree: [],
+  };
+
   route('/runs/:id', async (params) => {
     state.currentPage = 'run';
     showLoading();
 
     try {
-      const run = await api.get(`/runs/${params.id}`);
+      // Fetch run and supporting data in parallel
+      const [run, sessions, hotFiles, failing, dirTree] = await Promise.all([
+        api.get(`/runs/${params.id}`),
+        api.get(`/runs/${params.id}/sessions`),
+        api.get(`/runs/${params.id}/hot-files`),
+        api.get(`/runs/${params.id}/failing`),
+        api.get(`/runs/${params.id}/directory-tree`),
+      ]);
+
+      runDetail.run = run;
+      runDetail.sessions = sessions;
+      runDetail.hotFiles = hotFiles;
+      runDetail.failing = failing;
+      runDetail.dirTree = dirTree;
 
       setBreadcrumb([
         { text: 'Runs', href: '#/' },
@@ -670,41 +691,25 @@
         { label: 'Diff' },
       ];
 
-      let currentTab = 0;
-
       function renderTab(index) {
-        currentTab = index;
         setTabBar(tabs, index, renderTab);
-
         const content = el('div', { className: 'mt-16' });
 
         switch (index) {
-          case 0: // Overview
-            content.appendChild(renderRunOverview(run));
+          case 0:
+            content.appendChild(renderRunOverview(run, sessions, hotFiles, failing));
             break;
-          case 1: // Timeline
-            content.appendChild(
-              el('div', { className: 'empty-state' },
-                el('p', null, 'Timeline view — coming soon'))
-            );
+          case 1:
+            content.appendChild(renderTimeline(run, sessions));
             break;
-          case 2: // Changes
-            content.appendChild(
-              el('div', { className: 'empty-state' },
-                el('p', null, 'Changes view — coming soon'))
-            );
+          case 2:
+            content.appendChild(renderChanges(run, dirTree));
             break;
-          case 3: // Conversation
-            content.appendChild(
-              el('div', { className: 'empty-state' },
-                el('p', null, 'Conversation view — coming soon'))
-            );
+          case 3:
+            content.appendChild(renderConversation(run, sessions));
             break;
-          case 4: // Diff
-            content.appendChild(
-              el('div', { className: 'empty-state' },
-                el('p', null, 'Diff view — coming soon'))
-            );
+          case 4:
+            content.appendChild(renderDiffTab(run, params.id));
             break;
         }
 
@@ -719,28 +724,56 @@
     }
   });
 
-  function renderRunOverview(run) {
+  // ── Overview Tab (Task 2.5) ─────────────────────
+  function renderRunOverview(run, sessions, hotFiles, failing) {
     const frag = el('div', { className: 'flex flex-col gap-16' });
-
-    // Outcome summary
     const stats = run.stats || {};
-    const outcomeCard = el('div', { className: 'card' },
+    const outcomeType = formatOutcomeType(run.outcome);
+    const passed = stats.sessions_passed || 0;
+    const failed = stats.sessions_failed || 0;
+    const incomplete = stats.sessions_incomplete || 0;
+    const total = passed + failed + incomplete;
+
+    // Outcome bar — visual pass/fail proportions
+    const outcomeCard = el('div', { className: 'card' });
+    outcomeCard.appendChild(
       el('div', { className: 'flex items-center justify-between mb-8' },
         el('strong', null, 'Outcome'),
-        outcomeBadge(
-          run.outcome?.type || formatOutcomeType(run.outcome),
-          stats.sessions_passed || 0,
-          stats.sessions_failed || 0
-        )
-      ),
-      el('div', { className: 'flex gap-16 text-secondary', style: 'font-size:12px' },
+        outcomeBadge(outcomeType, passed, failed)
+      )
+    );
+
+    if (total > 0) {
+      const bar = el('div', { style: 'display:flex;height:8px;border-radius:4px;overflow:hidden;background:var(--bg-code);margin-bottom:8px' });
+      if (passed > 0) {
+        bar.appendChild(el('div', { style: `width:${(passed / total) * 100}%;background:var(--heat-created)` }));
+      }
+      if (failed > 0) {
+        bar.appendChild(el('div', { style: `width:${(failed / total) * 100}%;background:var(--heat-deleted)` }));
+      }
+      if (incomplete > 0) {
+        bar.appendChild(el('div', { style: `width:${(incomplete / total) * 100}%;background:var(--heat-modified)` }));
+      }
+      outcomeCard.appendChild(bar);
+
+      const legend = el('div', { className: 'flex gap-12', style: 'font-size:12px' });
+      if (passed > 0) legend.appendChild(el('span', { className: 'text-green' }, `${passed} passed`));
+      if (failed > 0) legend.appendChild(el('span', { className: 'text-red' }, `${failed} failed`));
+      if (incomplete > 0) legend.appendChild(el('span', { className: 'text-amber' }, `${incomplete} incomplete`));
+      outcomeCard.appendChild(legend);
+    }
+
+    // Aggregate stats
+    outcomeCard.appendChild(
+      el('div', { className: 'flex gap-16 text-secondary mt-8', style: 'font-size:12px' },
         el('span', null, `${run.session_ids?.length || 0} sessions`),
         el('span', null, `${stats.total_files_changed || 0} files`),
-        el('span', null,
-          `+${stats.total_lines_added || 0} -${stats.total_lines_removed || 0}`),
+        el('span', null, `+${stats.total_lines_added || 0} -${stats.total_lines_removed || 0}`),
         el('span', null, formatDuration(run.duration_seconds || 0)),
-        el('span', null,
-          `${((stats.total_tokens_in || 0) / 1000).toFixed(0)}k in / ${((stats.total_tokens_out || 0) / 1000).toFixed(0)}k out`)
+        stats.total_tokens_in
+          ? el('span', null,
+              `${Math.round((stats.total_tokens_in || 0) / 1000)}k / ${Math.round((stats.total_tokens_out || 0) / 1000)}k tokens`)
+          : null
       )
     );
     frag.appendChild(outcomeCard);
@@ -749,7 +782,7 @@
     if (run.unexplained_files?.length) {
       const banner = el('div', { className: 'banner banner-warn' },
         el('strong', null,
-          `${run.unexplained_files.length} unexplained file${run.unexplained_files.length > 1 ? 's' : ''}`),
+          `${run.unexplained_files.length} unexplained file${run.unexplained_files.length > 1 ? 's' : ''} — changes not discussed in conversation`),
         el('div', { className: 'mt-8', style: 'font-size:12px' },
           run.unexplained_files.map((f) =>
             el('div', { className: 'mono' }, f)
@@ -757,6 +790,99 @@
         )
       );
       frag.appendChild(banner);
+    }
+
+    // Hot files (touched by 3+ sessions)
+    if (hotFiles.length > 0) {
+      const hotCard = el('div', { className: 'card' },
+        el('div', { className: 'flex items-center gap-8 mb-8' },
+          el('strong', null, 'Hot Files'),
+          el('span', { className: 'badge badge-warn' }, `${hotFiles.length} files touched 3+ times`)
+        )
+      );
+      const table = el('div', { style: 'font-size:12px' });
+      hotFiles.forEach((f) => {
+        table.appendChild(
+          el('div', { className: 'flex items-center justify-between', style: 'padding:4px 0;border-bottom:var(--border-width) solid var(--border)' },
+            el('span', { className: 'mono truncate', style: 'flex:1' }, f.path),
+            el('span', { className: 'text-amber', style: 'margin-left:12px;white-space:nowrap' },
+              `${f.touch_count}× · +${f.lines_added} -${f.lines_removed}`)
+          )
+        );
+      });
+      hotCard.appendChild(table);
+      frag.appendChild(hotCard);
+    }
+
+    // Failing iterations
+    if (failing.length > 0) {
+      const failCard = el('div', { className: 'card' },
+        el('div', { className: 'flex items-center gap-8 mb-8' },
+          el('strong', null, 'Failing Iterations'),
+          el('span', { className: 'badge badge-error' }, `${failing.length} failed`)
+        )
+      );
+      failing.forEach((s) => {
+        const row = el('div', {
+          className: 'flex items-center justify-between',
+          style: 'padding:6px 0;border-bottom:var(--border-width) solid var(--border);cursor:pointer',
+          onclick: () => navigate(`#/sessions/${s.id}`),
+        },
+          el('div', { className: 'flex items-center gap-8' },
+            s.ralph_iteration_index != null
+              ? el('span', { className: 'text-muted mono' }, `#${s.ralph_iteration_index}`)
+              : null,
+            el('span', { className: 'mono', style: 'font-size:12px' }, s.id.slice(0, 8)),
+            el('span', { className: 'badge badge-error' }, s.outcome)
+          ),
+          el('div', { className: 'text-secondary', style: 'font-size:12px' },
+            `${s.files_changed_count} files · ${formatDuration(s.duration_seconds)}`)
+        );
+        failCard.appendChild(row);
+      });
+      frag.appendChild(failCard);
+    }
+
+    // Session list summary
+    if (sessions.length > 1) {
+      const sessCard = el('div', { className: 'card' },
+        el('div', { className: 'flex items-center gap-8 mb-8' },
+          el('strong', null, 'Sessions'),
+          el('span', { className: 'text-muted', style: 'font-size:12px' }, `${sessions.length} total`)
+        )
+      );
+      sessions.forEach((s) => {
+        const outclass = s.outcome === 'success' || s.outcome === 'unknown' ? 'badge-ok'
+          : (s.outcome === 'test_failure' || s.outcome === 'build_failure') ? 'badge-error'
+          : 'badge-muted';
+        const row = el('div', {
+          style: 'display:flex;align-items:center;justify-content:space-between;padding:4px 0;border-bottom:var(--border-width) solid var(--border);font-size:12px;cursor:pointer',
+          onclick: () => navigate(`#/sessions/${s.id}`),
+        },
+          el('div', { className: 'flex items-center gap-8' },
+            s.ralph_iteration_index != null
+              ? el('span', { className: 'text-muted mono' }, `#${s.ralph_iteration_index}`)
+              : null,
+            el('span', { className: 'mono' }, s.id.slice(0, 8)),
+            el('span', { className: `badge ${outclass}` }, s.outcome),
+            s.team_role ? el('span', { className: 'badge badge-info' }, s.team_role) : null
+          ),
+          el('div', { className: 'text-muted' },
+            `${s.files_changed_count} files · ${formatDuration(s.duration_seconds)}`)
+        );
+        sessCard.appendChild(row);
+      });
+      frag.appendChild(sessCard);
+    }
+
+    // Ralph prompt if present
+    if (run.ralph_prompt) {
+      const promptCard = el('div', { className: 'card' },
+        el('strong', { className: 'mb-8', style: 'display:block' }, 'Ralph Prompt'),
+        el('pre', { style: 'font-size:12px;white-space:pre-wrap;color:var(--text-secondary);margin:0' },
+          run.ralph_prompt)
+      );
+      frag.appendChild(promptCard);
     }
 
     return frag;
@@ -769,6 +895,379 @@
     if (outcome.AllFailed !== undefined) return 'all_failed';
     if (outcome.PartialFailure !== undefined) return 'partial_failure';
     return 'unknown';
+  }
+
+  // ── Timeline Tab (Task 2.6) ─────────────────────
+  function renderTimeline(run, sessions) {
+    const frag = el('div', { className: 'flex flex-col gap-8' });
+
+    if (!sessions.length) {
+      return el('div', { className: 'empty-state' }, el('p', null, 'No sessions in this run.'));
+    }
+
+    // Group passing sessions for compression
+    let i = 0;
+    while (i < sessions.length) {
+      const s = sessions[i];
+      const isPassing = s.outcome === 'success' || s.outcome === 'unknown';
+
+      if (isPassing) {
+        // Collect consecutive passing sessions
+        let j = i;
+        while (j < sessions.length && (sessions[j].outcome === 'success' || sessions[j].outcome === 'unknown')) {
+          j++;
+        }
+        const group = sessions.slice(i, j);
+
+        if (group.length > 3) {
+          // Compress into a single summary card
+          const totalFiles = group.reduce((n, s2) => n + s2.files_changed_count, 0);
+          const summary = el('div', { className: 'card', style: 'opacity:0.7;cursor:pointer' },
+            el('div', { className: 'flex items-center justify-between' },
+              el('div', { className: 'flex items-center gap-8' },
+                el('span', { className: 'text-green' }, '✓'),
+                el('strong', { style: 'font-size:13px' },
+                  `Iterations ${idxLabel(group[0])}–${idxLabel(group[group.length - 1])}: all passed`),
+              ),
+              el('span', { className: 'text-muted', style: 'font-size:12px' },
+                `${group.length} sessions · ${totalFiles} files`)
+            )
+          );
+          // Click to expand
+          let expanded = false;
+          summary.onclick = () => {
+            if (expanded) {
+              // Collapse: remove inserted cards
+              while (summary.nextElementSibling && summary.nextElementSibling.dataset.grouped === 'true') {
+                summary.nextElementSibling.remove();
+              }
+              expanded = false;
+              summary.style.opacity = '0.7';
+            } else {
+              // Expand: insert individual cards after summary
+              const fragment = document.createDocumentFragment();
+              group.forEach((gs) => {
+                const card = renderSessionTimelineCard(gs);
+                card.dataset.grouped = 'true';
+                fragment.appendChild(card);
+              });
+              summary.after(fragment);
+              expanded = true;
+              summary.style.opacity = '0.4';
+            }
+          };
+          frag.appendChild(summary);
+        } else {
+          group.forEach((gs) => frag.appendChild(renderSessionTimelineCard(gs)));
+        }
+        i = j;
+      } else {
+        // Failing session — always shown
+        frag.appendChild(renderSessionTimelineCard(s));
+        i++;
+      }
+    }
+
+    return frag;
+  }
+
+  function idxLabel(session) {
+    return session.ralph_iteration_index != null ? `#${session.ralph_iteration_index}` : session.id.slice(0, 8);
+  }
+
+  function renderSessionTimelineCard(s) {
+    const isFailing = s.outcome === 'test_failure' || s.outcome === 'build_failure';
+    const borderStyle = isFailing ? 'border-left:3px solid var(--red)' : '';
+    const card = el('div', {
+      className: 'card',
+      style: `cursor:pointer;${borderStyle}`,
+      onclick: () => navigate(`#/sessions/${s.id}`),
+    },
+      el('div', { className: 'flex items-center justify-between mb-8' },
+        el('div', { className: 'flex items-center gap-8' },
+          s.ralph_iteration_index != null
+            ? el('span', { className: 'text-muted mono', style: 'font-size:12px' }, `#${s.ralph_iteration_index}`)
+            : null,
+          el('span', { className: 'mono', style: 'font-size:12px' }, s.id.slice(0, 8)),
+          el('span', { className: `badge ${isFailing ? 'badge-error' : 'badge-ok'}` }, s.outcome),
+          s.team_role ? el('span', { className: 'badge badge-info' }, s.team_role) : null
+        ),
+        el('span', { className: 'text-muted', style: 'font-size:12px' },
+          timeAgo(s.started_at))
+      ),
+      el('div', { className: 'flex gap-12 text-secondary', style: 'font-size:12px' },
+        el('span', null, `${s.files_changed_count} files`),
+        el('span', null, `${s.message_count} msgs`),
+        el('span', null, formatDuration(s.duration_seconds))
+      )
+    );
+    return card;
+  }
+
+  // ── Changes Tab (Task 2.7) ──────────────────────
+  function renderChanges(run, dirTree) {
+    const frag = el('div', { className: 'flex flex-col gap-12' });
+    const files = run.files_changed || [];
+
+    if (!files.length && !dirTree.length) {
+      return el('div', { className: 'empty-state' }, el('p', null, 'No files changed in this run.'));
+    }
+
+    // Unexplained banner
+    const unexplained = files.filter((f) => f.discussed_in_conversation === false);
+    if (unexplained.length > 0) {
+      frag.appendChild(
+        el('div', { className: 'banner banner-warn' },
+          el('strong', null, `${unexplained.length} unexplained file${unexplained.length > 1 ? 's' : ''}`))
+      );
+    }
+
+    // Filter chips with counts
+    const created = files.filter((f) => f.change_type === 'created' || f.change_type === 'Created').length;
+    const modified = files.filter((f) => f.change_type === 'modified' || f.change_type === 'Modified').length;
+    const deleted = files.filter((f) => f.change_type === 'deleted' || f.change_type === 'Deleted').length;
+    const hot = files.filter((f) => f.touch_count >= 3).length;
+
+    const chips = el('div', { className: 'filter-bar' });
+    chips.appendChild(el('div', { className: 'filter-chip active' }, `All ${files.length}`));
+    if (created) chips.appendChild(el('div', { className: 'filter-chip' }, `Created ${created}`));
+    if (modified) chips.appendChild(el('div', { className: 'filter-chip' }, `Modified ${modified}`));
+    if (deleted) chips.appendChild(el('div', { className: 'filter-chip' }, `Deleted ${deleted}`));
+    if (unexplained.length) chips.appendChild(el('div', { className: 'filter-chip', style: 'color:var(--amber)' }, `Unexplained ${unexplained.length}`));
+    if (hot) chips.appendChild(el('div', { className: 'filter-chip' }, `Hot ${hot}`));
+    frag.appendChild(chips);
+
+    // Directory card grid
+    dirTree.forEach((dir) => {
+      const card = el('div', { className: 'card' });
+
+      // Directory header with heatbar
+      const createdCount = dir.files.filter((f) => f.change_type === 'created').length;
+      const modifiedCount = dir.files.filter((f) => f.change_type === 'modified').length;
+      const deletedCount = dir.files.filter((f) => f.change_type === 'deleted').length;
+      const totalCount = dir.files.length;
+
+      card.appendChild(
+        el('div', { className: 'flex items-center justify-between mb-8' },
+          el('div', { className: 'flex items-center gap-8' },
+            el('strong', { style: 'font-size:13px' }, dir.directory || '.'),
+            el('span', { className: 'text-muted', style: 'font-size:12px' }, `${totalCount} files`)
+          ),
+          el('span', { className: 'text-secondary', style: 'font-size:12px' },
+            `+${dir.total_lines_added} -${dir.total_lines_removed}`)
+        )
+      );
+
+      // Heatbar
+      if (totalCount > 0) {
+        const heatbar = el('div', { className: 'heatbar', style: 'margin-bottom:8px' });
+        if (createdCount) heatbar.appendChild(el('div', { className: 'heatbar-seg heatbar-created', style: `width:${(createdCount / totalCount) * 100}%` }));
+        if (modifiedCount) heatbar.appendChild(el('div', { className: 'heatbar-seg heatbar-modified', style: `width:${(modifiedCount / totalCount) * 100}%` }));
+        if (deletedCount) heatbar.appendChild(el('div', { className: 'heatbar-seg heatbar-deleted', style: `width:${(deletedCount / totalCount) * 100}%` }));
+        card.appendChild(heatbar);
+      }
+
+      // File list
+      dir.files.forEach((f) => {
+        const isUnexplained = f.discussed === false;
+        const fname = f.path.split('/').pop();
+        const changeColor = f.change_type === 'created' ? 'text-green'
+          : f.change_type === 'deleted' ? 'text-red' : 'text-secondary';
+        card.appendChild(
+          el('div', {
+            className: 'flex items-center justify-between',
+            style: `font-size:12px;padding:2px 0;${isUnexplained ? 'background:var(--amber-bg);margin:0 -4px;padding:2px 4px;border-radius:3px' : ''}`,
+          },
+            el('div', { className: 'flex items-center gap-4' },
+              el('span', { className: `mono ${changeColor}` }, fname),
+              f.touch_count > 1 ? el('span', { className: 'badge badge-muted', style: 'font-size:10px' }, `${f.touch_count}×`) : null,
+              isUnexplained ? el('span', { className: 'text-amber', style: 'font-size:10px' }, '⚠') : null
+            ),
+            el('span', { className: 'text-muted' }, `+${f.lines_added} -${f.lines_removed}`)
+          )
+        );
+      });
+
+      frag.appendChild(card);
+    });
+
+    return frag;
+  }
+
+  // ── Conversation Tab (Task 2.8) ─────────────────
+  function renderConversation(run, sessions) {
+    const frag = el('div', { className: 'flex flex-col gap-8' });
+
+    if (!sessions.length) {
+      return el('div', { className: 'empty-state' }, el('p', null, 'No sessions.'));
+    }
+
+    // Session/iteration selector for multi-session runs
+    let selectedIdx = sessions.length > 1
+      ? sessions.findIndex((s) => s.outcome === 'test_failure' || s.outcome === 'build_failure')
+      : 0;
+    if (selectedIdx < 0) selectedIdx = sessions.length - 1;
+
+    if (sessions.length > 1) {
+      const selector = el('div', { className: 'filter-bar mb-16' });
+      sessions.forEach((s, i) => {
+        const isFailing = s.outcome === 'test_failure' || s.outcome === 'build_failure';
+        const label = s.ralph_iteration_index != null ? `#${s.ralph_iteration_index}` : s.id.slice(0, 8);
+        selector.appendChild(el('div', {
+          className: `filter-chip${i === selectedIdx ? ' active' : ''}`,
+          style: isFailing ? 'border-color:var(--red);color:var(--red)' : '',
+          onclick: () => {
+            selectedIdx = i;
+            loadConversation(sessions[i].id, convContainer);
+            // Update chip selection
+            Array.from(selector.children).forEach((c, j) => c.classList.toggle('active', j === i));
+          },
+        }, label));
+      });
+      frag.appendChild(selector);
+    }
+
+    const convContainer = el('div');
+    frag.appendChild(convContainer);
+    loadConversation(sessions[selectedIdx].id, convContainer);
+
+    return frag;
+  }
+
+  async function loadConversation(sessionId, container) {
+    container.innerHTML = '';
+    container.appendChild(el('div', { className: 'loading' }, el('div', { className: 'spinner' }), 'Loading conversation…'));
+
+    try {
+      const session = await api.get(`/sessions/${sessionId}`);
+      container.innerHTML = '';
+
+      const messages = session.conversation || [];
+      if (!messages.length) {
+        container.appendChild(el('div', { className: 'empty-state' }, el('p', null, 'No conversation messages.')));
+        return;
+      }
+
+      messages.forEach((msg) => {
+        const role = (msg.role || '').toLowerCase();
+        const isUser = role === 'human' || role === 'user';
+        const isSystem = role === 'system';
+        const bubble = el('div', {
+          style: `max-width:85%;padding:8px 12px;border-radius:var(--radius-sm);margin:4px 0;font-size:13px;${
+            isUser
+              ? 'background:var(--accent-bg);color:var(--accent-text);margin-left:auto;text-align:right'
+              : isSystem
+              ? 'background:var(--bg-code);color:var(--text-muted);font-style:italic'
+              : 'background:var(--bg-card);border:var(--border-width) solid var(--border)'
+          }`,
+        });
+
+        // Message content
+        const content = msg.content ?? '';
+        const text = typeof content === 'string' ? content : JSON.stringify(content);
+        const truncated = text.length > 500 ? text.slice(0, 500) + '…' : text;
+        if (truncated) {
+          bubble.appendChild(el('div', { style: 'white-space:pre-wrap;word-break:break-word' }, truncated));
+        }
+
+        // Tool calls
+        const toolCalls = msg.tool_calls || [];
+        toolCalls.forEach((tc) => {
+          bubble.appendChild(
+            el('div', {
+              className: 'mono',
+              style: 'font-size:11px;color:var(--text-muted);margin-top:4px;padding:4px;background:var(--bg-code);border-radius:3px',
+            }, `⚡ ${tc.tool_name || tc.name || 'tool'}${tc.path ? `: ${tc.path}` : ''}`)
+          );
+        });
+
+        container.appendChild(bubble);
+      });
+    } catch (e) {
+      container.innerHTML = '';
+      container.appendChild(el('div', { className: 'empty-state' }, el('p', null, `Could not load conversation for session ${sessionId.slice(0, 8)}.`)));
+    }
+  }
+
+  // ── Diff Tab (Task 2.9) ─────────────────────────
+  function renderDiffTab(run, runId) {
+    const frag = el('div', { className: 'flex', style: 'gap:16px' });
+
+    // File list sidebar
+    const sidebar = el('div', { style: 'width:220px;flex-shrink:0' });
+    const diffContent = el('div', { style: 'flex:1;min-width:0' });
+
+    const files = run.files_changed || [];
+    if (!files.length) {
+      return el('div', { className: 'empty-state' }, el('p', null, 'No diff available.'));
+    }
+
+    files.forEach((f) => {
+      const isUnexplained = f.discussed_in_conversation === false;
+      const fname = f.path.split('/').pop();
+      sidebar.appendChild(
+        el('div', {
+          className: 'mono truncate',
+          style: `font-size:11px;padding:3px 6px;cursor:pointer;border-radius:3px;${isUnexplained ? 'color:var(--amber)' : 'color:var(--text-secondary)'}`,
+          onclick: () => {
+            const target = diffContent.querySelector(`[data-path="${CSS.escape(f.path)}"]`);
+            if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          },
+        },
+          fname,
+          f.touch_count >= 3 ? ` (${f.touch_count}×)` : ''
+        )
+      );
+    });
+
+    // Load diff content async
+    diffContent.appendChild(el('div', { className: 'loading' }, el('div', { className: 'spinner' }), 'Loading diff…'));
+    loadDiff(runId, diffContent);
+
+    frag.appendChild(sidebar);
+    frag.appendChild(diffContent);
+    return frag;
+  }
+
+  async function loadDiff(runId, container) {
+    try {
+      const hunks = await api.get(`/runs/${runId}/diff`);
+      container.innerHTML = '';
+
+      if (!hunks.length) {
+        container.appendChild(el('div', { className: 'empty-state' }, el('p', null, 'No diff data available (jj not accessible).')));
+        return;
+      }
+
+      hunks.forEach((h) => {
+        const block = el('div', { style: 'margin-bottom:16px' });
+        block.dataset.path = h.path;
+        block.appendChild(
+          el('div', { className: 'mono', style: 'font-size:12px;font-weight:600;padding:4px 0;color:var(--text-primary)' },
+            h.path)
+        );
+
+        // Render diff lines with coloring
+        const pre = el('div', { className: 'diff-block' });
+        h.diff.split('\n').forEach((line) => {
+          const lineEl = document.createElement('div');
+          if (line.startsWith('+')) {
+            lineEl.className = 'diff-add';
+          } else if (line.startsWith('-')) {
+            lineEl.className = 'diff-rm';
+          } else if (line.startsWith('@@') || line.startsWith('diff ')) {
+            lineEl.className = 'diff-hdr';
+          }
+          lineEl.textContent = line;
+          pre.appendChild(lineEl);
+        });
+        block.appendChild(pre);
+        container.appendChild(block);
+      });
+    } catch (e) {
+      container.innerHTML = '';
+      container.appendChild(el('div', { className: 'empty-state' }, el('p', null, `Diff error: ${e.message}`)));
+    }
   }
 
   // Session detail stub (Task 2.11/2.12)
