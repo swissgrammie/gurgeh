@@ -28,9 +28,9 @@ fi
 # Build commit message from changed files
 changed_files=$(jj diff --summary 2>/dev/null | awk '{print $2}')
 
-# Categorize changes
-src_changes=$(echo "$changed_files" | grep "^src/" | head -3 | xargs 2>/dev/null | sed 's/ /, /g')
-test_changes=$(echo "$changed_files" | grep -E "(test|spec)" | head -2 | xargs 2>/dev/null | sed 's/ /, /g')
+# Categorize changes (support both src/ and crates/*/src/ layouts)
+src_changes=$(echo "$changed_files" | grep -E "(^src/|/src/)" | head -3 | xargs 2>/dev/null | sed 's/ /, /g')
+test_changes=$(echo "$changed_files" | grep -E "(test|spec|_test\.)" | head -2 | xargs 2>/dev/null | sed 's/ /, /g')
 
 if [ -n "$src_changes" ] && [ -n "$test_changes" ]; then
   msg="impl+test: $src_changes"
