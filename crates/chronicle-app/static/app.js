@@ -1162,16 +1162,21 @@
           }`,
         });
 
-        // Message content
-        const content = msg.content ?? '';
+        // Message content — API field is "text", not "content"
+        const content = msg.text ?? '';
         const text = typeof content === 'string' ? content : JSON.stringify(content);
         const truncated = text.length > 500 ? text.slice(0, 500) + '…' : text;
+
+        // Tool calls
+        const toolCalls = msg.tool_calls || [];
+
+        // Skip empty messages (tool results with no visible content)
+        if (!truncated && !toolCalls.length) return;
+
         if (truncated) {
           bubble.appendChild(el('div', { style: 'white-space:pre-wrap;word-break:break-word' }, truncated));
         }
 
-        // Tool calls
-        const toolCalls = msg.tool_calls || [];
         toolCalls.forEach((tc) => {
           bubble.appendChild(
             el('div', {

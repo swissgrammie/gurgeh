@@ -203,14 +203,25 @@ fn assemble_session(
     let session_id = detect_session_id(records);
     let mut session = Session::new(session_id.clone(), project_path.to_string());
 
-    // Extract slug from system record
+    // Extract slug and repo_root
     for rec in records {
-        if rec.record_type == "system" && rec.subtype.is_none() {
-            if let Some(ref s) = rec.slug {
-                session.slug = Some(s.clone());
+        if rec.record_type == "system" {
+            if rec.subtype.is_none() {
+                if let Some(ref s) = rec.slug {
+                    session.slug = Some(s.clone());
+                }
             }
+        }
+        // Use cwd from first record that has it (most records carry cwd)
+        if session.repo_root.is_none() {
             if let Some(ref c) = rec.cwd {
                 session.repo_root = Some(c.clone());
+            }
+        }
+        // Also check for slug on any record (some JSONL formats vary)
+        if session.slug.is_none() {
+            if let Some(ref s) = rec.slug {
+                session.slug = Some(s.clone());
             }
         }
     }

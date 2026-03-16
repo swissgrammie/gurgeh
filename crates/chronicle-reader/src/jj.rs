@@ -52,7 +52,7 @@ pub fn extract_session_changes(
     );
 
     let template =
-        r#"change_id ++ "\t" ++ commit_id ++ "\t" ++ description ++ "\t" ++ committer.timestamp() ++ "\n""#;
+        r#"change_id ++ "\t" ++ commit_id ++ "\t" ++ description.first_line() ++ "\t" ++ committer.timestamp() ++ "\n""#;
 
     let output = run_jj_command(
         repo_path,
@@ -151,7 +151,8 @@ pub fn aggregate_run_diff(
     let last_change = &sorted[sorted.len() - 1].change_id;
 
     // Get the parent of the first change for the "from" point
-    let from_rev = format!("{}~", first_change);
+    // In jj, the parent operator is `-`, not `~`
+    let from_rev = format!("{}-", first_change);
 
     let output = run_jj_command(
         repo_path,

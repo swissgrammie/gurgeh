@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use chronicle_reader::{group_sessions_into_runs, parse_jsonl_file};
+use chronicle_reader::{group_sessions_into_runs, merge_jj_into_sessions, parse_jsonl_file};
 use chronicle_storage::{LocalStore, SessionStore};
 
 pub struct IngestResult {
@@ -51,6 +51,9 @@ pub fn ingest_project(
 
     // Sort by start time
     sessions.sort_by_key(|s| s.started_at);
+
+    // Merge jj changes into sessions (extracts commits from jj history)
+    merge_jj_into_sessions(&mut sessions, project_path);
 
     // Group into runs
     let runs = group_sessions_into_runs(&mut sessions, project_path);
