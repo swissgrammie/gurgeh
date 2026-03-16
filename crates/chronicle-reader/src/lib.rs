@@ -1,1 +1,21 @@
-pub fn placeholder() {}
+//! Chronicle reader: JSONL parser, jj integration, and run grouping.
+//!
+//! This crate reads Claude Code JSONL session transcripts and jj history,
+//! assembles them into Sessions, and groups Sessions into Runs.
+
+pub mod error;
+pub mod jj;
+pub mod jsonl;
+pub mod runs;
+
+// Re-exports for convenience
+pub use error::{ReaderError, Result};
+pub use jj::{
+    aggregate_run_diff, attribute_team_changes, extract_session_changes, is_jj_available,
+    merge_jj_into_sessions,
+};
+pub use jsonl::{
+    check_specs_for_files, extract_spec_references, parse_jsonl_file, parse_jsonl_reader,
+    read_sessions_index,
+};
+pub use runs::group_sessions_into_runs;
