@@ -144,6 +144,36 @@
     return elem;
   }
 
+  function showPromptModal(title, text) {
+    const overlay = el('div', {
+      style: 'position:fixed;inset:0;background:rgba(0,0,0,0.5);z-index:1000;display:flex;align-items:center;justify-content:center;padding:24px',
+      onclick: (e) => { if (e.target === overlay) overlay.remove(); },
+    });
+    const panel = el('div', {
+      style: 'background:var(--bg-card);border:var(--border-width) solid var(--border);border-radius:var(--radius);max-width:800px;width:100%;max-height:80vh;display:flex;flex-direction:column;box-shadow:0 8px 32px rgba(0,0,0,0.3)',
+    });
+    const header = el('div', {
+      style: 'display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:var(--border-width) solid var(--border)',
+    });
+    header.appendChild(el('strong', { style: 'font-size:14px' }, title));
+    const closeBtn = el('button', {
+      className: 'btn btn-sm',
+      style: 'font-size:12px;padding:2px 10px',
+      onclick: () => overlay.remove(),
+    }, 'Close');
+    header.appendChild(closeBtn);
+    panel.appendChild(header);
+    const body = el('div', {
+      style: 'padding:16px;overflow-y:auto;white-space:pre-wrap;word-break:break-word;font-size:13px;line-height:1.5',
+    }, text);
+    panel.appendChild(body);
+    overlay.appendChild(panel);
+    document.body.appendChild(overlay);
+    // Close on Escape
+    const onKey = (e) => { if (e.key === 'Escape') { overlay.remove(); document.removeEventListener('keydown', onKey); } };
+    document.addEventListener('keydown', onKey);
+  }
+
   function setMain(content) {
     const main = $('#main-content');
     main.innerHTML = '';
@@ -1153,10 +1183,12 @@
         /^<local-command-/,
         /^<command-name>/,
         /^<system-reminder>/,
+        /^<task-notification>/,
         /<\/local-command-/,
         /<\/command-name>/,
         /<\/command-args>/,
         /<\/system-reminder>/,
+        /<\/task-notification>/,
       ];
       function isInternalMessage(msg) {
         const text = (msg.text ?? '').trim();
@@ -1251,6 +1283,8 @@
             },
           });
 
+          const isTruncated = promptText.length > 300;
+
           const header = el('div', { style: 'display:flex;align-items:center;gap:6px' });
           const arrow = el('span', { style: 'font-size:10px;color:var(--accent-text);opacity:0.6;flex-shrink:0' }, '▶');
           header.appendChild(arrow);
@@ -1258,9 +1292,19 @@
           header.appendChild(el('div', { style: 'white-space:pre-wrap;word-break:break-word;flex:1' }, truncPrompt));
           promptBubble.appendChild(header);
 
-          promptBubble.appendChild(el('div', {
-            style: 'font-size:11px;color:var(--accent-text);opacity:0.5;margin-top:4px;padding-left:16px',
-          }, summaryText));
+          const footer = el('div', {
+            style: 'font-size:11px;color:var(--accent-text);opacity:0.5;margin-top:4px;padding-left:16px;display:flex;align-items:center;gap:8px',
+          });
+          footer.appendChild(el('span', null, summaryText));
+          if (isTruncated) {
+            footer.appendChild(el('span', null, `· ${promptText.length} chars`));
+            const expandLink = el('span', {
+              style: 'text-decoration:underline;cursor:pointer;opacity:1;color:var(--accent-text)',
+              onclick: (e) => { e.stopPropagation(); showPromptModal(`Prompt #${turnIdx + 1}`, promptText); },
+            }, 'view full prompt');
+            footer.appendChild(expandLink);
+          }
+          promptBubble.appendChild(footer);
 
           turnEl.appendChild(promptBubble);
         }
