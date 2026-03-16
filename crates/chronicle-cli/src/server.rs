@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{header, StatusCode},
     response::{Html, IntoResponse, Json},
     routing::{get, patch},
     Router,
@@ -67,6 +67,8 @@ pub async fn run_server(
             patch(patch_approve_passing),
         )
         .route("/api/sessions/{id}", get(get_session))
+        .route("/static/style.css", get(serve_css))
+        .route("/static/app.js", get(serve_js))
         .fallback(get(serve_frontend))
         .layer(cors)
         .with_state(state);
@@ -474,41 +476,17 @@ async fn get_session(
 }
 
 async fn serve_frontend() -> impl IntoResponse {
-    Html(
-        r#"<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Chronicle</title>
-    <style>
-        body { font-family: system-ui; background: #1a1a2e; color: #e0e0e0; margin: 0; padding: 2rem; }
-        h1 { color: #64ffda; }
-        .info { background: #16213e; padding: 1.5rem; border-radius: 8px; margin: 1rem 0; }
-        code { background: #0f3460; padding: 0.2rem 0.5rem; border-radius: 4px; }
-        a { color: #64ffda; }
-    </style>
-</head>
-<body>
-    <h1>Chronicle</h1>
-    <div class="info">
-        <p>The API is running. Frontend will be built in Wave 4.</p>
-        <p>API endpoints:</p>
-        <ul>
-            <li><a href="/api/runs">/api/runs</a> — list runs</li>
-            <li><code>/api/runs/:id</code> — run details</li>
-            <li><code>/api/runs/:id/sessions</code> — sessions in run</li>
-            <li><code>/api/runs/:id/diff</code> — aggregate diff</li>
-            <li><code>/api/runs/:id/directory-tree</code> — file tree</li>
-            <li><code>/api/runs/:id/unexplained</code> — unexplained files</li>
-            <li><code>/api/runs/:id/hot-files</code> — files touched 3+ times</li>
-            <li><code>/api/runs/:id/failing</code> — failing sessions</li>
-            <li><code>/api/sessions/:id</code> — session details</li>
-        </ul>
-    </div>
-</body>
-</html>"#,
-    )
+    Html(chronicle_app::INDEX_HTML)
+}
+
+async fn serve_css() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "text/css")], chronicle_app::STYLE_CSS)
+}
+
+async fn serve_js() -> impl IntoResponse {
+    ([
+        (header::CONTENT_TYPE, "application/javascript"),
+    ], chronicle_app::APP_JS)
 }
 
 // ─── Parse helpers ──────────────────────────────────────────
