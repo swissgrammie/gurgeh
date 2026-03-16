@@ -1,0 +1,510 @@
+use rusqlite::{params, Connection, OptionalExtension};
+use uuid::Uuid;
+
+use chronicle_schema::{
+    ReviewStatus, Run, RunOutcome, RunType, Session, SessionOutcome,
+};
+
+use crate::error::{Result, StorageError};
+use crate::filter::{RunFilter, RunSortField, SessionFilter, SortOrder};
+
+/// Lightweight row returned from session index queries.
+#[derive(Debug, Clone)]
+pub struct SessionIndexEntry {
+    pub id: Uuid,
+    pub run_id: Option<Uuid>,
+    pub source_session_id: String,
+    pub project_path: String,
+    pub project_hash: String,
+    pub slug: Option<String>,
+    pub started_at: String,
+    pub ended_at: String,
+    pub duration_seconds: i64,
+    pub message_count: i64,
+    pub files_changed_count: i64,
+    pub jj_changes_count: i64,
+    pub outcome: String,
+    pub review_status: String,
+    pub is_ralph_iteration: bool,
+    pub ralph_iteration_index: Option<i64>,
+    pub team_role: Option<String>,
+    pub size_bytes: i64,
+}
+
+/// Lightweight row returned from run index queries.
+#[derive(Debug, Clone)]
+pub struct RunIndexEntry {
+    pub id: Uuid,
+    pub run_type: String,
+    pub project_path: String,
+    pub project_hash: String,
+    pub started_at: String,
+    pub ended_at: String,
+    pub duration_seconds: i64,
+    pub session_count: i64,
+    pub total_files_changed: i64,
+    pub sessions_passed: i64,
+    pub sessions_failed: i64,
+    pub sessions_incomplete: i64,
+    pub outcome: String,
+    pub unexplained_count: i64,
+    pub review_status: String,
+    pub size_bytes: i64,
+}
+
+/// The SQLite index for sessions and runs.
+pub struct SqliteIndex {
+    conn: Connection,
+}
+
+impl SqliteIndex {
+    /// Open (or create) the index database at the given path.
+    pub fn open(path: &std::path::Path) -> Result<Self> {
+        let conn = Connection::open(path)?;
+        let idx = Self { conn };
+        idx.init_schema()?;
+        Ok(idx)
+    }
+
+    /// Open an in-memory database (for testing).
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        let idx = Self { conn };
+        idx.init_schema()?;
+        Ok(idx)
+    }
+
+    fn init_schema(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                run_id TEXT,
+                source_session_id TEXT NOT NULL,
+                project_path TEXT NOT NULL,
+                project_hash TEXT NOT NULL,
+                slug TEXT,
+                started_at TEXT NOT NULL,
+                ended_at TEXT NOT NULL,
+                duration_seconds INTEGER NOT NULL,
+                message_count INTEGER NOT NULL,
+                files_changed_count INTEGER NOT NULL,
+                jj_changes_count INTEGER NOT NULL,
+                outcome TEXT NOT NULL DEFAULT 'unknown',
+                review_status TEXT NOT NULL DEFAULT 'pending',
+                is_ralph_iteration INTEGER NOT NULL DEFAULT 0,
+                ralph_iteration_index INTEGER,
+                team_role TEXT,
+                size_bytes INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS runs (
+                id TEXT PRIMARY KEY,
+                run_type TEXT NOT NULL,
+                project_path TEXT NOT NULL,
+                project_hash TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                ended_at TEXT NOT NULL,
+                duration_seconds INTEGER NOT NULL,
+                session_count INTEGER NOT NULL,
+                total_files_changed INTEGER NOT NULL,
+                sessions_passed INTEGER NOT NULL DEFAULT 0,
+                sessions_failed INTEGER NOT NULL DEFAULT 0,
+                sessions_incomplete INTEGER NOT NULL DEFAULT 0,
+                outcome TEXT NOT NULL DEFAULT 'unknown',
+                unexplained_count INTEGER NOT NULL DEFAULT 0,
+                review_status TEXT NOT NULL DEFAULT 'pending',
+                size_bytes INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_sessions_run ON sessions(run_id);
+            CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_path);
+            CREATE INDEX IF NOT EXISTS idx_runs_project ON runs(project_path);
+            CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at);
+            CREATE INDEX IF NOT EXISTS idx_runs_review ON runs(review_status);
+            ",
+        )?;
+        Ok(())
+    }
+
+    // ── Session index operations ─────────────────────────────
+
+    pub fn upsert_session(
+        &self,
+        session: &Session,
+        project_hash: &str,
+        size_bytes: u64,
+    ) -> Result<()> {
+        let team_role = session.team.as_ref().map(|t| {
+            serde_json::to_value(&t.role)
+                .unwrap_or_default()
+                .as_str()
+                .unwrap_or("teammate")
+                .to_string()
+        });
+
+        self.conn.execute(
+            "INSERT OR REPLACE INTO sessions
+                (id, run_id, source_session_id, project_path, project_hash,
+                 slug, started_at, ended_at, duration_seconds, message_count,
+                 files_changed_count, jj_changes_count, outcome, review_status,
+                 is_ralph_iteration, ralph_iteration_index, team_role, size_bytes)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+            params![
+                session.id.to_string(),
+                session.run_id.map(|id| id.to_string()),
+                session.source_session_id,
+                session.project_path,
+                project_hash,
+                session.slug,
+                session.started_at.to_rfc3339(),
+                session.ended_at.to_rfc3339(),
+                session.duration_seconds as i64,
+                session.conversation.len() as i64,
+                session.files_changed.len() as i64,
+                session.jj_changes.len() as i64,
+                outcome_to_str(&session.outcome),
+                review_status_to_str(&session.review.status),
+                session.is_ralph_iteration as i32,
+                session.ralph_iteration_index.map(|i| i as i64),
+                team_role,
+                size_bytes as i64,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_session_entry(&self, id: Uuid) -> Result<Option<SessionIndexEntry>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, run_id, source_session_id, project_path, project_hash,
+                        slug, started_at, ended_at, duration_seconds, message_count,
+                        files_changed_count, jj_changes_count, outcome, review_status,
+                        is_ralph_iteration, ralph_iteration_index, team_role, size_bytes
+                 FROM sessions WHERE id = ?1",
+                params![id.to_string()],
+                row_to_session_entry,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn list_sessions(&self, filter: &SessionFilter) -> Result<Vec<SessionIndexEntry>> {
+        let (where_clause, bind_values) = filter.to_sql();
+        let sql = format!(
+            "SELECT id, run_id, source_session_id, project_path, project_hash,
+                    slug, started_at, ended_at, duration_seconds, message_count,
+                    files_changed_count, jj_changes_count, outcome, review_status,
+                    is_ralph_iteration, ralph_iteration_index, team_role, size_bytes
+             FROM sessions {} ORDER BY started_at DESC",
+            where_clause
+        );
+
+        let mut stmt = self.conn.prepare(&sql)?;
+        let params: Vec<&dyn rusqlite::types::ToSql> =
+            bind_values.iter().map(|v| v as &dyn rusqlite::types::ToSql).collect();
+        let rows = stmt.query_map(params.as_slice(), row_to_session_entry)?;
+
+        let mut entries = Vec::new();
+        for row in rows {
+            entries.push(row?);
+        }
+        Ok(entries)
+    }
+
+    pub fn delete_session(&self, id: Uuid) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM sessions WHERE id = ?1",
+            params![id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    // ── Run index operations ─────────────────────────────────
+
+    pub fn upsert_run(
+        &self,
+        run: &Run,
+        project_hash: &str,
+        size_bytes: u64,
+    ) -> Result<()> {
+        let outcome_str = run_outcome_to_str(&run.outcome);
+        let run_type_str = run_type_to_str(&run.run_type);
+
+        self.conn.execute(
+            "INSERT OR REPLACE INTO runs
+                (id, run_type, project_path, project_hash,
+                 started_at, ended_at, duration_seconds, session_count,
+                 total_files_changed, sessions_passed, sessions_failed,
+                 sessions_incomplete, outcome, unexplained_count,
+                 review_status, size_bytes)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            params![
+                run.id.to_string(),
+                run_type_str,
+                run.project_path,
+                project_hash,
+                run.started_at.to_rfc3339(),
+                run.ended_at.to_rfc3339(),
+                run.duration_seconds as i64,
+                run.stats.session_count as i64,
+                run.stats.total_files_changed as i64,
+                run.stats.sessions_passed as i64,
+                run.stats.sessions_failed as i64,
+                run.stats.sessions_incomplete as i64,
+                outcome_str,
+                run.unexplained_files.len() as i64,
+                review_status_to_str(&run.review.status),
+                size_bytes as i64,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_run_entry(&self, id: Uuid) -> Result<Option<RunIndexEntry>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, run_type, project_path, project_hash,
+                        started_at, ended_at, duration_seconds, session_count,
+                        total_files_changed, sessions_passed, sessions_failed,
+                        sessions_incomplete, outcome, unexplained_count,
+                        review_status, size_bytes
+                 FROM runs WHERE id = ?1",
+                params![id.to_string()],
+                row_to_run_entry,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn list_runs(&self, filter: &RunFilter) -> Result<Vec<RunIndexEntry>> {
+        let (where_clause, bind_values) = filter.to_sql();
+
+        let order = match (&filter.sort_by, &filter.sort_order) {
+            (Some(field), Some(SortOrder::Asc)) => format!("{} ASC", sort_field_sql(field)),
+            (Some(field), _) => format!("{} DESC", sort_field_sql(field)),
+            (None, _) => "started_at DESC".to_string(),
+        };
+
+        let limit_clause = filter
+            .limit
+            .map(|l| format!(" LIMIT {}", l))
+            .unwrap_or_default();
+
+        let sql = format!(
+            "SELECT id, run_type, project_path, project_hash,
+                    started_at, ended_at, duration_seconds, session_count,
+                    total_files_changed, sessions_passed, sessions_failed,
+                    sessions_incomplete, outcome, unexplained_count,
+                    review_status, size_bytes
+             FROM runs {} ORDER BY {}{}",
+            where_clause, order, limit_clause
+        );
+
+        let mut stmt = self.conn.prepare(&sql)?;
+        let params: Vec<&dyn rusqlite::types::ToSql> =
+            bind_values.iter().map(|v| v as &dyn rusqlite::types::ToSql).collect();
+        let rows = stmt.query_map(params.as_slice(), row_to_run_entry)?;
+
+        let mut entries = Vec::new();
+        for row in rows {
+            entries.push(row?);
+        }
+        Ok(entries)
+    }
+
+    pub fn delete_run(&self, id: Uuid) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM runs WHERE id = ?1",
+            params![id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    // ── Review batch operations ──────────────────────────────
+
+    pub fn update_run_review_status(&self, run_id: Uuid, status: &str) -> Result<()> {
+        let changed = self.conn.execute(
+            "UPDATE runs SET review_status = ?1 WHERE id = ?2",
+            params![status, run_id.to_string()],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::RunNotFound(run_id));
+        }
+        Ok(())
+    }
+
+    pub fn update_all_sessions_review(&self, run_id: Uuid, status: &str) -> Result<u32> {
+        let count = self.conn.execute(
+            "UPDATE sessions SET review_status = ?1 WHERE run_id = ?2",
+            params![status, run_id.to_string()],
+        )?;
+        Ok(count as u32)
+    }
+
+    pub fn update_passing_sessions_review(
+        &self,
+        run_id: Uuid,
+        status: &str,
+    ) -> Result<u32> {
+        let count = self.conn.execute(
+            "UPDATE sessions SET review_status = ?1 WHERE run_id = ?2 AND outcome = 'success'",
+            params![status, run_id.to_string()],
+        )?;
+        Ok(count as u32)
+    }
+
+    pub fn update_failing_sessions_review(
+        &self,
+        run_id: Uuid,
+        status: &str,
+    ) -> Result<u32> {
+        let count = self.conn.execute(
+            "UPDATE sessions SET review_status = ?1
+             WHERE run_id = ?2 AND outcome IN ('test_failure', 'build_failure')",
+            params![status, run_id.to_string()],
+        )?;
+        Ok(count as u32)
+    }
+
+    pub fn get_session_ids_for_run(&self, run_id: Uuid) -> Result<Vec<Uuid>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM sessions WHERE run_id = ?1 ORDER BY started_at")?;
+        let rows = stmt.query_map(params![run_id.to_string()], |row| {
+            let id_str: String = row.get(0)?;
+            Ok(id_str)
+        })?;
+
+        let mut ids = Vec::new();
+        for row in rows {
+            let id_str = row?;
+            let id = Uuid::parse_str(&id_str)
+                .map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e)))?;
+            ids.push(id);
+        }
+        Ok(ids)
+    }
+
+    // ── Index management ─────────────────────────────────────
+
+    pub fn clear_all(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "DELETE FROM sessions; DELETE FROM runs;",
+        )?;
+        Ok(())
+    }
+
+    pub fn session_count(&self) -> Result<u32> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))?;
+        Ok(count as u32)
+    }
+
+    pub fn run_count(&self) -> Result<u32> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM runs", [], |row| row.get(0))?;
+        Ok(count as u32)
+    }
+}
+
+// ── Helpers ──────────────────────────────────────────────────
+
+fn row_to_session_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionIndexEntry> {
+    let id_str: String = row.get(0)?;
+    let run_id_str: Option<String> = row.get(1)?;
+    let is_ralph: i32 = row.get(14)?;
+    Ok(SessionIndexEntry {
+        id: Uuid::parse_str(&id_str).unwrap_or_default(),
+        run_id: run_id_str.and_then(|s| Uuid::parse_str(&s).ok()),
+        source_session_id: row.get(2)?,
+        project_path: row.get(3)?,
+        project_hash: row.get(4)?,
+        slug: row.get(5)?,
+        started_at: row.get(6)?,
+        ended_at: row.get(7)?,
+        duration_seconds: row.get(8)?,
+        message_count: row.get(9)?,
+        files_changed_count: row.get(10)?,
+        jj_changes_count: row.get(11)?,
+        outcome: row.get(12)?,
+        review_status: row.get(13)?,
+        is_ralph_iteration: is_ralph != 0,
+        ralph_iteration_index: row.get(15)?,
+        team_role: row.get(16)?,
+        size_bytes: row.get(17)?,
+    })
+}
+
+fn row_to_run_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunIndexEntry> {
+    let id_str: String = row.get(0)?;
+    Ok(RunIndexEntry {
+        id: Uuid::parse_str(&id_str).unwrap_or_default(),
+        run_type: row.get(1)?,
+        project_path: row.get(2)?,
+        project_hash: row.get(3)?,
+        started_at: row.get(4)?,
+        ended_at: row.get(5)?,
+        duration_seconds: row.get(6)?,
+        session_count: row.get(7)?,
+        total_files_changed: row.get(8)?,
+        sessions_passed: row.get(9)?,
+        sessions_failed: row.get(10)?,
+        sessions_incomplete: row.get(11)?,
+        outcome: row.get(12)?,
+        unexplained_count: row.get(13)?,
+        review_status: row.get(14)?,
+        size_bytes: row.get(15)?,
+    })
+}
+
+fn outcome_to_str(outcome: &SessionOutcome) -> &'static str {
+    match outcome {
+        SessionOutcome::Success => "success",
+        SessionOutcome::TestFailure => "test_failure",
+        SessionOutcome::BuildFailure => "build_failure",
+        SessionOutcome::Incomplete => "incomplete",
+        SessionOutcome::Unknown => "unknown",
+    }
+}
+
+fn review_status_to_str(status: &ReviewStatus) -> &'static str {
+    match status {
+        ReviewStatus::Pending => "pending",
+        ReviewStatus::InReview => "in_review",
+        ReviewStatus::Approved => "approved",
+        ReviewStatus::ChangesRequested => "changes_requested",
+        ReviewStatus::Skipped => "skipped",
+    }
+}
+
+fn run_outcome_to_str(outcome: &RunOutcome) -> &'static str {
+    match outcome {
+        RunOutcome::AllPassed => "all_passed",
+        RunOutcome::PartialFailure { .. } => "partial_failure",
+        RunOutcome::AllFailed => "all_failed",
+        RunOutcome::Unknown => "unknown",
+    }
+}
+
+fn run_type_to_str(run_type: &RunType) -> &'static str {
+    match run_type {
+        RunType::Interactive => "interactive",
+        RunType::RalphLoop => "ralph_loop",
+        RunType::AgentTeam => "agent_team",
+        RunType::Manual => "manual",
+    }
+}
+
+fn sort_field_sql(field: &RunSortField) -> &'static str {
+    match field {
+        RunSortField::StartedAt => "started_at",
+        RunSortField::SessionCount => "session_count",
+        RunSortField::FilesChanged => "total_files_changed",
+        RunSortField::Duration => "duration_seconds",
+    }
+}
