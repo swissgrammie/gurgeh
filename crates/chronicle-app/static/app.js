@@ -1059,7 +1059,6 @@
     const card = el('div', {
       className: 'card',
       style: `cursor:pointer;${borderStyle}`,
-      onclick: () => navigate(`#/sessions/${s.id}`),
     },
       el('div', { className: 'flex items-center justify-between mb-8' },
         el('div', { className: 'flex items-center gap-8' },
@@ -1092,6 +1091,89 @@
         )
       );
     }
+
+    // Expand/collapse on click
+    let expanded = false;
+    let expandDiv = null;
+    card.onclick = async (e) => {
+      if (expandDiv && expandDiv.contains(e.target)) return;
+      if (expanded) {
+        if (expandDiv) expandDiv.remove();
+        expandDiv = null;
+        expanded = false;
+        return;
+      }
+
+      try {
+        const session = await api.get(`/sessions/${s.id}`);
+        expandDiv = el('div', {
+          style: 'margin-top:10px;padding-top:10px;border-top:var(--border-width) solid var(--border)',
+          onclick: (ev) => ev.stopPropagation(),
+        });
+
+        // Conversation snippet
+        const conv = session.conversation || [];
+        const firstHuman = conv.find((m) => m.role === 'human');
+        const firstAssistant = conv.find((m) => m.role === 'assistant');
+
+        function extractText(msg) {
+          if (!msg) return '';
+          if (typeof msg.content === 'string') return msg.content;
+          if (Array.isArray(msg.content)) {
+            return msg.content
+              .filter((b) => typeof b === 'string' || b.type === 'text')
+              .map((b) => typeof b === 'string' ? b : b.text || '')
+              .join(' ');
+          }
+          return '';
+        }
+
+        function truncate(text, max) {
+          if (text.length <= max) return text;
+          return text.slice(0, max) + '\u2026';
+        }
+
+        if (firstHuman || firstAssistant) {
+          const convDiv = el('div', { style: 'margin-bottom:8px;font-size:12px' });
+          if (firstHuman) {
+            convDiv.appendChild(el('div', { style: 'margin-bottom:4px' },
+              el('strong', { style: 'color:var(--text-secondary)' }, 'Human: '),
+              el('span', { className: 'text-muted' }, truncate(extractText(firstHuman), 200))
+            ));
+          }
+          if (firstAssistant) {
+            convDiv.appendChild(el('div', null,
+              el('strong', { style: 'color:var(--text-secondary)' }, 'Assistant: '),
+              el('span', { className: 'text-muted' }, truncate(extractText(firstAssistant), 200))
+            ));
+          }
+          expandDiv.appendChild(convDiv);
+        }
+
+        // Diff summary from commits
+        if (sessionCommits.length > 0) {
+          const diffDiv = el('div', { style: 'font-size:11px;margin-bottom:8px' });
+          sessionCommits.forEach((c) => {
+            (c.files || []).forEach((f) => {
+              diffDiv.appendChild(el('div', { className: 'mono text-muted', style: 'padding:1px 0' }, f));
+            });
+          });
+          expandDiv.appendChild(diffDiv);
+        }
+
+        // "Open ->" link
+        expandDiv.appendChild(el('a', {
+          href: `#/sessions/${s.id}`,
+          style: 'font-size:12px;color:var(--accent)',
+          onclick: (ev) => { ev.stopPropagation(); },
+        }, 'Open \u2192'));
+
+        card.appendChild(expandDiv);
+        expanded = true;
+      } catch (err) {
+        // Silently fail - card still works
+      }
+    };
 
     return card;
   }
