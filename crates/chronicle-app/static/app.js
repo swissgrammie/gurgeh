@@ -686,6 +686,7 @@
     hotFiles: [],
     failing: [],
     dirTree: [],
+    commits: [],
   };
 
   route('/runs/:id', async (params) => {
@@ -694,12 +695,13 @@
 
     try {
       // Fetch run and supporting data in parallel
-      const [run, sessions, hotFiles, failing, dirTree] = await Promise.all([
+      const [run, sessions, hotFiles, failing, dirTree, commits] = await Promise.all([
         api.get(`/runs/${params.id}`),
         api.get(`/runs/${params.id}/sessions`),
         api.get(`/runs/${params.id}/hot-files`),
         api.get(`/runs/${params.id}/failing`),
         api.get(`/runs/${params.id}/directory-tree`),
+        api.get(`/runs/${params.id}/commits`),
       ]);
 
       runDetail.run = run;
@@ -707,6 +709,7 @@
       runDetail.hotFiles = hotFiles;
       runDetail.failing = failing;
       runDetail.dirTree = dirTree;
+      runDetail.commits = commits;
 
       setBreadcrumb([
         { text: 'Runs', href: '#/' },
@@ -727,10 +730,10 @@
 
         switch (index) {
           case 0:
-            content.appendChild(renderRunOverview(run, sessions, hotFiles, failing));
+            content.appendChild(renderRunOverview(run, sessions, hotFiles, failing, commits));
             break;
           case 1:
-            content.appendChild(renderTimeline(run, sessions));
+            content.appendChild(renderTimeline(run, sessions, commits));
             break;
           case 2:
             content.appendChild(renderChanges(run, dirTree));
@@ -755,7 +758,7 @@
   });
 
   // ── Overview Tab (Task 2.5) ─────────────────────
-  function renderRunOverview(run, sessions, hotFiles, failing) {
+  function renderRunOverview(run, sessions, hotFiles, failing, commits) {
     const frag = el('div', { className: 'flex flex-col gap-16' });
     const stats = run.stats || {};
     const outcomeType = formatOutcomeType(run.outcome);
@@ -928,7 +931,7 @@
   }
 
   // ── Timeline Tab (Task 2.6) ─────────────────────
-  function renderTimeline(run, sessions) {
+  function renderTimeline(run, sessions, commits) {
     const frag = el('div', { className: 'flex flex-col gap-8' });
 
     if (!sessions.length) {
