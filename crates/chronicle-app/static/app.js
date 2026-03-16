@@ -776,16 +776,42 @@
       )
     );
 
+    let activeFilter = null;
+    let sessCard = null;
+    let filterChip = null;
+
+    function applySessionFilter(type) {
+      if (activeFilter === type) {
+        activeFilter = null;
+      } else {
+        activeFilter = type;
+      }
+      if (sessCard) {
+        const rows = sessCard.querySelectorAll('[data-outcome-type]');
+        rows.forEach((row) => {
+          row.style.display = (!activeFilter || row.dataset.outcomeType === activeFilter) ? '' : 'none';
+        });
+      }
+      if (filterChip) {
+        if (activeFilter) {
+          filterChip.textContent = `Showing: ${activeFilter} ✕`;
+          filterChip.style.display = '';
+        } else {
+          filterChip.style.display = 'none';
+        }
+      }
+    }
+
     if (total > 0) {
       const bar = el('div', { style: 'display:flex;height:8px;border-radius:4px;overflow:hidden;background:var(--bg-code);margin-bottom:8px' });
       if (passed > 0) {
-        bar.appendChild(el('div', { style: `width:${(passed / total) * 100}%;background:var(--heat-created)` }));
+        bar.appendChild(el('div', { style: `width:${(passed / total) * 100}%;background:var(--heat-created);cursor:pointer`, onclick: () => applySessionFilter('passed') }));
       }
       if (failed > 0) {
-        bar.appendChild(el('div', { style: `width:${(failed / total) * 100}%;background:var(--heat-deleted)` }));
+        bar.appendChild(el('div', { style: `width:${(failed / total) * 100}%;background:var(--heat-deleted);cursor:pointer`, onclick: () => applySessionFilter('failed') }));
       }
       if (incomplete > 0) {
-        bar.appendChild(el('div', { style: `width:${(incomplete / total) * 100}%;background:var(--heat-modified)` }));
+        bar.appendChild(el('div', { style: `width:${(incomplete / total) * 100}%;background:var(--heat-modified);cursor:pointer`, onclick: () => applySessionFilter('incomplete') }));
       }
       outcomeCard.appendChild(bar);
 
@@ -921,16 +947,25 @@
 
     // Session list summary
     if (sessions.length > 1) {
-      const sessCard = el('div', { className: 'card' },
+      sessCard = el('div', { className: 'card' },
         el('div', { className: 'flex items-center gap-8 mb-8' },
           el('strong', null, 'Sessions'),
           el('span', { className: 'text-muted', style: 'font-size:12px' }, `${sessions.length} total`)
         )
       );
+      filterChip = el('div', {
+        className: 'filter-chip active',
+        style: 'display:none;cursor:pointer;margin-bottom:8px',
+        onclick: () => applySessionFilter(activeFilter),
+      });
+      sessCard.appendChild(filterChip);
       sessions.forEach((s) => {
         const outclass = s.outcome === 'success' || s.outcome === 'unknown' ? 'badge-ok'
           : (s.outcome === 'test_failure' || s.outcome === 'build_failure') ? 'badge-error'
           : 'badge-muted';
+        const outcomeCategory = (s.outcome === 'success' || s.outcome === 'unknown') ? 'passed'
+          : (s.outcome === 'test_failure' || s.outcome === 'build_failure') ? 'failed'
+          : 'incomplete';
         const row = el('div', {
           style: 'display:flex;align-items:center;justify-content:space-between;padding:4px 0;border-bottom:var(--border-width) solid var(--border);font-size:12px;cursor:pointer',
           onclick: () => navigate(`#/sessions/${s.id}`),
@@ -946,6 +981,7 @@
           el('div', { className: 'text-muted' },
             `${s.files_changed_count} files · ${formatDuration(s.duration_seconds)}`)
         );
+        row.dataset.outcomeType = outcomeCategory;
         sessCard.appendChild(row);
       });
       frag.appendChild(sessCard);
