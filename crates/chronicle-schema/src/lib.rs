@@ -328,6 +328,8 @@ pub struct JjChange {
     pub files: Vec<String>,
     pub lines_added: u32,
     pub lines_removed: u32,
+    /// Which session this commit is attributed to. None if ambiguous.
+    pub attributed_session_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
