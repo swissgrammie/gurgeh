@@ -1,0 +1,275 @@
+<!--
+  Chronicle — Session Detail (Timeline View) Mockup
+  
+  This shows the timeline-as-spine approach for sessions with < 30 files.
+  Each card is one jj hook commit (from on-stop.sh / on-test-pass.sh).
+  Click a card to expand and see the conversation + diff for that step.
+  
+  Key design decisions:
+  - jj timeline IS the main panel, not conversation or file tree
+  - Unexplained changes (.env) stand out visually in amber
+  - Intent is on the sidebar as reference context
+  - Summary card at top is the 5-second version for scanning
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Chronicle — Session Detail (Timeline)</title>
+<style>
+*{box-sizing:border-box;margin:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#1a1a1a;font-size:14px;line-height:1.5;background:#f5f5f0;padding:20px}
+.app{display:grid;grid-template-columns:280px minmax(0,1fr);grid-template-rows:52px 1fr;min-height:720px;border:0.5px solid #d4d4d0;border-radius:12px;overflow:hidden;max-width:1200px;margin:0 auto;background:#fff}
+.topbar{grid-column:1/-1;display:flex;align-items:center;gap:12px;padding:0 16px;border-bottom:0.5px solid #d4d4d0;background:#fff}
+.topbar-back{font-size:13px;color:#666;cursor:pointer;padding:4px 8px;border-radius:6px}
+.topbar-back:hover{background:#f0f0eb}
+.topbar-slug{font-weight:500;font-size:15px;flex:1}
+.topbar-meta{font-size:12px;color:#666;display:flex;gap:12px;align-items:center}
+.badge{font-size:11px;padding:2px 8px;border-radius:10px;font-weight:500}
+.badge-risk{background:#FCEBEB;color:#A32D2D}
+.badge-ok{background:#EAF3DE;color:#3B6D11}
+.badge-warn{background:#FAEEDA;color:#854F0B}
+.badge-status{background:#E6F1FB;color:#0C447C}
+.sidebar{border-right:0.5px solid #d4d4d0;overflow-y:auto;background:#fff;padding:0}
+.sidebar-section{padding:12px 14px;border-bottom:0.5px solid #d4d4d0}
+.sidebar-label{font-size:11px;color:#999;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px}
+.intent-goal{font-size:13px;font-weight:500;margin-bottom:6px}
+.intent-constraint{font-size:12px;color:#666;padding-left:10px;border-left:2px solid #d4d4d0;margin:4px 0}
+.score-row{display:flex;justify-content:space-between;align-items:center;font-size:12px;padding:3px 0}
+.score-bar{width:60px;height:4px;background:#f0f0eb;border-radius:2px;overflow:hidden}
+.score-fill{height:100%;border-radius:2px}
+.file-item{display:flex;align-items:center;gap:6px;font-size:12px;padding:3px 0;font-family:monospace;cursor:pointer}
+.file-item:hover{color:#185FA5}
+.file-dot{width:6px;height:6px;border-radius:50%;flex-shrink:0}
+.file-warn{font-size:10px;color:#854F0B;flex-shrink:0}
+.main{overflow-y:auto;background:#f5f5f0;padding:16px 20px}
+.timeline{position:relative;padding-left:24px}
+.timeline::before{content:'';position:absolute;left:7px;top:0;bottom:0;width:1.5px;background:#d4d4d0}
+.step{position:relative;margin-bottom:16px}
+.step-dot{position:absolute;left:-24px;top:6px;width:16px;height:16px;border-radius:50%;border:1.5px solid #aaa;background:#fff;display:flex;align-items:center;justify-content:center}
+.step-dot-active{border-color:#185FA5;background:#E6F1FB}
+.step-card{background:#fff;border:0.5px solid #d4d4d0;border-radius:12px;padding:12px 14px;cursor:pointer;transition:border-color 0.15s}
+.step-card:hover{border-color:#aaa}
+.step-card.expanded{border-color:#888}
+.step-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:4px}
+.step-desc{font-size:13px;font-weight:500}
+.step-time{font-size:11px;color:#999}
+.step-files{font-size:12px;color:#666;margin-bottom:6px}
+.step-stats{display:flex;gap:10px;font-size:11px;color:#999}
+.step-add{color:#27500A}
+.step-rm{color:#A32D2D}
+.step-detail{margin-top:10px;border-top:0.5px solid #d4d4d0;padding-top:10px}
+.conv-bubble{font-size:12px;padding:8px 10px;border-radius:8px;margin:4px 0;max-width:95%}
+.conv-user{background:#E6F1FB;color:#0C447C;margin-left:auto;text-align:right}
+.conv-assistant{background:#f0f0eb}
+.conv-tool{font-size:11px;color:#666;padding:4px 10px;font-family:monospace}
+.diff-block{font-family:monospace;font-size:11px;line-height:1.6;padding:8px;background:#f0f0eb;border-radius:6px;overflow-x:auto;margin-top:6px}
+.diff-add{color:#27500A}
+.diff-rm{color:#A32D2D}
+.diff-hdr{color:#999}
+.review-bar{display:flex;gap:8px;padding:12px 14px;border-top:0.5px solid #d4d4d0;background:#fff;margin-top:auto}
+.review-bar button{padding:6px 14px;font-size:13px;border-radius:6px;cursor:pointer;border:0.5px solid #aaa;background:transparent;color:#1a1a1a}
+.review-bar button:hover{background:#f0f0eb}
+.review-bar .btn-approve{border-color:#3B6D11;color:#27500A}
+.review-bar .btn-approve:hover{background:#EAF3DE}
+.summary-card{background:#fff;border:0.5px solid #d4d4d0;border-radius:12px;padding:12px 14px;margin-bottom:16px;font-size:13px;color:#666}
+</style>
+</head>
+<body>
+
+<div class="app">
+  <div class="topbar">
+    <span class="topbar-back">&#8592; sessions</span>
+    <span class="topbar-slug">bold-purple-falcon</span>
+    <div class="topbar-meta">
+      <span>12 min</span>
+      <span>4 files</span>
+      <span>6 jj commits</span>
+      <span class="badge badge-risk">risk 72</span>
+      <span class="badge badge-warn">needs review</span>
+    </div>
+  </div>
+
+  <div class="sidebar">
+    <div class="sidebar-section">
+      <div class="sidebar-label">Intent</div>
+      <div class="intent-goal">Refactor auth module to JWT tokens</div>
+      <div class="intent-constraint">Don't break existing session endpoints</div>
+      <div class="intent-constraint">Use RS256 signing</div>
+      <div style="font-size:11px;color:#999;margin-top:6px">confidence: 0.91</div>
+    </div>
+
+    <div class="sidebar-section">
+      <div class="sidebar-label">Triage</div>
+      <div class="score-row">
+        <span>Risk</span>
+        <div class="score-bar"><div class="score-fill" style="width:72%;background:#E24B4A"></div></div>
+        <span>72</span>
+      </div>
+      <div class="score-row">
+        <span>Novelty</span>
+        <div class="score-bar"><div class="score-fill" style="width:45%;background:#BA7517"></div></div>
+        <span>45</span>
+      </div>
+      <div class="score-row">
+        <span>Coverage</span>
+        <div class="score-bar"><div class="score-fill" style="width:83%;background:#639922"></div></div>
+        <span>83</span>
+      </div>
+      <div style="font-size:11px;color:#666;margin-top:6px">High risk: modifies auth + .env</div>
+    </div>
+
+    <div class="sidebar-section">
+      <div class="sidebar-label">Files changed</div>
+      <div class="file-item"><span class="file-dot" style="background:#639922"></span> src/auth/jwt.rs <span style="font-size:10px;color:#999">+142</span></div>
+      <div class="file-item"><span class="file-dot" style="background:#BA7517"></span> src/auth/session.rs <span style="font-size:10px;color:#999">+8 -34</span></div>
+      <div class="file-item"><span class="file-dot" style="background:#BA7517"></span> src/middleware/auth.rs <span style="font-size:10px;color:#999">+22 -18</span></div>
+      <div class="file-item"><span class="file-dot" style="background:#BA7517"></span> .env <span class="file-warn">!</span> <span style="font-size:10px;color:#999">+2</span></div>
+      <div style="font-size:11px;color:#854F0B;margin-top:4px;padding-left:18px">! .env not discussed in conversation</div>
+    </div>
+
+    <div class="sidebar-section" style="border-bottom:none">
+      <div class="sidebar-label">Session info</div>
+      <div style="font-size:12px;color:#666;display:grid;grid-template-columns:auto 1fr;gap:2px 8px">
+        <span>Source</span><span>Claude Code</span>
+        <span>Duration</span><span>12m 34s</span>
+        <span>Tokens</span><span>47,231 in / 12,854 out</span>
+        <span>Compactions</span><span>0</span>
+        <span>Branch</span><span>feat/jwt-auth</span>
+      </div>
+    </div>
+
+    <div class="review-bar">
+      <button class="btn-approve">Approve</button>
+      <button>Request changes</button>
+      <button style="margin-left:auto;color:#999">Skip</button>
+    </div>
+  </div>
+
+  <div class="main">
+    <div class="summary-card">
+      Refactored auth from session cookies to JWT tokens. Created jwt.rs with RS256 signing and refresh rotation. Updated auth middleware. All 8 tests pass. One unexplained change: .env was modified but not discussed.
+    </div>
+
+    <div class="timeline">
+      <div class="step">
+        <div class="step-dot"></div>
+        <div class="step-card" onclick="this.classList.toggle('expanded');this.querySelector('.step-detail').style.display=this.classList.contains('expanded')?'block':'none'">
+          <div class="step-header">
+            <span class="step-desc">Read: src/auth/session.rs</span>
+            <span class="step-time">10:00:05</span>
+          </div>
+          <div class="step-files">Examined existing session-based auth implementation</div>
+          <div class="step-stats"><span>0 files changed</span></div>
+          <div class="step-detail" style="display:none">
+            <div class="conv-bubble conv-user">Refactor the auth module to use JWT tokens. Use RS256 signing. Don't break existing session endpoints.</div>
+            <div class="conv-bubble conv-assistant">I'll start by examining the current auth implementation.</div>
+            <div class="conv-tool">Read src/auth/session.rs (247 lines)</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="step-dot step-dot-active"></div>
+        <div class="step-card expanded">
+          <div class="step-header">
+            <span class="step-desc">impl: src/auth/jwt.rs</span>
+            <span class="step-time">10:02:31</span>
+          </div>
+          <div class="step-files">Created JWT token generation and validation</div>
+          <div class="step-stats"><span class="step-add">+142 lines</span><span>1 file created</span></div>
+          <div class="step-detail" style="display:block">
+            <div class="conv-bubble conv-assistant">I'll create the JWT module with RS256 signing and refresh token rotation.</div>
+            <div class="conv-tool">Write src/auth/jwt.rs (142 lines)</div>
+            <div class="diff-block">
+              <div class="diff-hdr">--- /dev/null</div>
+              <div class="diff-hdr">+++ b/src/auth/jwt.rs</div>
+              <div class="diff-add">+use jsonwebtoken::{encode, decode, Header, Algorithm};</div>
+              <div class="diff-add">+use serde::{Serialize, Deserialize};</div>
+              <div class="diff-add">+</div>
+              <div class="diff-add">+#[derive(Debug, Serialize, Deserialize)]</div>
+              <div class="diff-add">+pub struct Claims {</div>
+              <div class="diff-add">+    pub sub: String,</div>
+              <div class="diff-add">+    pub exp: usize,</div>
+              <div class="diff-add">+    pub iat: usize,</div>
+              <div class="diff-add">+}</div>
+              <div style="color:#999">  ... +132 more lines</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="step-dot"></div>
+        <div class="step-card" onclick="this.classList.toggle('expanded');this.querySelector('.step-detail').style.display=this.classList.contains('expanded')?'block':'none'">
+          <div class="step-header">
+            <span class="step-desc">impl: src/middleware/auth.rs</span>
+            <span class="step-time">10:04:47</span>
+          </div>
+          <div class="step-files">Updated auth middleware to verify JWT</div>
+          <div class="step-stats"><span class="step-add">+22</span><span class="step-rm">-18</span><span>1 file modified</span></div>
+          <div class="step-detail" style="display:none">
+            <div class="conv-bubble conv-assistant">Now updating the middleware to verify JWT tokens instead of session cookies.</div>
+            <div class="conv-tool">Edit src/middleware/auth.rs</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="step-dot"></div>
+        <div class="step-card" onclick="this.classList.toggle('expanded');this.querySelector('.step-detail').style.display=this.classList.contains('expanded')?'block':'none'">
+          <div class="step-header">
+            <span class="step-desc" style="color:#854F0B">update: .env</span>
+            <span class="step-time">10:05:12</span>
+          </div>
+          <div class="step-files" style="color:#854F0B">! Not discussed in conversation</div>
+          <div class="step-stats"><span class="step-add">+2 lines</span></div>
+          <div class="step-detail" style="display:none">
+            <div class="conv-tool">Edit .env</div>
+            <div class="diff-block">
+              <div class="diff-add">+JWT_SECRET=changeme_in_production</div>
+              <div class="diff-add">+JWT_EXPIRY_SECONDS=3600</div>
+            </div>
+            <div style="font-size:11px;color:#854F0B;margin-top:6px;padding:6px;background:#FAEEDA;border-radius:6px">This file change was not mentioned or discussed in the conversation. The agent added JWT configuration variables without being asked.</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="step-dot"></div>
+        <div class="step-card" onclick="this.classList.toggle('expanded');this.querySelector('.step-detail').style.display=this.classList.contains('expanded')?'block':'none'">
+          <div class="step-header">
+            <span class="step-desc">impl+test: src/auth/jwt.rs, tests/auth_test.rs</span>
+            <span class="step-time">10:08:23</span>
+          </div>
+          <div class="step-files">Added 8 tests for JWT generation and validation</div>
+          <div class="step-stats"><span class="step-add">+96</span><span>1 file created</span></div>
+          <div class="step-detail" style="display:none">
+            <div class="conv-bubble conv-assistant">Adding comprehensive tests for the JWT module.</div>
+            <div class="conv-tool">Write tests/auth_test.rs (96 lines)</div>
+            <div class="conv-tool" style="color:#27500A">Bash: cargo test &#8212; 8 passed, 0 failed</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="step-dot" style="border-color:#639922;background:#EAF3DE"></div>
+        <div class="step-card" onclick="this.classList.toggle('expanded');this.querySelector('.step-detail').style.display=this.classList.contains('expanded')?'block':'none'">
+          <div class="step-header">
+            <span class="step-desc">Session complete</span>
+            <span class="step-time">10:12:34</span>
+          </div>
+          <div class="step-files">All tests pass. 4 files changed, 8 tests added.</div>
+          <div class="step-stats"><span class="step-add">+270 total</span><span class="step-rm">-52 total</span><span class="badge badge-ok" style="font-size:10px">tests pass</span></div>
+          <div class="step-detail" style="display:none">
+            <div class="conv-bubble conv-assistant">Done. Created JWT module with RS256 signing and refresh rotation. Updated middleware. All 8 tests pass.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+</body>
+</html>

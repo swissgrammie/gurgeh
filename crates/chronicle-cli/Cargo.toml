@@ -1,0 +1,14 @@
+[package]
+name = "chronicle-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chronicle-schema = { path = "../chronicle-schema" }
+chronicle-reader = { path = "../chronicle-reader" }
+chronicle-storage = { path = "../chronicle-storage" }
+chronicle-app = { path = "../chronicle-app" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,303 @@
+<!--
+  Chronicle — Session Detail (Changes View) Mockup
+  
+  This shows the directory card grid approach for sessions with 30+ files.
+  Designed for Ralph loops and Agent Team sessions that touch 100+ files.
+  
+  Key design decisions:
+  - Directory cards instead of flat file list (6 cards vs 147 lines)
+  - Heatbar per directory shows composition at a glance
+  - Unexplained changes surfaced ABOVE everything as amber banner
+  - jj commit activity bar shows the session's work rhythm
+  - Filter chips with counts for instant narrowing
+  - Text search for targeted lookup
+  - Intent is inline (not sidebar) to maximize horizontal space
+  - Four tabs: Timeline / Changes / Conversation / Diff
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Chronicle — Session Detail (Changes, 147 files)</title>
+<style>
+*{box-sizing:border-box;margin:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#1a1a1a;font-size:13px;line-height:1.5;background:#f5f5f0;padding:20px}
+.app{border:0.5px solid #d4d4d0;border-radius:12px;overflow:hidden;min-height:800px;display:grid;grid-template-rows:48px auto auto 1fr auto;max-width:1100px;margin:0 auto;background:#fff}
+.topbar{display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:0.5px solid #d4d4d0;background:#fff}
+.topbar-back{font-size:12px;color:#666;cursor:pointer;padding:4px 8px;border-radius:6px}
+.topbar-back:hover{background:#f0f0eb}
+.topbar-slug{font-weight:500;font-size:14px}
+.topbar-spacer{flex:1}
+.pill{font-size:10px;padding:2px 8px;border-radius:10px;font-weight:500;white-space:nowrap}
+.pill-red{background:#FCEBEB;color:#A32D2D}
+.pill-green{background:#EAF3DE;color:#3B6D11}
+.pill-amber{background:#FAEEDA;color:#854F0B}
+.pill-blue{background:#E6F1FB;color:#0C447C}
+.pill-gray{background:#f0f0eb;color:#666}
+.tabs{display:flex;border-bottom:0.5px solid #d4d4d0;background:#fff;padding:0 16px}
+.tab{padding:10px 14px;font-size:12px;color:#666;cursor:pointer;border-bottom:2px solid transparent;font-weight:400}
+.tab:hover{color:#1a1a1a}
+.tab.active{color:#1a1a1a;font-weight:500;border-bottom-color:#185FA5}
+.tab-count{font-size:10px;color:#999;margin-left:4px}
+.content{overflow-y:auto;background:#f5f5f0;padding:16px 20px}
+.stat{display:flex;align-items:center;gap:4px;font-size:12px;color:#666}
+.stat b{font-weight:500;color:#1a1a1a}
+.treemap{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:8px;margin-bottom:16px}
+.dir-card{background:#fff;border:0.5px solid #d4d4d0;border-radius:12px;overflow:hidden;cursor:pointer;transition:border-color 0.15s}
+.dir-card:hover{border-color:#aaa}
+.dir-card.flagged{border-left:3px solid #BA7517;border-radius:0 12px 12px 0}
+.dir-header{display:flex;justify-content:space-between;align-items:center;padding:8px 10px;border-bottom:0.5px solid #d4d4d0}
+.dir-name{font-weight:500;font-size:12px;font-family:monospace}
+.dir-stats{font-size:10px;color:#999}
+.dir-files{padding:6px 10px;max-height:120px;overflow-y:auto}
+.dir-file{display:flex;align-items:center;gap:5px;font-size:11px;font-family:monospace;padding:2px 0;color:#666}
+.dir-file:hover{color:#1a1a1a}
+.dot{width:5px;height:5px;border-radius:50%;flex-shrink:0}
+.dot-green{background:#639922}
+.dot-amber{background:#BA7517}
+.dot-red{background:#A32D2D}
+.dir-file .lc{margin-left:auto;font-size:10px;color:#999;white-space:nowrap}
+.heatbar{height:6px;display:flex;border-radius:3px;overflow:hidden;gap:1px;margin:4px 10px 8px}
+.heatbar span{flex:1;border-radius:1px}
+.search-row{display:flex;gap:8px;margin-bottom:12px;align-items:center;flex-wrap:wrap}
+.search-row input{flex:1;min-width:200px;padding:6px 10px;font-size:12px;border:0.5px solid #d4d4d0;border-radius:6px;background:#fff;color:#1a1a1a}
+.filter-chip{font-size:11px;padding:3px 10px;border-radius:12px;border:0.5px solid #d4d4d0;background:#fff;cursor:pointer;color:#666}
+.filter-chip:hover,.filter-chip.on{background:#E6F1FB;color:#0C447C;border-color:transparent}
+.filter-chip.warn{border-color:#BA7517;color:#854F0B}
+.filter-chip.warn:hover,.filter-chip.warn.on{background:#FAEEDA}
+.timeline-mini{display:flex;gap:3px;align-items:end;height:24px;margin-bottom:8px;padding:0 2px}
+.tbar{width:100%;border-radius:2px 2px 0 0;min-width:3px;cursor:pointer;transition:opacity 0.15s}
+.tbar:hover{opacity:0.7}
+.section-label{font-size:11px;color:#999;text-transform:uppercase;letter-spacing:0.5px;margin:14px 0 8px}
+.unexplained-list{background:#fff;border:0.5px solid #BA7517;border-radius:12px;padding:10px 12px;margin-bottom:14px;border-left:3px solid #BA7517;border-top-left-radius:0;border-bottom-left-radius:0}
+.unexplained-item{display:flex;align-items:center;gap:6px;font-size:12px;font-family:monospace;padding:3px 0}
+.unexplained-item .why{font-family:-apple-system,sans-serif;color:#854F0B;font-size:11px;margin-left:8px}
+.review-footer{display:flex;gap:8px;padding:10px 16px;border-top:0.5px solid #d4d4d0;background:#fff;align-items:center}
+.review-footer button{padding:6px 14px;font-size:12px;border-radius:6px;cursor:pointer;border:0.5px solid #aaa;background:transparent;color:#1a1a1a}
+.review-footer button:hover{background:#f0f0eb}
+.review-footer .btn-approve{border-color:#3B6D11;color:#27500A}
+.review-footer .btn-approve:hover{background:#EAF3DE}
+.intent-inline{display:flex;gap:16px;margin-bottom:14px;padding:10px 12px;background:#fff;border:0.5px solid #d4d4d0;border-radius:12px;align-items:center}
+.intent-inline .goal{font-size:13px;font-weight:500;flex:1}
+.score-mini{display:flex;flex-direction:column;align-items:center;gap:2px}
+.score-mini .num{font-size:14px;font-weight:500}
+.score-mini .label{font-size:9px;color:#999;text-transform:uppercase;letter-spacing:0.3px}
+.legend{display:flex;gap:12px;font-size:10px;color:#999;margin-bottom:14px}
+.legend span::before{content:'';display:inline-block;width:8px;height:8px;border-radius:2px;vertical-align:middle;margin-right:3px}
+.legend .l-impl::before{background:#97C459}
+.legend .l-test::before{background:#C0DD97}
+.legend .l-fix::before{background:#F09595}
+.legend .l-read::before{background:#B5D4F4}
+.legend .l-config::before{background:#FAC775}
+</style>
+</head>
+<body>
+
+<div class="app">
+  <div class="topbar">
+    <span class="topbar-back">&#8592; sessions</span>
+    <span class="topbar-slug">zesty-singing-newell</span>
+    <span class="pill pill-gray">ralph iteration</span>
+    <span class="topbar-spacer"></span>
+    <span class="pill pill-amber">risk 68</span>
+    <span class="pill pill-blue">pending review</span>
+    <span style="font-size:11px;color:#999">23 min &#183; 147 files &#183; 14 jj commits</span>
+  </div>
+
+  <div class="tabs">
+    <div class="tab">Timeline<span class="tab-count">14</span></div>
+    <div class="tab active">Changes<span class="tab-count">147</span></div>
+    <div class="tab">Conversation</div>
+    <div class="tab">Diff</div>
+  </div>
+
+  <div class="content">
+    <div class="intent-inline">
+      <div class="goal">Implement JSONL reader with streaming parser, compaction handling, and continuation detection</div>
+      <div style="display:flex;gap:12px;align-items:center">
+        <div class="score-mini"><span class="num" style="color:#A32D2D">68</span><span class="label">Risk</span></div>
+        <div class="score-mini"><span class="num" style="color:#BA7517">52</span><span class="label">Novel</span></div>
+        <div class="score-mini"><span class="num" style="color:#639922">87</span><span class="label">Cover</span></div>
+      </div>
+    </div>
+
+    <div class="section-label">jj commit activity</div>
+    <div class="timeline-mini" title="Each bar = one jj hook commit. Height = lines changed.">
+      <div class="tbar" style="height:15%;background:#B5D4F4"></div>
+      <div class="tbar" style="height:40%;background:#97C459"></div>
+      <div class="tbar" style="height:25%;background:#97C459"></div>
+      <div class="tbar" style="height:60%;background:#97C459"></div>
+      <div class="tbar" style="height:35%;background:#C0DD97"></div>
+      <div class="tbar" style="height:20%;background:#F09595"></div>
+      <div class="tbar" style="height:50%;background:#97C459"></div>
+      <div class="tbar" style="height:30%;background:#C0DD97"></div>
+      <div class="tbar" style="height:70%;background:#97C459"></div>
+      <div class="tbar" style="height:15%;background:#FAC775"></div>
+      <div class="tbar" style="height:45%;background:#C0DD97"></div>
+      <div class="tbar" style="height:80%;background:#97C459"></div>
+      <div class="tbar" style="height:25%;background:#C0DD97"></div>
+      <div class="tbar" style="height:100%;background:#639922"></div>
+    </div>
+    <div class="legend">
+      <span class="l-impl">impl</span>
+      <span class="l-test">test</span>
+      <span class="l-fix">fix</span>
+      <span class="l-read">read</span>
+      <span class="l-config">config</span>
+    </div>
+
+    <div class="unexplained-list">
+      <div style="font-size:11px;font-weight:500;color:#854F0B;margin-bottom:6px">3 unexplained changes</div>
+      <div class="unexplained-item"><span class="dot dot-amber"></span>.cargo/config.toml<span class="why">Not mentioned in conversation</span></div>
+      <div class="unexplained-item"><span class="dot dot-amber"></span>rustfmt.toml<span class="why">Not mentioned in conversation</span></div>
+      <div class="unexplained-item"><span class="dot dot-red"></span>.env.example<span class="why">New file, not discussed</span></div>
+    </div>
+
+    <div class="search-row">
+      <input type="text" placeholder="Filter files... (e.g. src/reader, .toml, test)" />
+      <span class="filter-chip on">All 147</span>
+      <span class="filter-chip">Created 23</span>
+      <span class="filter-chip">Modified 118</span>
+      <span class="filter-chip">Deleted 6</span>
+      <span class="filter-chip warn">Unexplained 3</span>
+    </div>
+
+    <div class="treemap">
+      <div class="dir-card">
+        <div class="dir-header">
+          <span class="dir-name">src/reader/</span>
+          <span class="dir-stats">12 files &#183; +1,847 -23</span>
+        </div>
+        <div class="heatbar">
+          <span style="background:#639922;flex:3"></span><span style="background:#639922;flex:2"></span>
+          <span style="background:#97C459;flex:4"></span><span style="background:#97C459;flex:3"></span>
+          <span style="background:#639922;flex:2"></span><span style="background:#97C459;flex:1"></span>
+          <span style="background:#BA7517;flex:1"></span><span style="background:#97C459;flex:2"></span>
+          <span style="background:#639922;flex:1"></span><span style="background:#639922;flex:3"></span>
+          <span style="background:#97C459;flex:2"></span><span style="background:#97C459;flex:1"></span>
+        </div>
+        <div class="dir-files">
+          <div class="dir-file"><span class="dot dot-green"></span>mod.rs<span class="lc">+89</span></div>
+          <div class="dir-file"><span class="dot dot-green"></span>jsonl.rs<span class="lc">+342 -8</span></div>
+          <div class="dir-file"><span class="dot dot-green"></span>types.rs<span class="lc">+156</span></div>
+          <div class="dir-file"><span class="dot dot-green"></span>compaction.rs<span class="lc">+203</span></div>
+          <div class="dir-file"><span class="dot dot-green"></span>continuation.rs<span class="lc">+178</span></div>
+          <div class="dir-file"><span class="dot dot-green"></span>tool_calls.rs<span class="lc">+134</span></div>
+          <div class="dir-file"><span class="dot dot-green"></span>file_mapper.rs<span class="lc">+97</span></div>
+          <div class="dir-file"><span class="dot dot-green"></span>watcher.rs<span class="lc">+215</span></div>
+          <div class="dir-file"><span class="dot dot-green"></span>events.rs<span class="lc">+88</span></div>
+          <div class="dir-file"><span class="dot dot-green"></span>assembler.rs<span class="lc">+267</span></div>
+          <div class="dir-file"><span class="dot dot-amber"></span>errors.rs<span class="lc">+54 -15</span></div>
+          <div class="dir-file"><span class="dot dot-green"></span>ralph.rs<span class="lc">+24</span></div>
+        </div>
+      </div>
+
+      <div class="dir-card">
+        <div class="dir-header">
+          <span class="dir-name">tests/</span>
+          <span class="dir-stats">8 files &#183; +892</span>
+        </div>
+        <div class="heatbar">
+          <span style="background:#639922;flex:3"></span><span style="background:#639922;flex:2"></span>
+          <span style="background:#639922;flex:4"></span><span style="background:#639922;flex:1"></span>
+          <span style="background:#97C459;flex:2"></span><span style="background:#639922;flex:3"></span>
+          <span style="background:#639922;flex:2"></span><span style="background:#639922;flex:1"></span>
+        </div>
+        <div class="dir-files">
+          <div class="dir-file"><span class="dot dot-green"></span>jsonl_basic.rs<span class="lc">+143</span></div>
+          <div class="dir-file"><span class="dot dot-green"></span>jsonl_compaction.rs<span class="lc">+98</span></div>
+          <div class="dir-file"><span class="dot dot-green"></span>jsonl_continuation.rs<span class="lc">+112</span></div>
+          <div class="dir-file"><span class="dot dot-green"></span>tool_mapping.rs<span class="lc">+87</span></div>
+          <div class="dir-file"><span class="dot dot-green"></span>watcher.rs<span class="lc">+134</span></div>
+          <div class="dir-file"><span class="dot dot-green"></span>ralph_detection.rs<span class="lc">+67</span></div>
+          <div class="dir-file"><span class="dot dot-green"></span>integration.rs<span class="lc">+189</span></div>
+          <div class="dir-file"><span class="dot dot-green"></span>fixtures.rs<span class="lc">+62</span></div>
+        </div>
+      </div>
+
+      <div class="dir-card">
+        <div class="dir-header">
+          <span class="dir-name">src/schema/</span>
+          <span class="dir-stats">4 files &#183; +45 -12</span>
+        </div>
+        <div class="heatbar">
+          <span style="background:#BA7517;flex:2"></span><span style="background:#BA7517;flex:1"></span>
+          <span style="background:#BA7517;flex:3"></span><span style="background:#BA7517;flex:1"></span>
+        </div>
+        <div class="dir-files">
+          <div class="dir-file"><span class="dot dot-amber"></span>lib.rs<span class="lc">+18 -4</span></div>
+          <div class="dir-file"><span class="dot dot-amber"></span>session.rs<span class="lc">+12 -3</span></div>
+          <div class="dir-file"><span class="dot dot-amber"></span>message.rs<span class="lc">+8 -2</span></div>
+          <div class="dir-file"><span class="dot dot-amber"></span>tools.rs<span class="lc">+7 -3</span></div>
+        </div>
+      </div>
+
+      <div class="dir-card flagged">
+        <div class="dir-header">
+          <span class="dir-name" style="color:#854F0B">. (root)</span>
+          <span class="dir-stats">5 files &#183; +34 -2</span>
+        </div>
+        <div class="heatbar">
+          <span style="background:#BA7517;flex:2"></span><span style="background:#639922;flex:1"></span>
+          <span style="background:#E24B4A;flex:1"></span><span style="background:#BA7517;flex:1"></span>
+          <span style="background:#E24B4A;flex:1"></span>
+        </div>
+        <div class="dir-files">
+          <div class="dir-file"><span class="dot dot-amber"></span>Cargo.toml<span class="lc">+12 -2</span></div>
+          <div class="dir-file"><span class="dot dot-green"></span>Cargo.lock<span class="lc">+14</span></div>
+          <div class="dir-file" style="color:#854F0B"><span class="dot dot-amber"></span>.cargo/config.toml<span class="lc">+3</span><span class="why" style="font-size:9px;margin-left:4px">!</span></div>
+          <div class="dir-file" style="color:#854F0B"><span class="dot dot-amber"></span>rustfmt.toml<span class="lc">+2</span><span class="why" style="font-size:9px;margin-left:4px">!</span></div>
+          <div class="dir-file" style="color:#854F0B"><span class="dot dot-green"></span>.env.example<span class="lc">+3</span><span class="why" style="font-size:9px;margin-left:4px">!</span></div>
+        </div>
+      </div>
+
+      <div class="dir-card">
+        <div class="dir-header">
+          <span class="dir-name">src/storage/</span>
+          <span class="dir-stats">3 files &#183; +23 -8</span>
+        </div>
+        <div class="heatbar">
+          <span style="background:#BA7517;flex:2"></span><span style="background:#BA7517;flex:1"></span>
+          <span style="background:#BA7517;flex:1"></span>
+        </div>
+        <div class="dir-files">
+          <div class="dir-file"><span class="dot dot-amber"></span>mod.rs<span class="lc">+8 -3</span></div>
+          <div class="dir-file"><span class="dot dot-amber"></span>index.rs<span class="lc">+12 -4</span></div>
+          <div class="dir-file"><span class="dot dot-amber"></span>queries.rs<span class="lc">+3 -1</span></div>
+        </div>
+      </div>
+
+      <div class="dir-card">
+        <div class="dir-header">
+          <span class="dir-name">test-data/jsonl/</span>
+          <span class="dir-stats">6 files &#183; +423</span>
+        </div>
+        <div class="heatbar">
+          <span style="background:#639922;flex:2"></span><span style="background:#639922;flex:3"></span>
+          <span style="background:#639922;flex:1"></span><span style="background:#639922;flex:2"></span>
+          <span style="background:#639922;flex:4"></span><span style="background:#639922;flex:1"></span>
+        </div>
+        <div class="dir-files">
+          <div class="dir-file"><span class="dot dot-green"></span>basic.jsonl<span class="lc">+42</span></div>
+          <div class="dir-file"><span class="dot dot-green"></span>compaction.jsonl<span class="lc">+87</span></div>
+          <div class="dir-file"><span class="dot dot-green"></span>continuation_a.jsonl<span class="lc">+63</span></div>
+          <div class="dir-file"><span class="dot dot-green"></span>continuation_b.jsonl<span class="lc">+58</span></div>
+          <div class="dir-file"><span class="dot dot-green"></span>large_session.jsonl<span class="lc">+134</span></div>
+          <div class="dir-file"><span class="dot dot-green"></span>ralph_iteration.jsonl<span class="lc">+39</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="review-footer">
+    <button class="btn-approve">Approve</button>
+    <button>Request changes</button>
+    <span style="font-size:11px;color:#666;margin-left:8px">147 files &#183; +3,264 -45 &#183; 14 commits &#183; 23 min</span>
+    <span style="flex:1"></span>
+    <button style="color:#999">Skip</button>
+  </div>
+</div>
+
+</body>
+</html>

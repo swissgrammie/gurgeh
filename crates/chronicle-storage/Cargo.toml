@@ -1,0 +1,11 @@
+[package]
+name = "chronicle-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chronicle-schema = { path = "../chronicle-schema" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
