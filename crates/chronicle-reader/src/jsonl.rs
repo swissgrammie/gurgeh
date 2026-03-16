@@ -32,9 +32,11 @@ struct RawRecord {
     session_id: String,
     timestamp: DateTime<Utc>,
     uuid: String,
+    #[allow(dead_code)]
     parent_uuid: Option<String>,
     logical_parent_uuid: Option<String>,
     message: Option<Value>,
+    #[allow(dead_code)]
     content: Option<String>,
     is_compact_summary: bool,
     cwd: Option<String>,
@@ -969,9 +971,22 @@ pub fn check_specs_for_files(
             .file_name()
             .and_then(|f| f.to_str())
             .unwrap_or(path);
+        let filestem = Path::new(path)
+            .file_stem()
+            .and_then(|f| f.to_str())
+            .unwrap_or(filename);
+        let parent_dir = Path::new(path)
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|f| f.to_str())
+            .unwrap_or("");
 
-        for (_spec_path, spec_text) in spec_contents {
-            if spec_text.contains(path) || spec_text.contains(filename) {
+        for spec_text in spec_contents.values() {
+            if spec_text.contains(path)
+                || spec_text.contains(filename)
+                || spec_text.contains(filestem)
+                || (!parent_dir.is_empty() && spec_text.contains(parent_dir))
+            {
                 file_change.discussed_in_conversation = Some(true);
                 break;
             }
@@ -990,10 +1005,10 @@ pub fn extract_spec_references(session: &Session) -> Vec<String> {
         // Check tool call file paths
         for tc in &msg.tool_calls {
             if let Some(path) = tc.input.get("file_path").and_then(|p| p.as_str()) {
-                if path.contains("/specs/") || path.ends_with(".md") {
-                    if !refs.contains(&path.to_string()) {
-                        refs.push(path.to_string());
-                    }
+                if (path.contains("/specs/") || path.ends_with(".md"))
+                    && !refs.contains(&path.to_string())
+                {
+                    refs.push(path.to_string());
                 }
             }
         }
@@ -1005,10 +1020,10 @@ fn extract_spec_paths_from_text(text: &str, refs: &mut Vec<String>) {
     // Match /specs/*.md patterns
     for word in text.split_whitespace() {
         let clean = word.trim_matches(|c: char| c == '(' || c == ')' || c == '"' || c == '\'');
-        if clean.contains("/specs/") && clean.ends_with(".md") {
-            if !refs.contains(&clean.to_string()) {
-                refs.push(clean.to_string());
-            }
+        if clean.contains("/specs/") && clean.ends_with(".md")
+            && !refs.contains(&clean.to_string())
+        {
+            refs.push(clean.to_string());
         }
     }
 }

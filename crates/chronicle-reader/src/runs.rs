@@ -10,8 +10,8 @@ use chrono::Duration;
 use uuid::Uuid;
 
 use chronicle_schema::{
-    AggregateFileChange, AgentTeamInfo, ChangeType, MessageRole, Run, RunOutcome, RunStats,
-    RunTeamInfo, RunType, Session, SessionOutcome, TeammateInfo, TeamRole,
+    AggregateFileChange, ChangeType, MessageRole, Run, RunOutcome, RunStats, RunTeamInfo, RunType,
+    Session, SessionOutcome, TeammateInfo, TeamRole,
 };
 
 /// Group a list of Sessions into Runs.
@@ -266,8 +266,10 @@ fn populate_run(run: &mut Run, session_ids: &[Uuid], sessions: &[&Session]) {
 }
 
 fn compute_stats(sessions: &[&Session]) -> RunStats {
-    let mut stats = RunStats::default();
-    stats.session_count = sessions.len() as u32;
+    let mut stats = RunStats {
+        session_count: sessions.len() as u32,
+        ..Default::default()
+    };
 
     for s in sessions {
         stats.total_files_changed += s.files_changed.len() as u32;
@@ -367,7 +369,9 @@ fn compute_aggregate_files(sessions: &[&Session]) -> Vec<AggregateFileChange> {
 mod tests {
     use super::*;
     use chrono::{Duration, Utc};
-    use chronicle_schema::{CommandExecution, ConversationMessage, FileChange, MessageRole};
+    use chronicle_schema::{
+        AgentTeamInfo, CommandExecution, ConversationMessage, FileChange, MessageRole,
+    };
 
     fn make_ralph_session(started_at: chrono::DateTime<Utc>, prompt: &str) -> Session {
         let mut s = Session::new(Uuid::new_v4().to_string(), "/project".to_string());
