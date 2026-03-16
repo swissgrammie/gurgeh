@@ -811,6 +811,36 @@
     );
     frag.appendChild(outcomeCard);
 
+    // jj activity sparkline
+    if (commits && commits.length > 0) {
+      const sparkCard = el('div', { className: 'card' },
+        el('div', { className: 'flex items-center gap-8 mb-8' },
+          el('strong', null, 'jj Activity'),
+          el('span', { className: 'badge badge-muted' }, `${commits.length} commits`)
+        )
+      );
+      const sparkline = el('div', { className: 'sparkline' });
+      const maxTotal = Math.max(...commits.map(c => (c.lines_added || 0) + (c.lines_removed || 0)), 1);
+      commits.forEach(c => {
+        const total = (c.lines_added || 0) + (c.lines_removed || 0);
+        const height = Math.max(2, Math.round((total / maxTotal) * 28));
+        const desc = c.description || '';
+        let color = 'var(--heat-modified)';
+        if (desc.startsWith('impl:')) color = 'var(--heat-created)';
+        else if (desc.startsWith('test:')) color = 'var(--green)';
+        else if (desc.startsWith('fix:')) color = 'var(--heat-deleted)';
+        else if (desc.startsWith('read:')) color = 'var(--accent)';
+        const bar = el('div', {
+          className: 'sparkline-bar',
+          style: `height:${height}px;background:${color}`,
+          title: `${desc} (+${c.lines_added || 0} -${c.lines_removed || 0})`,
+        });
+        sparkline.appendChild(bar);
+      });
+      sparkCard.appendChild(sparkline);
+      frag.appendChild(sparkCard);
+    }
+
     // Unexplained changes banner
     if (run.unexplained_files?.length) {
       const banner = el('div', { className: 'banner banner-warn' },
