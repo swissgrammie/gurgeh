@@ -730,7 +730,7 @@
 
         switch (index) {
           case 0:
-            content.appendChild(renderRunOverview(run, sessions, hotFiles, failing, commits));
+            content.appendChild(renderRunOverview(run, sessions, hotFiles, failing, commits, renderTab));
             break;
           case 1:
             content.appendChild(renderTimeline(run, sessions, commits));
@@ -758,7 +758,7 @@
   });
 
   // ── Overview Tab (Task 2.5) ─────────────────────
-  function renderRunOverview(run, sessions, hotFiles, failing, commits) {
+  function renderRunOverview(run, sessions, hotFiles, failing, commits, onSwitchTab) {
     const frag = el('div', { className: 'flex flex-col gap-16' });
     const stats = run.stats || {};
     const outcomeType = formatOutcomeType(run.outcome);
@@ -848,7 +848,20 @@
           `${run.unexplained_files.length} unexplained file${run.unexplained_files.length > 1 ? 's' : ''} — changes not discussed in conversation`),
         el('div', { className: 'mt-8', style: 'font-size:12px' },
           run.unexplained_files.map((f) =>
-            el('div', { className: 'mono' }, f)
+            el('div', {
+              className: 'mono',
+              style: 'cursor:pointer;text-decoration:underline',
+              onclick: (e) => {
+                e.preventDefault();
+                if (onSwitchTab) {
+                  onSwitchTab(4);
+                  setTimeout(() => {
+                    const target = document.querySelector(`[data-path="${CSS.escape(f)}"]`);
+                    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }, 500);
+                }
+              },
+            }, f)
           )
         )
       );
