@@ -1148,6 +1148,22 @@
         return;
       }
 
+      // Detect internal/system messages (XML tags from hooks, commands, etc.)
+      const internalPatterns = [
+        /^<local-command-/,
+        /^<command-name>/,
+        /^<system-reminder>/,
+        /<\/local-command-/,
+        /<\/command-name>/,
+        /<\/command-args>/,
+        /<\/system-reminder>/,
+      ];
+      function isInternalMessage(msg) {
+        const text = (msg.text ?? '').trim();
+        if (!text) return false;
+        return internalPatterns.some(re => re.test(text));
+      }
+
       // Group messages into prompt/response turns:
       // Each turn starts with a user message, followed by assistant/system messages until the next user message.
       const turns = [];
@@ -1161,19 +1177,52 @@
         if (!text && !toolCalls.length) return;
 
         if (isUser) {
-          current = { prompt: msg, responses: [] };
+          current = { prompt: msg, responses: [], internal: isInternalMessage(msg) };
           turns.push(current);
         } else if (current) {
           current.responses.push(msg);
         } else {
           // Assistant message before any user message
-          current = { prompt: null, responses: [msg] };
+          current = { prompt: null, responses: [msg], internal: false };
           turns.push(current);
         }
       });
 
+      // Show hidden toggle (like macOS hidden files)
+      let showHidden = false;
+      const hiddenCount = turns.filter(t => t.internal).length;
+
+      const toolbar = el('div', { style: 'display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;padding:4px 0' });
+      const visibleCount = turns.length - hiddenCount;
+      const countLabel = el('span', { style: 'font-size:12px;color:var(--text-muted)' },
+        `${visibleCount} prompts${hiddenCount ? ` (${hiddenCount} internal hidden)` : ''}`
+      );
+      toolbar.appendChild(countLabel);
+
+      if (hiddenCount) {
+        const toggleBtn = el('button', {
+          className: 'btn btn-sm',
+          style: 'font-size:11px;padding:2px 8px;opacity:0.7',
+          onclick: () => {
+            showHidden = !showHidden;
+            toggleBtn.textContent = showHidden ? 'Hide internal' : 'Show internal';
+            countLabel.textContent = showHidden
+              ? `${turns.length} prompts (showing all)`
+              : `${visibleCount} prompts (${hiddenCount} internal hidden)`;
+            container.querySelectorAll('.conv-turn-internal').forEach(el => {
+              el.style.display = showHidden ? '' : 'none';
+            });
+          },
+        }, 'Show internal');
+        toolbar.appendChild(toggleBtn);
+      }
+      container.appendChild(toolbar);
+
       turns.forEach((turn, turnIdx) => {
-        const turnEl = el('div', { style: 'margin-bottom:8px' });
+        const turnEl = el('div', {
+          className: turn.internal ? 'conv-turn-internal' : '',
+          style: `margin-bottom:8px${turn.internal ? ';display:none' : ''}`,
+        });
 
         // Prompt bubble (always visible)
         if (turn.prompt) {
@@ -1187,8 +1236,11 @@
           if (toolCount) summaryParts.push(`${toolCount} tool calls`);
           const summaryText = summaryParts.length ? summaryParts.join(', ') : 'no response';
 
+          const promptStyle = turn.internal
+            ? 'background:var(--bg-code);color:var(--text-muted);padding:10px 14px;border-radius:var(--radius-sm);font-size:13px;cursor:pointer;user-select:none;opacity:0.6;border:1px dashed var(--border)'
+            : 'background:var(--accent-bg);color:var(--accent-text);padding:10px 14px;border-radius:var(--radius-sm);font-size:13px;cursor:pointer;user-select:none';
           const promptBubble = el('div', {
-            style: 'background:var(--accent-bg);color:var(--accent-text);padding:10px 14px;border-radius:var(--radius-sm);font-size:13px;cursor:pointer;user-select:none',
+            style: promptStyle,
             onclick: () => {
               const body = turnEl.querySelector('.conv-responses');
               if (body) {
