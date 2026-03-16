@@ -786,4 +786,80 @@ mod tests {
         let deserialized: SourceTool = serde_json::from_str(r#""claude-code""#).unwrap();
         assert_eq!(deserialized, SourceTool::ClaudeCode);
     }
+
+    // ── Data contract tests for Overview/Timeline frontend gaps ──
+
+    #[test]
+    fn test_run_stats_serializes_jj_commits_field() {
+        // The Overview sparkline needs total_jj_commits from RunStats
+        let stats = RunStats {
+            total_jj_commits: 42,
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&stats).unwrap();
+        assert_eq!(json["total_jj_commits"], 42);
+    }
+
+    #[test]
+    fn test_jj_change_serializes_fields_for_timeline() {
+        // Timeline cards need: description, lines_added, lines_removed, timestamp, files
+        let change = JjChange {
+            change_id: "abc12345".to_string(),
+            commit_id: "def67890".to_string(),
+            description: "impl: src/reader/jsonl.rs".to_string(),
+            timestamp: Utc::now(),
+            files: vec!["src/reader/jsonl.rs".to_string()],
+            lines_added: 150,
+            lines_removed: 20,
+            attributed_session_id: None,
+        };
+        let json = serde_json::to_value(&change).unwrap();
+        assert_eq!(json["description"], "impl: src/reader/jsonl.rs");
+        assert_eq!(json["lines_added"], 150);
+        assert_eq!(json["lines_removed"], 20);
+        assert!(json["timestamp"].is_string());
+        assert_eq!(json["files"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_aggregate_file_change_serializes_discussed_field() {
+        // Unexplained files linking needs discussed_in_conversation
+        let fc = AggregateFileChange {
+            path: "src/mystery.rs".to_string(),
+            change_type: ChangeType::Modified,
+            touch_count: 1,
+            session_ids: vec![],
+            total_lines_added: 10,
+            total_lines_removed: 5,
+            discussed_in_conversation: Some(false),
+        };
+        let json = serde_json::to_value(&fc).unwrap();
+        assert_eq!(json["discussed_in_conversation"], false);
+    }
+
+    #[test]
+    fn test_run_serializes_unexplained_files() {
+        // Overview unexplained banner needs run.unexplained_files as string array
+        let mut run = make_minimal_run();
+        run.unexplained_files = vec!["foo.rs".to_string(), "bar.rs".to_string()];
+        let json = serde_json::to_value(&run).unwrap();
+        let arr = json["unexplained_files"].as_array().unwrap();
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[0], "foo.rs");
+    }
+
+    #[test]
+    fn test_run_stats_serializes_pass_fail_counts() {
+        // Outcome bar clickable segments need sessions_passed/failed/incomplete
+        let stats = RunStats {
+            sessions_passed: 73,
+            sessions_failed: 5,
+            sessions_incomplete: 2,
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&stats).unwrap();
+        assert_eq!(json["sessions_passed"], 73);
+        assert_eq!(json["sessions_failed"], 5);
+        assert_eq!(json["sessions_incomplete"], 2);
+    }
 }
