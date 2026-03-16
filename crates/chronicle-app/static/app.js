@@ -1220,6 +1220,24 @@
         }
       });
 
+      // Match jj commits to turns by timestamp
+      const jjChanges = (session.jj_changes || []).slice().sort(
+        (a, b) => new Date(a.timestamp) - new Date(b.timestamp)
+      );
+
+      // For each turn, find jj commits that happened between this prompt and the next prompt
+      turns.forEach((turn, i) => {
+        const turnStart = turn.prompt ? new Date(turn.prompt.timestamp) : null;
+        const nextTurn = turns[i + 1];
+        const turnEnd = nextTurn && nextTurn.prompt ? new Date(nextTurn.prompt.timestamp) : null;
+        turn.commits = jjChanges.filter((c) => {
+          const ct = new Date(c.timestamp);
+          if (turnStart && ct < turnStart) return false;
+          if (turnEnd && ct >= turnEnd) return false;
+          return true;
+        });
+      });
+
       // Show hidden toggle (like macOS hidden files)
       let showHidden = false;
       const hiddenCount = turns.filter(t => t.internal).length;
@@ -1306,6 +1324,23 @@
           }
           promptBubble.appendChild(footer);
 
+          // Show jj commits attributed to this turn
+          if (turn.commits && turn.commits.length) {
+            const commitsRow = el('div', {
+              style: 'margin-top:6px;padding-left:16px;display:flex;flex-wrap:wrap;gap:4px',
+            });
+            turn.commits.forEach((c) => {
+              const badge = el('span', {
+                style: 'font-size:10px;padding:2px 6px;border-radius:3px;background:rgba(255,255,255,0.15);display:inline-flex;align-items:center;gap:4px',
+                title: `${c.change_id.slice(0, 8)} — ${c.files.length} files, +${c.lines_added} -${c.lines_removed}`,
+              });
+              badge.appendChild(el('span', { style: 'opacity:0.6' }, c.change_id.slice(0, 8)));
+              badge.appendChild(el('span', null, c.description || '(no description)'));
+              commitsRow.appendChild(badge);
+            });
+            promptBubble.appendChild(commitsRow);
+          }
+
           turnEl.appendChild(promptBubble);
         }
 
@@ -1360,10 +1395,6 @@
 
   // ── Diff Tab (Task 2.9) ─────────────────────────
   function renderDiffTab(run, runId) {
-    const frag = el('div', { className: 'flex', style: 'gap:16px' });
-
-    // File list sidebar
-    const sidebar = el('div', { style: 'width:220px;flex-shrink:0' });
     const diffContent = el('div', { style: 'flex:1;min-width:0' });
 
     const files = run.files_changed || [];
@@ -1371,67 +1402,70 @@
       return el('div', { className: 'empty-state' }, el('p', null, 'No diff available.'));
     }
 
-    files.forEach((f) => {
-      const isUnexplained = f.discussed_in_conversation === false;
-      const fname = f.path.split('/').pop();
-      sidebar.appendChild(
-        el('div', {
-          className: 'mono truncate',
-          style: `font-size:11px;padding:3px 6px;cursor:pointer;border-radius:3px;${isUnexplained ? 'color:var(--amber)' : 'color:var(--text-secondary)'}`,
-          onclick: () => {
-            const target = diffContent.querySelector(`[data-path="${CSS.escape(f.path)}"]`);
-            if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          },
-        },
-          fname,
-          f.touch_count >= 3 ? ` (${f.touch_count}×)` : ''
-        )
-      );
-    });
-
-    // Load diff content async
+    // Load diff content (now grouped by commit)
     diffContent.appendChild(el('div', { className: 'loading' }, el('div', { className: 'spinner' }), 'Loading diff…'));
     loadDiff(runId, diffContent);
 
-    frag.appendChild(sidebar);
-    frag.appendChild(diffContent);
-    return frag;
+    return diffContent;
+  }
+
+  function renderDiffHunks(hunks, parent) {
+    hunks.forEach((h) => {
+      const block = el('div', { style: 'margin-bottom:16px' });
+      block.dataset.path = h.path;
+      block.appendChild(
+        el('div', { className: 'mono', style: 'font-size:12px;font-weight:600;padding:4px 0;color:var(--text-primary)' },
+          h.path)
+      );
+      const pre = el('div', { className: 'diff-block' });
+      h.diff.split('\n').forEach((line) => {
+        const lineEl = document.createElement('div');
+        if (line.startsWith('+')) lineEl.className = 'diff-add';
+        else if (line.startsWith('-')) lineEl.className = 'diff-rm';
+        else if (line.startsWith('@@') || line.startsWith('diff ')) lineEl.className = 'diff-hdr';
+        lineEl.textContent = line;
+        pre.appendChild(lineEl);
+      });
+      block.appendChild(pre);
+      parent.appendChild(block);
+    });
   }
 
   async function loadDiff(runId, container) {
     try {
-      const hunks = await api.get(`/runs/${runId}/diff`);
+      const commits = await api.get(`/runs/${runId}/commits`);
       container.innerHTML = '';
 
-      if (!hunks.length) {
+      if (!commits.length) {
         container.appendChild(el('div', { className: 'empty-state' }, el('p', null, 'No diff data available (jj not accessible).')));
         return;
       }
 
-      hunks.forEach((h) => {
-        const block = el('div', { style: 'margin-bottom:16px' });
-        block.dataset.path = h.path;
-        block.appendChild(
-          el('div', { className: 'mono', style: 'font-size:12px;font-weight:600;padding:4px 0;color:var(--text-primary)' },
-            h.path)
-        );
+      commits.forEach((commit) => {
+        const section = el('div', { style: 'margin-bottom:24px' });
 
-        // Render diff lines with coloring
-        const pre = el('div', { className: 'diff-block' });
-        h.diff.split('\n').forEach((line) => {
-          const lineEl = document.createElement('div');
-          if (line.startsWith('+')) {
-            lineEl.className = 'diff-add';
-          } else if (line.startsWith('-')) {
-            lineEl.className = 'diff-rm';
-          } else if (line.startsWith('@@') || line.startsWith('diff ')) {
-            lineEl.className = 'diff-hdr';
-          }
-          lineEl.textContent = line;
-          pre.appendChild(lineEl);
+        // Commit header
+        const header = el('div', {
+          style: 'background:var(--bg-code);padding:10px 14px;border-radius:var(--radius-sm);margin-bottom:8px;border-left:3px solid var(--accent)',
         });
-        block.appendChild(pre);
-        container.appendChild(block);
+        const titleRow = el('div', { style: 'display:flex;align-items:center;gap:8px' });
+        titleRow.appendChild(el('span', { className: 'mono', style: 'font-size:11px;color:var(--text-muted)' }, commit.change_id.slice(0, 8)));
+        titleRow.appendChild(el('strong', { style: 'font-size:13px' }, commit.description || '(no description)'));
+        header.appendChild(titleRow);
+
+        const metaRow = el('div', { style: 'font-size:11px;color:var(--text-muted);margin-top:4px;display:flex;gap:12px' });
+        metaRow.appendChild(el('span', null, timeAgo(commit.timestamp)));
+        metaRow.appendChild(el('span', null, `${commit.files.length} files`));
+        metaRow.appendChild(el('span', { className: 'diff-add', style: 'background:none;font-size:11px' }, `+${commit.lines_added}`));
+        metaRow.appendChild(el('span', { className: 'diff-rm', style: 'background:none;font-size:11px' }, `-${commit.lines_removed}`));
+        header.appendChild(metaRow);
+
+        section.appendChild(header);
+
+        // Diff hunks for this commit
+        renderDiffHunks(commit.hunks, section);
+
+        container.appendChild(section);
       });
     } catch (e) {
       container.innerHTML = '';

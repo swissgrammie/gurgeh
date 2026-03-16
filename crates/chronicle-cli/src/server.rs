@@ -57,6 +57,7 @@ pub async fn run_server(
         .route("/api/runs/{id}", get(get_run))
         .route("/api/runs/{id}/sessions", get(get_run_sessions))
         .route("/api/runs/{id}/diff", get(get_run_diff))
+        .route("/api/runs/{id}/commits", get(get_run_commits))
         .route("/api/runs/{id}/directory-tree", get(get_run_directory_tree))
         .route("/api/runs/{id}/unexplained", get(get_run_unexplained))
         .route("/api/runs/{id}/hot-files", get(get_run_hot_files))
@@ -308,6 +309,57 @@ async fn get_run_diff(
             path: h.path,
             diff: h.diff,
             source: format!("{:?}", h.source).to_lowercase(),
+        })
+        .collect();
+
+    Ok(Json(result))
+}
+
+async fn get_run_commits(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<serde_json::Value>> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let run = state
+        .with_store(|s| s.get_run(uuid))?
+        .ok_or_else(|| not_found("Run"))?;
+
+    let sessions = state.with_store(|s| s.get_run_sessions(run.id))?;
+    let all_changes: Vec<chronicle_schema::JjChange> = sessions
+        .iter()
+        .flat_map(|s| s.jj_changes.iter().cloned())
+        .collect();
+
+    let repo_path = run.repo_root.as_deref().unwrap_or(&run.project_path);
+    let commits = if chronicle_reader::is_jj_available(repo_path) {
+        chronicle_reader::per_commit_diffs(repo_path, &all_changes).unwrap_or_default()
+    } else {
+        vec![]
+    };
+
+    let result: Vec<serde_json::Value> = commits
+        .into_iter()
+        .map(|c| {
+            let hunks: Vec<serde_json::Value> = c
+                .hunks
+                .into_iter()
+                .map(|h| {
+                    serde_json::json!({
+                        "path": h.path,
+                        "diff": h.diff,
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "change_id": c.change_id,
+                "commit_id": c.commit_id,
+                "description": c.description,
+                "timestamp": c.timestamp.to_rfc3339(),
+                "files": c.files,
+                "lines_added": c.lines_added,
+                "lines_removed": c.lines_removed,
+                "hunks": hunks,
+            })
         })
         .collect();
 

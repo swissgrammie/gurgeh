@@ -162,6 +162,56 @@ pub fn aggregate_run_diff(
     parse_git_diff_into_hunks(&output)
 }
 
+/// Compute per-commit diffs for a set of jj changes.
+/// Returns a vec of (JjChange metadata, hunks) tuples, one per commit.
+pub fn per_commit_diffs(
+    repo_path: &str,
+    all_changes: &[JjChange],
+) -> Result<Vec<CommitDiff>> {
+    if all_changes.is_empty() || !is_jj_available(repo_path) {
+        return Ok(Vec::new());
+    }
+
+    let mut sorted: Vec<&JjChange> = all_changes.iter().collect();
+    sorted.sort_by_key(|c| c.timestamp);
+
+    let mut results = Vec::new();
+    for change in &sorted {
+        let output = run_jj_command(
+            repo_path,
+            &["diff", "-r", &change.change_id, "--git"],
+        )
+        .unwrap_or_default();
+        let hunks = parse_git_diff_into_hunks(&output).unwrap_or_default();
+
+        results.push(CommitDiff {
+            change_id: change.change_id.clone(),
+            commit_id: change.commit_id.clone(),
+            description: change.description.clone(),
+            timestamp: change.timestamp,
+            files: change.files.clone(),
+            lines_added: change.lines_added,
+            lines_removed: change.lines_removed,
+            hunks,
+        });
+    }
+
+    Ok(results)
+}
+
+/// A single jj commit with its diff hunks.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CommitDiff {
+    pub change_id: String,
+    pub commit_id: String,
+    pub description: String,
+    pub timestamp: DateTime<Utc>,
+    pub files: Vec<String>,
+    pub lines_added: u32,
+    pub lines_removed: u32,
+    pub hunks: Vec<DiffHunk>,
+}
+
 /// Parse a git-format diff into DiffHunk structs.
 fn parse_git_diff_into_hunks(diff_output: &str) -> Result<Vec<DiffHunk>> {
     let mut hunks = Vec::new();

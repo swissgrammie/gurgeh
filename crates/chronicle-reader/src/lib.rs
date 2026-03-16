@@ -12,7 +12,7 @@ pub mod runs;
 pub use error::{ReaderError, Result};
 pub use jj::{
     aggregate_run_diff, attribute_team_changes, extract_session_changes, is_jj_available,
-    merge_jj_into_sessions,
+    merge_jj_into_sessions, per_commit_diffs, CommitDiff,
 };
 pub use jsonl::{
     check_specs_for_files, extract_spec_references, parse_jsonl_file, parse_jsonl_reader,
