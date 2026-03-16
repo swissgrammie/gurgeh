@@ -55,13 +55,7 @@ impl SessionFilter {
             format!("WHERE {}", conditions.join(" AND "))
         };
 
-        // Append limit if specified
-        let limit_str = self
-            .limit
-            .map(|l| format!(" LIMIT {}", l))
-            .unwrap_or_default();
-
-        (format!("{}{}", where_clause, limit_str), values)
+        (where_clause, values)
     }
 }
 

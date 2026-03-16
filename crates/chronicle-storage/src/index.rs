@@ -192,13 +192,17 @@ impl SqliteIndex {
 
     pub fn list_sessions(&self, filter: &SessionFilter) -> Result<Vec<SessionIndexEntry>> {
         let (where_clause, bind_values) = filter.to_sql();
+        let limit_clause = filter
+            .limit
+            .map(|l| format!(" LIMIT {}", l))
+            .unwrap_or_default();
         let sql = format!(
             "SELECT id, run_id, source_session_id, project_path, project_hash,
                     slug, started_at, ended_at, duration_seconds, message_count,
                     files_changed_count, jj_changes_count, outcome, review_status,
                     is_ralph_iteration, ralph_iteration_index, team_role, size_bytes
-             FROM sessions {} ORDER BY started_at DESC",
-            where_clause
+             FROM sessions {} ORDER BY started_at DESC{}",
+            where_clause, limit_clause
         );
 
         let mut stmt = self.conn.prepare(&sql)?;

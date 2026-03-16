@@ -1,0 +1,564 @@
+use std::sync::{Arc, Mutex};
+
+use axum::{
+    extract::{Path, Query, State},
+    http::StatusCode,
+    response::{Html, IntoResponse, Json},
+    routing::{get, patch},
+    Router,
+};
+use serde::{Deserialize, Serialize};
+use tower_http::cors::{Any, CorsLayer};
+use uuid::Uuid;
+
+use chronicle_schema::{ReviewStatus, RunOutcome, RunType};
+use chronicle_storage::{
+    LocalStore, RunFilter, RunSortField, SessionFilter, SessionStore, SortOrder, StorageLayout,
+};
+
+struct AppState {
+    store: Mutex<LocalStore>,
+    project_scope: Option<String>,
+}
+
+impl AppState {
+    fn with_store<T>(
+        &self,
+        f: impl FnOnce(&LocalStore) -> chronicle_storage::Result<T>,
+    ) -> Result<T, (StatusCode, String)> {
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Lock poisoned".to_string()))?;
+        f(&store).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+    }
+}
+
+pub async fn run_server(
+    addr: &str,
+    project_scope: Option<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let layout =
+        StorageLayout::default_location().ok_or("Could not determine home directory")?;
+    let store = LocalStore::open(layout.root())?;
+
+    let state = Arc::new(AppState {
+        store: Mutex::new(store),
+        project_scope,
+    });
+
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    let app = Router::new()
+        .route("/api/runs", get(list_runs))
+        .route("/api/runs/{id}", get(get_run))
+        .route("/api/runs/{id}/sessions", get(get_run_sessions))
+        .route("/api/runs/{id}/diff", get(get_run_diff))
+        .route("/api/runs/{id}/directory-tree", get(get_run_directory_tree))
+        .route("/api/runs/{id}/unexplained", get(get_run_unexplained))
+        .route("/api/runs/{id}/hot-files", get(get_run_hot_files))
+        .route("/api/runs/{id}/failing", get(get_run_failing))
+        .route("/api/runs/{id}/review", patch(patch_run_review))
+        .route(
+            "/api/runs/{id}/approve-passing",
+            patch(patch_approve_passing),
+        )
+        .route("/api/sessions/{id}", get(get_session))
+        .fallback(get(serve_frontend))
+        .layer(cors)
+        .with_state(state);
+
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    println!("Listening on {}", addr);
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+// ─── Query params ───────────────────────────────────────────
+
+#[derive(Deserialize, Default)]
+struct RunQueryParams {
+    project_path: Option<String>,
+    run_type: Option<String>,
+    review_status: Option<String>,
+    outcome: Option<String>,
+    sort_by: Option<String>,
+    sort_order: Option<String>,
+    limit: Option<u32>,
+}
+
+// ─── Response types ─────────────────────────────────────────
+
+#[derive(Serialize)]
+struct RunListEntry {
+    id: String,
+    run_type: String,
+    project_path: String,
+    started_at: String,
+    ended_at: String,
+    duration_seconds: i64,
+    session_count: i64,
+    total_files_changed: i64,
+    sessions_passed: i64,
+    sessions_failed: i64,
+    sessions_incomplete: i64,
+    outcome: String,
+    unexplained_count: i64,
+    review_status: String,
+}
+
+#[derive(Serialize)]
+struct SessionListEntry {
+    id: String,
+    run_id: Option<String>,
+    source_session_id: String,
+    slug: Option<String>,
+    started_at: String,
+    ended_at: String,
+    duration_seconds: i64,
+    message_count: i64,
+    files_changed_count: i64,
+    outcome: String,
+    review_status: String,
+    is_ralph_iteration: bool,
+    ralph_iteration_index: Option<i64>,
+    team_role: Option<String>,
+}
+
+#[derive(Serialize)]
+struct DirectoryEntry {
+    directory: String,
+    files: Vec<FileEntry>,
+    total_lines_added: u32,
+    total_lines_removed: u32,
+}
+
+#[derive(Serialize)]
+struct FileEntry {
+    path: String,
+    change_type: String,
+    touch_count: u32,
+    lines_added: u32,
+    lines_removed: u32,
+    discussed: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct DiffEntry {
+    path: String,
+    diff: String,
+    source: String,
+}
+
+#[derive(Deserialize)]
+struct ReviewPatch {
+    action: String,
+    reviewer: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ReviewResult {
+    status: String,
+    count: Option<u32>,
+}
+
+type ApiResult<T> = Result<Json<T>, (StatusCode, String)>;
+
+fn bad_uuid() -> (StatusCode, String) {
+    (StatusCode::BAD_REQUEST, "Invalid UUID".to_string())
+}
+
+fn not_found(what: &str) -> (StatusCode, String) {
+    (StatusCode::NOT_FOUND, format!("{} not found", what))
+}
+
+fn to_session_list_entry(e: chronicle_storage::SessionIndexEntry) -> SessionListEntry {
+    SessionListEntry {
+        id: e.id.to_string(),
+        run_id: e.run_id.map(|id| id.to_string()),
+        source_session_id: e.source_session_id,
+        slug: e.slug,
+        started_at: e.started_at,
+        ended_at: e.ended_at,
+        duration_seconds: e.duration_seconds,
+        message_count: e.message_count,
+        files_changed_count: e.files_changed_count,
+        outcome: e.outcome,
+        review_status: e.review_status,
+        is_ralph_iteration: e.is_ralph_iteration,
+        ralph_iteration_index: e.ralph_iteration_index,
+        team_role: e.team_role,
+    }
+}
+
+fn to_file_entry(f: &chronicle_schema::AggregateFileChange) -> FileEntry {
+    FileEntry {
+        path: f.path.clone(),
+        change_type: format!("{:?}", f.change_type).to_lowercase(),
+        touch_count: f.touch_count,
+        lines_added: f.total_lines_added,
+        lines_removed: f.total_lines_removed,
+        discussed: f.discussed_in_conversation,
+    }
+}
+
+// ─── Handlers ───────────────────────────────────────────────
+
+async fn list_runs(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<RunQueryParams>,
+) -> ApiResult<Vec<RunListEntry>> {
+    let project_path = params
+        .project_path
+        .or_else(|| state.project_scope.clone());
+
+    let filter = RunFilter {
+        project_path,
+        run_type: params.run_type.and_then(|s| parse_run_type(&s)),
+        review_status: params.review_status.and_then(|s| parse_review_status(&s)),
+        outcome: params.outcome.and_then(|s| parse_run_outcome(&s)),
+        sort_by: params.sort_by.as_deref().map(parse_sort_field),
+        sort_order: params.sort_order.as_deref().map(parse_sort_order),
+        limit: params.limit,
+        ..Default::default()
+    };
+
+    let entries = state.with_store(|s| s.list_runs(filter))?;
+
+    let result: Vec<RunListEntry> = entries
+        .into_iter()
+        .map(|e| RunListEntry {
+            id: e.id.to_string(),
+            run_type: e.run_type,
+            project_path: e.project_path,
+            started_at: e.started_at,
+            ended_at: e.ended_at,
+            duration_seconds: e.duration_seconds,
+            session_count: e.session_count,
+            total_files_changed: e.total_files_changed,
+            sessions_passed: e.sessions_passed,
+            sessions_failed: e.sessions_failed,
+            sessions_incomplete: e.sessions_incomplete,
+            outcome: e.outcome,
+            unexplained_count: e.unexplained_count,
+            review_status: e.review_status,
+        })
+        .collect();
+
+    Ok(Json(result))
+}
+
+async fn get_run(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<serde_json::Value> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let run = state
+        .with_store(|s| s.get_run(uuid))?
+        .ok_or_else(|| not_found("Run"))?;
+    let json =
+        serde_json::to_value(&run).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json))
+}
+
+async fn get_run_sessions(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<SessionListEntry>> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let filter = SessionFilter {
+        run_id: Some(uuid),
+        ..Default::default()
+    };
+    let entries = state.with_store(|s| s.list_sessions(filter))?;
+    Ok(Json(entries.into_iter().map(to_session_list_entry).collect()))
+}
+
+async fn get_run_diff(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<DiffEntry>> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let run = state
+        .with_store(|s| s.get_run(uuid))?
+        .ok_or_else(|| not_found("Run"))?;
+
+    // Collect all jj changes from sessions in this run
+    let sessions = state.with_store(|s| s.get_run_sessions(run.id))?;
+    let all_changes: Vec<chronicle_schema::JjChange> = sessions
+        .iter()
+        .flat_map(|s| s.jj_changes.iter().cloned())
+        .collect();
+
+    let repo_path = run.repo_root.as_deref().unwrap_or(&run.project_path);
+    let hunks = if chronicle_reader::is_jj_available(repo_path) {
+        chronicle_reader::aggregate_run_diff(repo_path, &all_changes).unwrap_or_default()
+    } else {
+        vec![]
+    };
+
+    let result: Vec<DiffEntry> = hunks
+        .into_iter()
+        .map(|h| DiffEntry {
+            path: h.path,
+            diff: h.diff,
+            source: format!("{:?}", h.source).to_lowercase(),
+        })
+        .collect();
+
+    Ok(Json(result))
+}
+
+async fn get_run_directory_tree(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<DirectoryEntry>> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let run = state
+        .with_store(|s| s.get_run(uuid))?
+        .ok_or_else(|| not_found("Run"))?;
+
+    let mut dirs: std::collections::BTreeMap<String, Vec<FileEntry>> =
+        std::collections::BTreeMap::new();
+
+    for f in &run.files_changed {
+        let dir = std::path::Path::new(&f.path)
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| ".".to_string());
+        dirs.entry(dir).or_default().push(to_file_entry(f));
+    }
+
+    let result: Vec<DirectoryEntry> = dirs
+        .into_iter()
+        .map(|(dir, files)| {
+            let total_added: u32 = files.iter().map(|f| f.lines_added).sum();
+            let total_removed: u32 = files.iter().map(|f| f.lines_removed).sum();
+            DirectoryEntry {
+                directory: dir,
+                files,
+                total_lines_added: total_added,
+                total_lines_removed: total_removed,
+            }
+        })
+        .collect();
+
+    Ok(Json(result))
+}
+
+async fn get_run_unexplained(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<FileEntry>> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let run = state
+        .with_store(|s| s.get_run(uuid))?
+        .ok_or_else(|| not_found("Run"))?;
+
+    let unexplained: Vec<FileEntry> = run
+        .files_changed
+        .iter()
+        .filter(|f| f.discussed_in_conversation == Some(false))
+        .map(to_file_entry)
+        .collect();
+
+    Ok(Json(unexplained))
+}
+
+async fn get_run_hot_files(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<FileEntry>> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let run = state
+        .with_store(|s| s.get_run(uuid))?
+        .ok_or_else(|| not_found("Run"))?;
+
+    let hot: Vec<FileEntry> = run
+        .files_changed
+        .iter()
+        .filter(|f| f.touch_count >= 3)
+        .map(to_file_entry)
+        .collect();
+
+    Ok(Json(hot))
+}
+
+async fn get_run_failing(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<SessionListEntry>> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let filter = SessionFilter {
+        run_id: Some(uuid),
+        ..Default::default()
+    };
+    let entries = state.with_store(|s| s.list_sessions(filter))?;
+
+    let failing: Vec<SessionListEntry> = entries
+        .into_iter()
+        .filter(|e| e.outcome == "test_failure" || e.outcome == "build_failure")
+        .map(to_session_list_entry)
+        .collect();
+
+    Ok(Json(failing))
+}
+
+async fn patch_run_review(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(body): Json<ReviewPatch>,
+) -> ApiResult<ReviewResult> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let reviewer = body.reviewer.as_deref().unwrap_or("anonymous");
+
+    match body.action.as_str() {
+        "approve" => {
+            state.with_store(|s| s.approve_run(uuid, reviewer))?;
+            Ok(Json(ReviewResult {
+                status: "approved".to_string(),
+                count: None,
+            }))
+        }
+        "skip" => {
+            state.with_store(|s| s.skip_run(uuid, reviewer))?;
+            Ok(Json(ReviewResult {
+                status: "skipped".to_string(),
+                count: None,
+            }))
+        }
+        "flag" => {
+            let count = state.with_store(|s| s.flag_failing_sessions(uuid, reviewer))?;
+            Ok(Json(ReviewResult {
+                status: "changes_requested".to_string(),
+                count: Some(count),
+            }))
+        }
+        _ => Err((
+            StatusCode::BAD_REQUEST,
+            format!("Unknown action: {}. Use approve, skip, or flag.", body.action),
+        )),
+    }
+}
+
+async fn patch_approve_passing(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(body): Json<ReviewPatch>,
+) -> ApiResult<ReviewResult> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let reviewer = body.reviewer.as_deref().unwrap_or("anonymous");
+
+    let count = state.with_store(|s| s.approve_passing_sessions(uuid, reviewer))?;
+
+    Ok(Json(ReviewResult {
+        status: "approved_passing".to_string(),
+        count: Some(count),
+    }))
+}
+
+async fn get_session(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<serde_json::Value> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let session = state
+        .with_store(|s| s.get_session(uuid))?
+        .ok_or_else(|| not_found("Session"))?;
+    let json = serde_json::to_value(&session)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json))
+}
+
+async fn serve_frontend() -> impl IntoResponse {
+    Html(
+        r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Chronicle</title>
+    <style>
+        body { font-family: system-ui; background: #1a1a2e; color: #e0e0e0; margin: 0; padding: 2rem; }
+        h1 { color: #64ffda; }
+        .info { background: #16213e; padding: 1.5rem; border-radius: 8px; margin: 1rem 0; }
+        code { background: #0f3460; padding: 0.2rem 0.5rem; border-radius: 4px; }
+        a { color: #64ffda; }
+    </style>
+</head>
+<body>
+    <h1>Chronicle</h1>
+    <div class="info">
+        <p>The API is running. Frontend will be built in Wave 4.</p>
+        <p>API endpoints:</p>
+        <ul>
+            <li><a href="/api/runs">/api/runs</a> — list runs</li>
+            <li><code>/api/runs/:id</code> — run details</li>
+            <li><code>/api/runs/:id/sessions</code> — sessions in run</li>
+            <li><code>/api/runs/:id/diff</code> — aggregate diff</li>
+            <li><code>/api/runs/:id/directory-tree</code> — file tree</li>
+            <li><code>/api/runs/:id/unexplained</code> — unexplained files</li>
+            <li><code>/api/runs/:id/hot-files</code> — files touched 3+ times</li>
+            <li><code>/api/runs/:id/failing</code> — failing sessions</li>
+            <li><code>/api/sessions/:id</code> — session details</li>
+        </ul>
+    </div>
+</body>
+</html>"#,
+    )
+}
+
+// ─── Parse helpers ──────────────────────────────────────────
+
+fn parse_run_type(s: &str) -> Option<RunType> {
+    match s {
+        "interactive" => Some(RunType::Interactive),
+        "ralph_loop" => Some(RunType::RalphLoop),
+        "agent_team" => Some(RunType::AgentTeam),
+        "manual" => Some(RunType::Manual),
+        _ => None,
+    }
+}
+
+fn parse_review_status(s: &str) -> Option<ReviewStatus> {
+    match s {
+        "pending" => Some(ReviewStatus::Pending),
+        "in_review" => Some(ReviewStatus::InReview),
+        "approved" => Some(ReviewStatus::Approved),
+        "changes_requested" => Some(ReviewStatus::ChangesRequested),
+        "skipped" => Some(ReviewStatus::Skipped),
+        _ => None,
+    }
+}
+
+fn parse_run_outcome(s: &str) -> Option<RunOutcome> {
+    match s {
+        "all_passed" => Some(RunOutcome::AllPassed),
+        "all_failed" => Some(RunOutcome::AllFailed),
+        "partial_failure" => Some(RunOutcome::PartialFailure {
+            passed: 0,
+            failed: 0,
+        }),
+        "unknown" => Some(RunOutcome::Unknown),
+        _ => None,
+    }
+}
+
+fn parse_sort_field(s: &str) -> RunSortField {
+    match s {
+        "session_count" | "sessions" => RunSortField::SessionCount,
+        "files_changed" | "files" => RunSortField::FilesChanged,
+        "duration" => RunSortField::Duration,
+        _ => RunSortField::StartedAt,
+    }
+}
+
+fn parse_sort_order(s: &str) -> SortOrder {
+    match s {
+        "asc" => SortOrder::Asc,
+        _ => SortOrder::Desc,
+    }
+}

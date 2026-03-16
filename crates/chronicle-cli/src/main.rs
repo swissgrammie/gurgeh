@@ -1,3 +1,520 @@
+mod ingest;
+mod server;
+
+use std::path::PathBuf;
+
+use clap::{Parser, Subcommand};
+use uuid::Uuid;
+
+use chronicle_storage::{
+    project_hash, LocalStore, RunFilter, RunSortField, SessionFilter, SessionStore, SortOrder,
+    StorageLayout,
+};
+
+#[derive(Parser)]
+#[command(name = "chronicle", about = "AI code review for Claude Code sessions")]
+#[command(version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Ingest Claude Code JSONL sessions into Chronicle
+    Ingest {
+        /// Ingest sessions from ALL projects (default: cwd only)
+        #[arg(long)]
+        all: bool,
+    },
+    /// List runs (default: cwd project only)
+    List {
+        /// Show individual sessions instead of runs
+        #[arg(long)]
+        sessions: bool,
+        /// Show all projects (default: cwd only)
+        #[arg(long)]
+        all: bool,
+        /// Limit results
+        #[arg(long, short = 'n')]
+        limit: Option<u32>,
+    },
+    /// Show details for a run or session
+    Show {
+        /// Run or session UUID
+        id: String,
+    },
+    /// Show aggregate diff for a run
+    Diff {
+        /// Run UUID
+        id: String,
+    },
+    /// Start the web UI server
+    Serve {
+        /// Port to listen on
+        #[arg(long, default_value = "3000")]
+        port: u16,
+        /// Show all projects (default: cwd only)
+        #[arg(long)]
+        all: bool,
+        /// Don't open browser automatically
+        #[arg(long)]
+        no_open: bool,
+    },
+    /// Print version info
+    Version,
+}
+
 fn main() {
-    println!("Chronicle — AI code review tool");
+    let cli = Cli::parse();
+
+    if let Err(e) = run(cli) {
+        eprintln!("Error: {}", e);
+        std::process::exit(1);
+    }
+}
+
+fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+    match cli.command {
+        Commands::Ingest { all } => cmd_ingest(all),
+        Commands::List {
+            sessions,
+            all,
+            limit,
+        } => cmd_list(sessions, all, limit),
+        Commands::Show { id } => cmd_show(&id),
+        Commands::Diff { id } => cmd_diff(&id),
+        Commands::Serve {
+            port,
+            all,
+            no_open,
+        } => cmd_serve(port, all, no_open),
+        Commands::Version => {
+            println!("chronicle {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+    }
+}
+
+// ─── Helpers ────────────────────────────────────────────────
+
+fn open_store() -> Result<LocalStore, Box<dyn std::error::Error>> {
+    let layout = StorageLayout::default_location()
+        .ok_or("Could not determine home directory")?;
+    Ok(LocalStore::open(layout.root())?)
+}
+
+fn cwd_project_path() -> Result<String, Box<dyn std::error::Error>> {
+    let cwd = std::env::current_dir()?;
+    Ok(cwd.to_string_lossy().to_string())
+}
+
+/// Encode a project path the way Claude Code does: replace / with -
+fn claude_projects_dir(project_path: &str) -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let encoded = project_hash(project_path);
+    PathBuf::from(home)
+        .join(".claude")
+        .join("projects")
+        .join(encoded)
+}
+
+/// Find all Claude Code project directories under ~/.claude/projects/
+fn all_project_dirs() -> Result<Vec<(String, PathBuf)>, Box<dyn std::error::Error>> {
+    let home = std::env::var("HOME")?;
+    let projects_dir = PathBuf::from(&home).join(".claude").join("projects");
+
+    if !projects_dir.exists() {
+        return Ok(vec![]);
+    }
+
+    let mut results = vec![];
+    for entry in std::fs::read_dir(&projects_dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            let dir_name = entry.file_name().to_string_lossy().to_string();
+            // Reconstruct project path from encoded name
+            let project_path = format!("/{}", dir_name.replace('-', "/"));
+            results.push((project_path, entry.path()));
+        }
+    }
+    Ok(results)
+}
+
+// ─── Commands ───────────────────────────────────────────────
+
+fn cmd_ingest(all: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let store = open_store()?;
+
+    let projects = if all {
+        all_project_dirs()?
+    } else {
+        let pp = cwd_project_path()?;
+        let dir = claude_projects_dir(&pp);
+        if !dir.exists() {
+            eprintln!(
+                "No Claude Code sessions found for this project.\n\
+                 Looked in: {}\n\n\
+                 Run `chronicle ingest --all` to ingest all projects.",
+                dir.display()
+            );
+            return Ok(());
+        }
+        vec![(pp, dir)]
+    };
+
+    if projects.is_empty() {
+        eprintln!(
+            "No Claude Code projects found.\n\
+             Expected: ~/.claude/projects/"
+        );
+        return Ok(());
+    }
+
+    let mut total_sessions = 0u32;
+    let mut total_runs = 0u32;
+    let mut total_unexplained = 0u32;
+
+    for (project_path, project_dir) in &projects {
+        let result = ingest::ingest_project(&store, project_path, project_dir)?;
+        total_sessions += result.sessions;
+        total_runs += result.runs;
+        total_unexplained += result.unexplained;
+
+        if result.sessions > 0 {
+            println!(
+                "  {} — {} sessions → {} runs{}",
+                project_path,
+                result.sessions,
+                result.runs,
+                if result.unexplained > 0 {
+                    format!(", {} unexplained files", result.unexplained)
+                } else {
+                    String::new()
+                }
+            );
+        }
+    }
+
+    println!(
+        "\nIngested {} sessions → {} runs.{}",
+        total_sessions,
+        total_runs,
+        if total_unexplained > 0 {
+            format!(" {} unexplained files.", total_unexplained)
+        } else {
+            String::new()
+        }
+    );
+
+    Ok(())
+}
+
+fn cmd_list(
+    sessions: bool,
+    all: bool,
+    limit: Option<u32>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let store = open_store()?;
+
+    let project_filter = if all {
+        None
+    } else {
+        Some(cwd_project_path()?)
+    };
+
+    if sessions {
+        let filter = SessionFilter {
+            project_path: project_filter,
+            limit,
+            ..Default::default()
+        };
+        let entries = store.list_sessions(filter)?;
+
+        if entries.is_empty() {
+            println!("No sessions found. Run `chronicle ingest` first.");
+            return Ok(());
+        }
+
+        println!(
+            "{:<38} {:<12} {:<10} {:<8} {:<6} STARTED",
+            "ID", "OUTCOME", "REVIEW", "FILES", "MSGS"
+        );
+        println!("{}", "-".repeat(100));
+
+        for e in &entries {
+            println!(
+                "{:<38} {:<12} {:<10} {:<8} {:<6} {}",
+                e.id,
+                e.outcome,
+                e.review_status,
+                e.files_changed_count,
+                e.message_count,
+                &e.started_at[..19],
+            );
+        }
+
+        println!("\n{} sessions", entries.len());
+    } else {
+        let filter = RunFilter {
+            project_path: project_filter,
+            limit,
+            sort_by: Some(RunSortField::StartedAt),
+            sort_order: Some(SortOrder::Desc),
+            ..Default::default()
+        };
+        let entries = store.list_runs(filter)?;
+
+        if entries.is_empty() {
+            println!("No runs found. Run `chronicle ingest` first.");
+            return Ok(());
+        }
+
+        println!(
+            "{:<38} {:<14} {:<8} {:<14} {:<10} STARTED",
+            "ID", "TYPE", "SESS", "OUTCOME", "REVIEW"
+        );
+        println!("{}", "-".repeat(100));
+
+        for e in &entries {
+            let outcome_display = format_outcome(&e.outcome, e.sessions_passed, e.sessions_failed);
+            println!(
+                "{:<38} {:<14} {:<8} {:<14} {:<10} {}",
+                e.id,
+                e.run_type,
+                e.session_count,
+                outcome_display,
+                e.review_status,
+                &e.started_at[..19],
+            );
+        }
+
+        println!("\n{} runs", entries.len());
+    }
+
+    Ok(())
+}
+
+fn cmd_show(id_str: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let store = open_store()?;
+    let id = Uuid::parse_str(id_str).map_err(|_| format!("Invalid UUID: {}", id_str))?;
+
+    // Try as run first
+    if let Some(run) = store.get_run(id)? {
+        println!("Run: {}", run.id);
+        println!("Type: {:?}", run.run_type);
+        println!("Project: {}", run.project_path);
+        println!(
+            "Time: {} → {}",
+            run.started_at.format("%Y-%m-%d %H:%M:%S"),
+            run.ended_at.format("%H:%M:%S")
+        );
+        println!("Duration: {}s", run.duration_seconds);
+        println!();
+
+        println!("Sessions: {}", run.session_ids.len());
+        println!(
+            "Outcome: {} (passed: {}, failed: {}, incomplete: {})",
+            format_run_outcome(&run.outcome),
+            run.stats.sessions_passed,
+            run.stats.sessions_failed,
+            run.stats.sessions_incomplete
+        );
+        println!(
+            "Files changed: {} ({} unexplained)",
+            run.stats.total_files_changed,
+            run.unexplained_files.len()
+        );
+        println!(
+            "Lines: +{} -{}", run.stats.total_lines_added, run.stats.total_lines_removed
+        );
+        println!(
+            "Tokens: {} in / {} out",
+            run.stats.total_tokens_in, run.stats.total_tokens_out
+        );
+        println!("Review: {:?}", run.review.status);
+
+        if let Some(prompt) = &run.ralph_prompt {
+            println!("\nRalph prompt: {}", prompt.lines().next().unwrap_or("(empty)"));
+        }
+
+        if !run.unexplained_files.is_empty() {
+            println!("\nUnexplained files:");
+            for f in &run.unexplained_files {
+                println!("  ! {}", f);
+            }
+        }
+
+        // List sessions in this run
+        let sessions = store.get_run_sessions(run.id)?;
+        if !sessions.is_empty() {
+            println!("\nSessions:");
+            for (i, s) in sessions.iter().enumerate() {
+                let idx_label = if s.ralph_iteration_index.is_some() {
+                    format!("#{}", s.ralph_iteration_index.unwrap())
+                } else {
+                    format!("#{}", i)
+                };
+                println!(
+                    "  {} {} {:?} — {} files, {} msgs",
+                    idx_label,
+                    s.id,
+                    s.outcome,
+                    s.files_changed.len(),
+                    s.conversation.len()
+                );
+            }
+        }
+
+        return Ok(());
+    }
+
+    // Try as session
+    if let Some(session) = store.get_session(id)? {
+        println!("Session: {}", session.id);
+        println!(
+            "Source: {} ({})",
+            session.source_session_id,
+            session.slug.as_deref().unwrap_or("no slug")
+        );
+        println!("Project: {}", session.project_path);
+        println!(
+            "Time: {} → {}",
+            session.started_at.format("%Y-%m-%d %H:%M:%S"),
+            session.ended_at.format("%H:%M:%S")
+        );
+        println!("Duration: {}s", session.duration_seconds);
+        println!("Outcome: {:?}", session.outcome);
+        println!("Review: {:?}", session.review.status);
+        println!("Messages: {}", session.conversation.len());
+        println!("Files changed: {}", session.files_changed.len());
+        println!("Commands: {}", session.commands.len());
+        println!("jj changes: {}", session.jj_changes.len());
+
+        if let Some(run_id) = session.run_id {
+            println!("Run: {}", run_id);
+        }
+
+        if !session.files_changed.is_empty() {
+            println!("\nFiles changed:");
+            for f in &session.files_changed {
+                let discussed = match f.discussed_in_conversation {
+                    Some(true) => "",
+                    Some(false) => " [unexplained]",
+                    None => " [?]",
+                };
+                println!(
+                    "  {:?} {} +{} -{}{}",
+                    f.change_type, f.path, f.lines_added, f.lines_removed, discussed
+                );
+            }
+        }
+
+        return Ok(());
+    }
+
+    eprintln!("Not found: {}", id_str);
+    std::process::exit(1);
+}
+
+fn cmd_diff(id_str: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let store = open_store()?;
+    let id = Uuid::parse_str(id_str).map_err(|_| format!("Invalid UUID: {}", id_str))?;
+
+    if let Some(run) = store.get_run(id)? {
+        let repo_path = run.repo_root.as_deref().unwrap_or(&run.project_path);
+
+        if chronicle_reader::is_jj_available(repo_path) {
+            // Collect jj changes from all sessions in this run
+            let sessions = store.get_run_sessions(run.id)?;
+            let all_changes: Vec<chronicle_schema::JjChange> = sessions
+                .iter()
+                .flat_map(|s| s.jj_changes.iter().cloned())
+                .collect();
+
+            let diff = chronicle_reader::aggregate_run_diff(repo_path, &all_changes)?;
+            if diff.is_empty() {
+                println!("No jj diff available for this run's time range.");
+            } else {
+                for hunk in &diff {
+                    println!("--- {}", hunk.path);
+                    println!("{}", hunk.diff);
+                }
+            }
+        } else {
+            println!("jj not available — cannot show aggregate diff.");
+            println!("Showing file summary instead:\n");
+            for f in &run.files_changed {
+                println!(
+                    "  {:?} {} +{} -{}",
+                    f.change_type, f.path, f.total_lines_added, f.total_lines_removed
+                );
+            }
+        }
+        return Ok(());
+    }
+
+    eprintln!("Run not found: {}", id_str);
+    std::process::exit(1);
+}
+
+fn cmd_serve(port: u16, all: bool, no_open: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let rt = tokio::runtime::Runtime::new()?;
+    rt.block_on(async {
+        let project_path = if all {
+            None
+        } else {
+            Some(cwd_project_path()?)
+        };
+
+        let addr = format!("127.0.0.1:{}", port);
+        let url = format!("http://{}", addr);
+
+        println!("Chronicle server starting at {}", url);
+        if project_path.is_some() {
+            println!("Scoped to: {}", project_path.as_deref().unwrap());
+        } else {
+            println!("Showing all projects");
+        }
+
+        if !no_open {
+            let _ = open_browser(&url);
+        }
+
+        server::run_server(&addr, project_path).await
+    })
+}
+
+fn open_browser(url: &str) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(url).spawn()?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open").arg(url).spawn()?;
+    }
+    Ok(())
+}
+
+// ─── Formatting helpers ─────────────────────────────────────
+
+fn format_outcome(outcome: &str, passed: i64, failed: i64) -> String {
+    match outcome {
+        "all_passed" => "all passed".to_string(),
+        "all_failed" => "all failed".to_string(),
+        "partial_failure" => format!("{}/{} failed", failed, passed + failed),
+        _ => outcome.to_string(),
+    }
+}
+
+fn format_run_outcome(outcome: &chronicle_schema::RunOutcome) -> String {
+    match outcome {
+        chronicle_schema::RunOutcome::AllPassed => "All Passed".to_string(),
+        chronicle_schema::RunOutcome::AllFailed => "All Failed".to_string(),
+        chronicle_schema::RunOutcome::PartialFailure { passed, failed } => {
+            format!("Partial Failure ({} passed, {} failed)", passed, failed)
+        }
+        chronicle_schema::RunOutcome::Unknown => "Unknown".to_string(),
+    }
 }
