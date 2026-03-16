@@ -1270,7 +1270,7 @@
     }
   }
 
-  // Session detail stub (Task 2.11/2.12)
+  // ── Session Detail (Tasks 2.11/2.12) ─────────────
   route('/sessions/:id', async (params) => {
     state.currentPage = 'session';
     showLoading();
@@ -1286,29 +1286,190 @@
         { text: `Session ${params.id.slice(0, 8)}` },
       ].filter(Boolean));
 
-      setTabBar([], 0, () => {});
+      const files = session.files_changed || [];
+      const messages = session.conversation || [];
 
-      const content = el('div', { className: 'card' },
-        el('div', { className: 'mb-8' },
-          el('strong', null, 'Session '),
-          el('span', { className: 'mono text-secondary' }, params.id)
-        ),
-        el('div', { className: 'text-secondary', style: 'font-size:12px' },
-          el('div', null, `Outcome: ${session.outcome || 'unknown'}`),
-          el('div', null, `Files: ${session.files_changed?.length || 0}`),
-          el('div', null, `Messages: ${session.conversation?.length || 0}`),
-          el('div', null, `Duration: ${formatDuration(session.duration_seconds || 0)}`)
-        )
-      );
-      setMain(content);
+      // Build directory tree from session files
+      const dirMap = {};
+      files.forEach((f) => {
+        const dir = f.path.lastIndexOf('/') >= 0
+          ? f.path.slice(0, f.path.lastIndexOf('/'))
+          : '.';
+        if (!dirMap[dir]) dirMap[dir] = { directory: dir, files: [], total_lines_added: 0, total_lines_removed: 0 };
+        dirMap[dir].files.push({
+          path: f.path,
+          change_type: (f.change_type || '').toLowerCase(),
+          touch_count: 1,
+          lines_added: f.lines_added || 0,
+          lines_removed: f.lines_removed || 0,
+          discussed: f.discussed_in_conversation,
+        });
+        dirMap[dir].total_lines_added += f.lines_added || 0;
+        dirMap[dir].total_lines_removed += f.lines_removed || 0;
+      });
+      const sessionDirTree = Object.values(dirMap).sort((a, b) => a.directory.localeCompare(b.directory));
+
+      const tabs = [
+        { label: 'Timeline' },
+        { label: 'Changes' },
+        { label: 'Conversation' },
+        { label: 'Diff' },
+      ];
+
+      // Adaptive default: <30 files → Timeline (0), 30+ → Changes (1)
+      const defaultTab = files.length >= 30 ? 1 : 0;
+
+      function renderSessionTab(index) {
+        setTabBar(tabs, index, renderSessionTab);
+        const content = el('div', { className: 'mt-16' });
+
+        switch (index) {
+          case 0: // Timeline — show session summary + file list
+            content.appendChild(renderSessionOverview(session));
+            break;
+          case 1: // Changes — directory card grid
+            content.appendChild(renderChanges(
+              { files_changed: files.map((f) => ({
+                path: f.path,
+                change_type: (f.change_type || '').toLowerCase(),
+                touch_count: 1,
+                total_lines_added: f.lines_added || 0,
+                total_lines_removed: f.lines_removed || 0,
+                discussed_in_conversation: f.discussed_in_conversation,
+              })) },
+              sessionDirTree
+            ));
+            break;
+          case 2: // Conversation
+            const convContainer = el('div');
+            content.appendChild(convContainer);
+            loadConversation(params.id, convContainer);
+            break;
+          case 3: // Diff — show file changes
+            content.appendChild(renderSessionDiff(session));
+            break;
+        }
+
+        setMain(content);
+      }
+
+      renderSessionTab(defaultTab);
       hideFooter();
 
       clearKeys();
-      registerKeys({ Escape: () => history.back() });
+      registerKeys({
+        Escape: () => history.back(),
+      });
+      // Tab keys
+      for (let i = 1; i <= 4; i++) {
+        registerKeys({ [String(i)]: () => renderSessionTab(i - 1) });
+      }
+      state.tabCount = 4;
     } catch (e) {
       showError(e.message);
     }
   });
+
+  function renderSessionOverview(session) {
+    const frag = el('div', { className: 'flex flex-col gap-16' });
+    const files = session.files_changed || [];
+    const outcome = typeof session.outcome === 'string' ? session.outcome : (session.outcome?.type || 'unknown');
+
+    // Summary card
+    const summaryCard = el('div', { className: 'card' },
+      el('div', { className: 'flex items-center justify-between mb-8' },
+        el('div', { className: 'flex items-center gap-8' },
+          el('strong', null, 'Session'),
+          el('span', { className: 'mono text-muted', style: 'font-size:12px' }, session.id),
+          session.slug ? el('span', { className: 'text-secondary', style: 'font-size:12px' }, session.slug) : null
+        ),
+        el('span', {
+          className: `badge ${outcome === 'success' ? 'badge-ok' : outcome === 'test_failure' || outcome === 'build_failure' ? 'badge-error' : 'badge-muted'}`
+        }, outcome)
+      ),
+      el('div', { className: 'flex gap-16 text-secondary', style: 'font-size:12px' },
+        el('span', null, `${files.length} files`),
+        el('span', null, `${(session.conversation || []).length} messages`),
+        el('span', null, formatDuration(session.duration_seconds || 0)),
+        el('span', null, `${(session.commands || []).length} commands`)
+      )
+    );
+    frag.appendChild(summaryCard);
+
+    // Unexplained files
+    const unexplained = files.filter((f) => f.discussed_in_conversation === false);
+    if (unexplained.length) {
+      frag.appendChild(
+        el('div', { className: 'banner banner-warn' },
+          el('strong', null, `${unexplained.length} unexplained files`),
+          el('div', { className: 'mt-8', style: 'font-size:12px' },
+            unexplained.map((f) => el('div', { className: 'mono' }, f.path))
+          )
+        )
+      );
+    }
+
+    // File list
+    if (files.length) {
+      const filesCard = el('div', { className: 'card' },
+        el('strong', { className: 'mb-8', style: 'display:block' }, 'Files Changed')
+      );
+      files.forEach((f) => {
+        const changeColor = (f.change_type || '').toLowerCase().includes('created') ? 'text-green'
+          : (f.change_type || '').toLowerCase().includes('deleted') ? 'text-red' : 'text-secondary';
+        filesCard.appendChild(
+          el('div', { className: 'flex items-center justify-between', style: 'font-size:12px;padding:2px 0' },
+            el('span', { className: `mono ${changeColor}` }, f.path),
+            el('span', { className: 'text-muted' }, `+${f.lines_added || 0} -${f.lines_removed || 0}`)
+          )
+        );
+      });
+      frag.appendChild(filesCard);
+    }
+
+    return frag;
+  }
+
+  function renderSessionDiff(session) {
+    const files = session.files_changed || [];
+    if (!files.length) {
+      return el('div', { className: 'empty-state' }, el('p', null, 'No files changed.'));
+    }
+
+    // Show diffs from session if available
+    const diffs = session.diffs || [];
+    if (!diffs.length) {
+      const frag = el('div', { className: 'flex flex-col gap-8' });
+      frag.appendChild(el('div', { className: 'text-muted mb-8' }, 'No inline diff data available. File summary:'));
+      files.forEach((f) => {
+        frag.appendChild(
+          el('div', { className: 'mono', style: 'font-size:12px' },
+            `${(f.change_type || '').charAt(0).toUpperCase()} ${f.path}  +${f.lines_added || 0} -${f.lines_removed || 0}`)
+        );
+      });
+      return frag;
+    }
+
+    const frag = el('div', { className: 'flex flex-col gap-16' });
+    diffs.forEach((h) => {
+      const block = el('div');
+      block.appendChild(
+        el('div', { className: 'mono', style: 'font-size:12px;font-weight:600;padding:4px 0' }, h.path)
+      );
+      const pre = el('div', { className: 'diff-block' });
+      (h.diff || '').split('\n').forEach((line) => {
+        const lineEl = document.createElement('div');
+        if (line.startsWith('+')) lineEl.className = 'diff-add';
+        else if (line.startsWith('-')) lineEl.className = 'diff-rm';
+        else if (line.startsWith('@@') || line.startsWith('diff ')) lineEl.className = 'diff-hdr';
+        lineEl.textContent = line;
+        pre.appendChild(lineEl);
+      });
+      block.appendChild(pre);
+      frag.appendChild(block);
+    });
+    return frag;
+  }
 
   // ── Boot ────────────────────────────────────────
   window.addEventListener('hashchange', onHashChange);
