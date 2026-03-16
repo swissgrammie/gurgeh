@@ -400,36 +400,193 @@
     }
   }
 
-  // ── Pages (stubs — filled in by later tasks) ───
-  // Task 2.4 will replace this with the full run list
-  route('/', async () => {
-    state.currentPage = 'list';
-    hideFooter();
-    setBreadcrumb([{ text: 'Runs' }]);
-    setTabBar([], 0, () => {});
-    showLoading();
+  // ── Run List Page (Task 2.4) ─────────────────────
+  const listState = {
+    allRuns: [],
+    filtered: [],
+    reviewTab: 'all',       // all | needs_review | reviewed
+    typeFilter: 'all',      // all | interactive | ralph_loop | agent_team
+    outcomeFilter: 'all',   // all | passed | failed | mixed
+    sortBy: 'started_at',
+    sortOrder: 'desc',
+    searchText: '',
+  };
 
-    try {
-      const runs = await api.get('/runs?sort_by=started_at&sort_order=desc');
+  function applyFilters() {
+    let runs = listState.allRuns;
 
-      if (!runs.length) {
-        setMain(
-          el('div', { className: 'empty-state' },
-            el('h2', null, 'No runs found'),
-            el('p', null, 'Run `chronicle ingest` to import Claude Code sessions.')
-          )
-        );
-        return;
+    // Review tab
+    if (listState.reviewTab === 'needs_review') {
+      runs = runs.filter((r) => r.review_status === 'pending' || r.review_status === 'in_review');
+    } else if (listState.reviewTab === 'reviewed') {
+      runs = runs.filter((r) =>
+        r.review_status === 'approved' ||
+        r.review_status === 'changes_requested' ||
+        r.review_status === 'skipped'
+      );
+    }
+
+    // Type filter
+    if (listState.typeFilter !== 'all') {
+      runs = runs.filter((r) => r.run_type === listState.typeFilter);
+    }
+
+    // Outcome filter
+    if (listState.outcomeFilter === 'passed') {
+      runs = runs.filter((r) => r.outcome === 'all_passed');
+    } else if (listState.outcomeFilter === 'failed') {
+      runs = runs.filter((r) => r.outcome === 'all_failed');
+    } else if (listState.outcomeFilter === 'mixed') {
+      runs = runs.filter((r) => r.outcome === 'partial_failure');
+    }
+
+    // Search
+    if (listState.searchText) {
+      const q = listState.searchText.toLowerCase();
+      runs = runs.filter((r) =>
+        r.project_path.toLowerCase().includes(q) ||
+        r.run_type.toLowerCase().includes(q) ||
+        r.id.toLowerCase().includes(q)
+      );
+    }
+
+    // Sort (data already sorted by server, re-sort client-side for other fields)
+    if (listState.sortBy !== 'started_at') {
+      const key = listState.sortBy;
+      const dir = listState.sortOrder === 'asc' ? 1 : -1;
+      runs = [...runs].sort((a, b) => {
+        const av = a[key] || 0;
+        const bv = b[key] || 0;
+        return av < bv ? -dir : av > bv ? dir : 0;
+      });
+    }
+
+    listState.filtered = runs;
+    return runs;
+  }
+
+  function renderRunList() {
+    const runs = applyFilters();
+    const container = el('div', { className: 'flex flex-col gap-8' });
+
+    // Review status tabs
+    const reviewTabs = el('div', { className: 'tab-bar', style: 'background:transparent;border:none;padding:0;margin-bottom:12px' });
+    const tabItems = [
+      { key: 'all', label: 'All' },
+      { key: 'needs_review', label: 'Needs Review' },
+      { key: 'reviewed', label: 'Reviewed' },
+    ];
+    tabItems.forEach((t) => {
+      const count = t.key === 'all'
+        ? listState.allRuns.length
+        : t.key === 'needs_review'
+        ? listState.allRuns.filter((r) => r.review_status === 'pending' || r.review_status === 'in_review').length
+        : listState.allRuns.filter((r) => r.review_status !== 'pending' && r.review_status !== 'in_review').length;
+      const tabEl = el('div', {
+        className: 'tab' + (listState.reviewTab === t.key ? ' active' : ''),
+        onclick: () => { listState.reviewTab = t.key; renderRunList(); },
+      }, `${t.label} (${count})`);
+      reviewTabs.appendChild(tabEl);
+    });
+    container.appendChild(reviewTabs);
+
+    // Filter bar: type, outcome, sort, search
+    const filterBar = el('div', { className: 'filter-bar' });
+
+    // Type filter chips
+    const types = [
+      { key: 'all', label: 'All types' },
+      { key: 'interactive', label: 'Interactive' },
+      { key: 'ralph_loop', label: 'Ralph' },
+      { key: 'agent_team', label: 'Team' },
+    ];
+    types.forEach((t) => {
+      filterBar.appendChild(el('div', {
+        className: 'filter-chip' + (listState.typeFilter === t.key ? ' active' : ''),
+        onclick: () => { listState.typeFilter = t.key; renderRunList(); },
+      }, t.label));
+    });
+
+    // Outcome filter chips
+    filterBar.appendChild(el('span', { style: 'width:1px;height:16px;background:var(--border);margin:0 4px' }));
+    const outcomes = [
+      { key: 'all', label: 'Any outcome' },
+      { key: 'passed', label: 'Passed' },
+      { key: 'failed', label: 'Failed' },
+      { key: 'mixed', label: 'Mixed' },
+    ];
+    outcomes.forEach((o) => {
+      filterBar.appendChild(el('div', {
+        className: 'filter-chip' + (listState.outcomeFilter === o.key ? ' active' : ''),
+        onclick: () => { listState.outcomeFilter = o.key; renderRunList(); },
+      }, o.label));
+    });
+
+    // Sort selector
+    filterBar.appendChild(el('span', { style: 'flex:1' }));
+    const sortSelect = el('select', {
+      className: 'filter-search',
+      style: 'width:auto;cursor:pointer',
+    });
+    const sortOptions = [
+      { value: 'started_at', label: 'Most recent' },
+      { value: 'total_files_changed', label: 'Most files' },
+      { value: 'session_count', label: 'Most sessions' },
+      { value: 'duration_seconds', label: 'Longest' },
+    ];
+    sortOptions.forEach((opt) => {
+      const o = el('option', { value: opt.value }, opt.label);
+      if (listState.sortBy === opt.value) o.selected = true;
+      sortSelect.appendChild(o);
+    });
+    sortSelect.onchange = () => {
+      listState.sortBy = sortSelect.value;
+      listState.sortOrder = 'desc';
+      renderRunList();
+    };
+    filterBar.appendChild(sortSelect);
+
+    // Search input
+    const searchInput = el('input', {
+      className: 'filter-search',
+      type: 'text',
+      placeholder: 'Search… (/)',
+      value: listState.searchText,
+    });
+    searchInput.oninput = () => {
+      listState.searchText = searchInput.value;
+      renderRunList();
+      // Restore focus after re-render
+      const newInput = $('.filter-search[type="text"]');
+      if (newInput) {
+        newInput.focus();
+        newInput.selectionStart = newInput.selectionEnd = newInput.value.length;
       }
+    };
+    filterBar.appendChild(searchInput);
 
-      const container = el('div', { className: 'flex flex-col gap-8' });
+    container.appendChild(filterBar);
 
+    // Run count
+    container.appendChild(
+      el('div', { className: 'text-muted mb-8', style: 'font-size:12px' },
+        `${runs.length} run${runs.length !== 1 ? 's' : ''}`)
+    );
+
+    // Run cards
+    if (!runs.length) {
+      container.appendChild(
+        el('div', { className: 'empty-state' },
+          el('p', null, 'No runs match the current filters.'))
+      );
+    } else {
       runs.forEach((run) => {
         const card = el(
           'div',
           {
             className: 'card run-card',
             onclick: () => navigate(`#/runs/${run.id}`),
+            style: 'cursor:pointer',
           },
           el('div', { className: 'flex items-center justify-between mb-8' },
             el('div', { className: 'flex items-center gap-8' },
@@ -452,13 +609,41 @@
               ? el('span', { className: 'text-amber' },
                   `${run.unexplained_count} unexplained`)
               : null
-          )
+          ),
+          el('div', { className: 'text-muted truncate', style: 'font-size:11px;margin-top:4px' },
+            run.project_path)
         );
         container.appendChild(card);
       });
+    }
 
-      setMain(container);
-      setupListNav(runs, (run) => navigate(`#/runs/${run.id}`));
+    setMain(container);
+    setupListNav(runs, (run) => navigate(`#/runs/${run.id}`));
+  }
+
+  route('/', async () => {
+    state.currentPage = 'list';
+    hideFooter();
+    setBreadcrumb([{ text: 'Runs' }]);
+    setTabBar([], 0, () => {});
+    showLoading();
+
+    try {
+      const runs = await api.get('/runs?sort_by=started_at&sort_order=desc');
+      listState.allRuns = runs;
+      listState.filtered = runs;
+
+      if (!runs.length) {
+        setMain(
+          el('div', { className: 'empty-state' },
+            el('h2', null, 'No runs found'),
+            el('p', null, 'Run `chronicle ingest` to import Claude Code sessions.')
+          )
+        );
+        return;
+      }
+
+      renderRunList();
     } catch (e) {
       showError(e.message);
     }

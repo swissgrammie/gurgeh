@@ -480,12 +480,16 @@ async fn serve_frontend() -> impl IntoResponse {
 }
 
 async fn serve_css() -> impl IntoResponse {
-    ([(header::CONTENT_TYPE, "text/css")], chronicle_app::STYLE_CSS)
+    ([
+        (header::CONTENT_TYPE, "text/css"),
+        (header::CACHE_CONTROL, "no-cache"),
+    ], chronicle_app::STYLE_CSS)
 }
 
 async fn serve_js() -> impl IntoResponse {
     ([
         (header::CONTENT_TYPE, "application/javascript"),
+        (header::CACHE_CONTROL, "no-cache"),
     ], chronicle_app::APP_JS)
 }
 
