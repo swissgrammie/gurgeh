@@ -1148,45 +1148,113 @@
         return;
       }
 
+      // Group messages into prompt/response turns:
+      // Each turn starts with a user message, followed by assistant/system messages until the next user message.
+      const turns = [];
+      let current = null;
+
       messages.forEach((msg) => {
         const role = (msg.role || '').toLowerCase();
         const isUser = role === 'human' || role === 'user';
-        const isSystem = role === 'system';
-        const bubble = el('div', {
-          style: `max-width:85%;padding:8px 12px;border-radius:var(--radius-sm);margin:4px 0;font-size:13px;${
-            isUser
-              ? 'background:var(--accent-bg);color:var(--accent-text);margin-left:auto;text-align:right'
-              : isSystem
-              ? 'background:var(--bg-code);color:var(--text-muted);font-style:italic'
-              : 'background:var(--bg-card);border:var(--border-width) solid var(--border)'
-          }`,
-        });
-
-        // Message content — API field is "text", not "content"
-        const content = msg.text ?? '';
-        const text = typeof content === 'string' ? content : JSON.stringify(content);
-        const truncated = text.length > 500 ? text.slice(0, 500) + '…' : text;
-
-        // Tool calls
+        const text = msg.text ?? '';
         const toolCalls = msg.tool_calls || [];
+        if (!text && !toolCalls.length) return;
 
-        // Skip empty messages (tool results with no visible content)
-        if (!truncated && !toolCalls.length) return;
+        if (isUser) {
+          current = { prompt: msg, responses: [] };
+          turns.push(current);
+        } else if (current) {
+          current.responses.push(msg);
+        } else {
+          // Assistant message before any user message
+          current = { prompt: null, responses: [msg] };
+          turns.push(current);
+        }
+      });
 
-        if (truncated) {
-          bubble.appendChild(el('div', { style: 'white-space:pre-wrap;word-break:break-word' }, truncated));
+      turns.forEach((turn, turnIdx) => {
+        const turnEl = el('div', { style: 'margin-bottom:8px' });
+
+        // Prompt bubble (always visible)
+        if (turn.prompt) {
+          const promptText = turn.prompt.text ?? '';
+          const truncPrompt = promptText.length > 300 ? promptText.slice(0, 300) + '…' : promptText;
+          const responseCount = turn.responses.length;
+          const toolCount = turn.responses.reduce((n, m) => n + (m.tool_calls || []).length, 0);
+
+          const summaryParts = [];
+          if (responseCount) summaryParts.push(`${responseCount} messages`);
+          if (toolCount) summaryParts.push(`${toolCount} tool calls`);
+          const summaryText = summaryParts.length ? summaryParts.join(', ') : 'no response';
+
+          const promptBubble = el('div', {
+            style: 'background:var(--accent-bg);color:var(--accent-text);padding:10px 14px;border-radius:var(--radius-sm);font-size:13px;cursor:pointer;user-select:none',
+            onclick: () => {
+              const body = turnEl.querySelector('.conv-responses');
+              if (body) {
+                const open = body.style.display !== 'none';
+                body.style.display = open ? 'none' : 'block';
+                arrow.textContent = open ? '▶' : '▼';
+              }
+            },
+          });
+
+          const header = el('div', { style: 'display:flex;align-items:center;gap:6px' });
+          const arrow = el('span', { style: 'font-size:10px;color:var(--accent-text);opacity:0.6;flex-shrink:0' }, '▶');
+          header.appendChild(arrow);
+          header.appendChild(el('span', { style: 'font-size:11px;color:var(--accent-text);opacity:0.5;flex-shrink:0' }, `#${turnIdx + 1}`));
+          header.appendChild(el('div', { style: 'white-space:pre-wrap;word-break:break-word;flex:1' }, truncPrompt));
+          promptBubble.appendChild(header);
+
+          promptBubble.appendChild(el('div', {
+            style: 'font-size:11px;color:var(--accent-text);opacity:0.5;margin-top:4px;padding-left:16px',
+          }, summaryText));
+
+          turnEl.appendChild(promptBubble);
         }
 
-        toolCalls.forEach((tc) => {
-          bubble.appendChild(
-            el('div', {
-              className: 'mono',
-              style: 'font-size:11px;color:var(--text-muted);margin-top:4px;padding:4px;background:var(--bg-code);border-radius:3px',
-            }, `⚡ ${tc.tool_name || tc.name || 'tool'}${tc.path ? `: ${tc.path}` : ''}`)
-          );
-        });
+        // Response container (collapsed by default)
+        if (turn.responses.length) {
+          const responsesEl = el('div', {
+            className: 'conv-responses',
+            style: `display:none;margin-left:12px;border-left:2px solid var(--border);padding-left:12px;margin-top:4px`,
+          });
 
-        container.appendChild(bubble);
+          turn.responses.forEach((msg) => {
+            const role = (msg.role || '').toLowerCase();
+            const isSystem = role === 'system';
+            const bubble = el('div', {
+              style: `padding:6px 10px;border-radius:var(--radius-sm);margin:3px 0;font-size:13px;${
+                isSystem
+                  ? 'background:var(--bg-code);color:var(--text-muted);font-style:italic'
+                  : 'background:var(--bg-card);border:var(--border-width) solid var(--border)'
+              }`,
+            });
+
+            const content = msg.text ?? '';
+            const text = typeof content === 'string' ? content : JSON.stringify(content);
+            const truncated = text.length > 500 ? text.slice(0, 500) + '…' : text;
+            if (truncated) {
+              bubble.appendChild(el('div', { style: 'white-space:pre-wrap;word-break:break-word' }, truncated));
+            }
+
+            const toolCalls = msg.tool_calls || [];
+            toolCalls.forEach((tc) => {
+              bubble.appendChild(
+                el('div', {
+                  className: 'mono',
+                  style: 'font-size:11px;color:var(--text-muted);margin-top:4px;padding:4px;background:var(--bg-code);border-radius:3px',
+                }, `⚡ ${tc.tool_name || tc.name || 'tool'}${tc.path ? `: ${tc.path}` : ''}`)
+              );
+            });
+
+            responsesEl.appendChild(bubble);
+          });
+
+          turnEl.appendChild(responsesEl);
+        }
+
+        container.appendChild(turnEl);
       });
     } catch (e) {
       container.innerHTML = '';
