@@ -968,6 +968,16 @@
       return el('div', { className: 'empty-state' }, el('p', null, 'No sessions in this run.'));
     }
 
+    // Build session→commits mapping by timestamp range
+    const sessionCommitsMap = new Map();
+    const commitsArr = commits || [];
+    sessions.forEach((s) => {
+      const matched = commitsArr.filter((c) =>
+        c.timestamp >= s.started_at && c.timestamp <= s.ended_at
+      );
+      sessionCommitsMap.set(s.id, matched);
+    });
+
     // Group passing sessions for compression
     let i = 0;
     while (i < sessions.length) {
@@ -1010,7 +1020,7 @@
               // Expand: insert individual cards after summary
               const fragment = document.createDocumentFragment();
               group.forEach((gs) => {
-                const card = renderSessionTimelineCard(gs);
+                const card = renderSessionTimelineCard(gs, sessionCommitsMap.get(gs.id) || []);
                 card.dataset.grouped = 'true';
                 fragment.appendChild(card);
               });
@@ -1021,12 +1031,12 @@
           };
           frag.appendChild(summary);
         } else {
-          group.forEach((gs) => frag.appendChild(renderSessionTimelineCard(gs)));
+          group.forEach((gs) => frag.appendChild(renderSessionTimelineCard(gs, sessionCommitsMap.get(gs.id) || [])));
         }
         i = j;
       } else {
         // Failing session — always shown
-        frag.appendChild(renderSessionTimelineCard(s));
+        frag.appendChild(renderSessionTimelineCard(s, sessionCommitsMap.get(s.id) || []));
         i++;
       }
     }
@@ -1038,9 +1048,14 @@
     return session.ralph_iteration_index != null ? `#${session.ralph_iteration_index}` : session.id.slice(0, 8);
   }
 
-  function renderSessionTimelineCard(s) {
+  function renderSessionTimelineCard(s, sessionCommits) {
+    sessionCommits = sessionCommits || [];
     const isFailing = s.outcome === 'test_failure' || s.outcome === 'build_failure';
     const borderStyle = isFailing ? 'border-left:3px solid var(--red)' : '';
+
+    const linesAdded = sessionCommits.reduce((n, c) => n + (c.lines_added || 0), 0);
+    const linesRemoved = sessionCommits.reduce((n, c) => n + (c.lines_removed || 0), 0);
+
     const card = el('div', {
       className: 'card',
       style: `cursor:pointer;${borderStyle}`,
@@ -1061,9 +1076,23 @@
       el('div', { className: 'flex gap-12 text-secondary', style: 'font-size:12px' },
         el('span', null, `${s.files_changed_count} files`),
         el('span', null, `${s.message_count} msgs`),
-        el('span', null, formatDuration(s.duration_seconds))
+        el('span', null, formatDuration(s.duration_seconds)),
+        el('span', { className: 'text-green' }, `+${linesAdded}`),
+        el('span', { className: 'text-red' }, `-${linesRemoved}`)
       )
     );
+
+    if (sessionCommits.length > 0) {
+      card.appendChild(
+        el('div', { style: 'margin-top:6px;font-size:11px;color:var(--text-muted)' },
+          ...sessionCommits.map((c) =>
+            el('div', { className: 'mono truncate', style: 'padding:1px 0' },
+              `${c.change_id.slice(0, 4)} ${c.description || '(no description)'}`)
+          )
+        )
+      );
+    }
+
     return card;
   }
 
