@@ -66,6 +66,15 @@ impl Run {
             summary: None,
         }
     }
+
+    /// Derive a deterministic run ID from its constituent session IDs.
+    /// Sorting ensures the same set of sessions always produces the same run ID.
+    pub fn deterministic_id(session_ids: &[Uuid]) -> Uuid {
+        let mut sorted: Vec<Uuid> = session_ids.to_vec();
+        sorted.sort();
+        let combined: String = sorted.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(",");
+        Uuid::new_v5(&CHRONICLE_NS, format!("run:{}", combined).as_bytes())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -182,11 +191,21 @@ pub struct Session {
     pub source_meta: serde_json::Value,
 }
 
+/// Namespace UUID for Chronicle deterministic IDs (randomly generated, fixed).
+const CHRONICLE_NS: Uuid = Uuid::from_bytes([
+    0x7a, 0x3b, 0xc1, 0x0e, 0x4f, 0x2d, 0x4a, 0x8b,
+    0x9c, 0x1d, 0x5e, 0x6f, 0x7a, 0x8b, 0x9c, 0x0d,
+]);
+
 impl Session {
     pub fn new(source_session_id: String, project_path: String) -> Self {
         let now = Utc::now();
+        let id = Uuid::new_v5(
+            &CHRONICLE_NS,
+            format!("session:{}:{}", project_path, source_session_id).as_bytes(),
+        );
         Self {
-            id: Uuid::new_v4(),
+            id,
             schema_version: "1.0.0".to_string(),
             source_session_id,
             source: SessionSource {
@@ -504,6 +523,48 @@ mod tests {
 
     fn make_minimal_run() -> Run {
         Run::new(RunType::Interactive, "/home/user/project".to_string())
+    }
+
+    #[test]
+    fn test_session_id_deterministic() {
+        let s1 = Session::new("session-abc".to_string(), "/project".to_string());
+        let s2 = Session::new("session-abc".to_string(), "/project".to_string());
+        assert_eq!(s1.id, s2.id, "same inputs must produce same session id");
+    }
+
+    #[test]
+    fn test_session_id_differs_for_different_inputs() {
+        let s1 = Session::new("session-abc".to_string(), "/project".to_string());
+        let s2 = Session::new("session-xyz".to_string(), "/project".to_string());
+        assert_ne!(s1.id, s2.id);
+
+        let s3 = Session::new("session-abc".to_string(), "/other".to_string());
+        assert_ne!(s1.id, s3.id);
+    }
+
+    #[test]
+    fn test_run_deterministic_id() {
+        let id_a = Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap();
+        let id_b = Uuid::parse_str("00000000-0000-0000-0000-000000000002").unwrap();
+
+        let rid1 = Run::deterministic_id(&[id_a, id_b]);
+        let rid2 = Run::deterministic_id(&[id_a, id_b]);
+        assert_eq!(rid1, rid2, "same session ids must produce same run id");
+
+        // Order shouldn't matter
+        let rid3 = Run::deterministic_id(&[id_b, id_a]);
+        assert_eq!(rid1, rid3, "order of session ids must not matter");
+    }
+
+    #[test]
+    fn test_run_deterministic_id_differs() {
+        let id_a = Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap();
+        let id_b = Uuid::parse_str("00000000-0000-0000-0000-000000000002").unwrap();
+        let id_c = Uuid::parse_str("00000000-0000-0000-0000-000000000003").unwrap();
+
+        let rid1 = Run::deterministic_id(&[id_a, id_b]);
+        let rid2 = Run::deterministic_id(&[id_a, id_c]);
+        assert_ne!(rid1, rid2);
     }
 
     #[test]

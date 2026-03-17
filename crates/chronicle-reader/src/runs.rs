@@ -224,6 +224,7 @@ fn create_interactive_run(session: &Session, project_path: &str) -> Run {
 
 fn populate_run(run: &mut Run, session_ids: &[Uuid], sessions: &[&Session]) {
     run.session_ids = session_ids.to_vec();
+    run.id = Run::deterministic_id(session_ids);
 
     if let Some(first) = sessions.first() {
         run.started_at = first.started_at;
