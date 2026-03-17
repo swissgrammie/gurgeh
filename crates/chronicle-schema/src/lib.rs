@@ -557,6 +557,27 @@ mod tests {
     }
 
     #[test]
+    fn test_session_id_is_uuid_v5() {
+        let s = Session::new("test-session".to_string(), "/project".to_string());
+        assert_eq!(
+            s.id.get_version().unwrap(),
+            uuid::Version::Sha1,
+            "session ID must be a v5 (SHA-1) UUID"
+        );
+    }
+
+    #[test]
+    fn test_run_deterministic_id_is_uuid_v5() {
+        let id_a = Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap();
+        let rid = Run::deterministic_id(&[id_a]);
+        assert_eq!(
+            rid.get_version().unwrap(),
+            uuid::Version::Sha1,
+            "run deterministic ID must be a v5 (SHA-1) UUID"
+        );
+    }
+
+    #[test]
     fn test_run_deterministic_id_differs() {
         let id_a = Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap();
         let id_b = Uuid::parse_str("00000000-0000-0000-0000-000000000002").unwrap();

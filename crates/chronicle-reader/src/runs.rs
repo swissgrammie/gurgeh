@@ -667,4 +667,72 @@ mod tests {
         assert_eq!(team_info.lead_session_id, lead_id);
         assert_eq!(team_info.teammates.len(), 2);
     }
+
+    #[test]
+    fn test_group_sessions_into_runs_idempotent() {
+        let base = Utc::now();
+        let prompt = "# Ralph Loop\nDo the thing";
+
+        // Build identical session lists twice
+        let build_sessions = || -> Vec<Session> {
+            (0..3)
+                .map(|i| {
+                    let src_id = format!("ralph-session-{}", i);
+                    let mut s = Session::new(src_id, "/project".to_string());
+                    let t = base + Duration::minutes(i * 5);
+                    s.started_at = t;
+                    s.ended_at = t + Duration::minutes(3);
+                    s.duration_seconds = 180;
+                    s.is_ralph_iteration = true;
+                    s.conversation.push(ConversationMessage {
+                        index: 0,
+                        source_uuid: "u1".to_string(),
+                        role: MessageRole::User,
+                        timestamp: t,
+                        text: prompt.to_string(),
+                        tool_calls: vec![],
+                        is_compact_summary: false,
+                    });
+                    s.outcome = SessionOutcome::Success;
+                    s
+                })
+                .collect()
+        };
+
+        let mut sessions1 = build_sessions();
+        let mut sessions2 = build_sessions();
+
+        let runs1 = group_sessions_into_runs(&mut sessions1, "/project");
+        let runs2 = group_sessions_into_runs(&mut sessions2, "/project");
+
+        assert_eq!(runs1.len(), runs2.len());
+        for (r1, r2) in runs1.iter().zip(runs2.iter()) {
+            assert_eq!(r1.id, r2.id, "run IDs must be identical across invocations");
+        }
+
+        // Session run_id assignments must also match
+        for (s1, s2) in sessions1.iter().zip(sessions2.iter()) {
+            assert_eq!(s1.id, s2.id);
+            assert_eq!(s1.run_id, s2.run_id);
+        }
+    }
+
+    #[test]
+    fn test_interactive_run_id_deterministic() {
+        let mut s1 = Session::new("interactive-001".to_string(), "/project".to_string());
+        s1.started_at = Utc::now();
+        s1.ended_at = s1.started_at + Duration::minutes(5);
+        s1.duration_seconds = 300;
+        s1.outcome = SessionOutcome::Success;
+
+        let s2 = s1.clone();
+
+        let mut sessions1 = vec![s1];
+        let mut sessions2 = vec![s2];
+
+        let runs1 = group_sessions_into_runs(&mut sessions1, "/project");
+        let runs2 = group_sessions_into_runs(&mut sessions2, "/project");
+
+        assert_eq!(runs1[0].id, runs2[0].id, "interactive run ID must be deterministic");
+    }
 }

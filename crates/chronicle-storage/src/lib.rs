@@ -453,6 +453,39 @@ mod tests {
         assert_eq!(results.len(), 3);
     }
 
+    // ── Idempotent ingest ─────────────────────────────────────
+
+    #[test]
+    fn test_save_session_twice_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(dir.path()).unwrap();
+
+        let session = make_session("/home/user/project", SessionOutcome::Success);
+        store.save_session(&session).unwrap();
+        store.save_session(&session).unwrap(); // second save
+
+        let all = store.list_sessions(SessionFilter::default()).unwrap();
+        assert_eq!(all.len(), 1, "saving the same session twice must not create duplicates");
+        assert_eq!(all[0].id, session.id);
+    }
+
+    #[test]
+    fn test_save_run_twice_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(dir.path()).unwrap();
+
+        let s1 = make_session("/home/user/project", SessionOutcome::Success);
+        let run = make_run("/home/user/project", RunType::Interactive, &[&s1]);
+
+        store.save_session(&s1).unwrap();
+        store.save_run(&run).unwrap();
+        store.save_run(&run).unwrap(); // second save
+
+        let all = store.list_runs(RunFilter::default()).unwrap();
+        assert_eq!(all.len(), 1, "saving the same run twice must not create duplicates");
+        assert_eq!(all[0].id, run.id);
+    }
+
     // ── Project hash ─────────────────────────────────────────
 
     #[test]

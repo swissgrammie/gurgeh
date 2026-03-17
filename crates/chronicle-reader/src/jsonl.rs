@@ -1403,6 +1403,38 @@ THIS IS NOT JSON
     }
 
     #[test]
+    fn test_parse_produces_deterministic_session_id() {
+        let input = r#"{"type":"user","sessionId":"sess-abc-123","timestamp":"2026-03-15T10:00:00.000Z","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"Hello"}}
+{"type":"assistant","sessionId":"sess-abc-123","timestamp":"2026-03-15T10:00:05.000Z","uuid":"a1","parentUuid":"u1","message":{"role":"assistant","content":[{"type":"text","text":"Hi!"}]}}"#;
+
+        let cursor1 = Cursor::new(input.as_bytes());
+        let session1 = parse_jsonl_reader(cursor1, "/my/project").unwrap();
+
+        let cursor2 = Cursor::new(input.as_bytes());
+        let session2 = parse_jsonl_reader(cursor2, "/my/project").unwrap();
+
+        assert_eq!(
+            session1.id, session2.id,
+            "parsing the same JSONL twice must produce the same session ID"
+        );
+        assert_eq!(session1.source_session_id, "sess-abc-123");
+    }
+
+    #[test]
+    fn test_parse_different_sessions_get_different_ids() {
+        let input_a = r#"{"type":"user","sessionId":"sess-aaa","timestamp":"2026-03-15T10:00:00.000Z","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"Hello"}}
+{"type":"assistant","sessionId":"sess-aaa","timestamp":"2026-03-15T10:00:05.000Z","uuid":"a1","parentUuid":"u1","message":{"role":"assistant","content":[{"type":"text","text":"Hi!"}]}}"#;
+
+        let input_b = r#"{"type":"user","sessionId":"sess-bbb","timestamp":"2026-03-15T10:00:00.000Z","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"Hello"}}
+{"type":"assistant","sessionId":"sess-bbb","timestamp":"2026-03-15T10:00:05.000Z","uuid":"a1","parentUuid":"u1","message":{"role":"assistant","content":[{"type":"text","text":"Hi!"}]}}"#;
+
+        let sa = parse_jsonl_reader(Cursor::new(input_a.as_bytes()), "/project").unwrap();
+        let sb = parse_jsonl_reader(Cursor::new(input_b.as_bytes()), "/project").unwrap();
+
+        assert_ne!(sa.id, sb.id, "different source sessions must produce different IDs");
+    }
+
+    #[test]
     fn test_progress_records_skipped() {
         let input = r#"{"type":"user","sessionId":"t1","timestamp":"2026-03-15T10:00:00.000Z","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"Hi"}}
 {"type":"progress","sessionId":"t1","timestamp":"2026-03-15T10:00:02.000Z","uuid":"p1","content":"thinking..."}
