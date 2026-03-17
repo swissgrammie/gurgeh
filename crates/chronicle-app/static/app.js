@@ -1639,18 +1639,20 @@
       }
 
       commits.forEach((commit) => {
-        const section = el('div', { style: 'margin-bottom:24px' });
+        const section = el('div', { style: 'margin-bottom:4px' });
 
-        // Commit header
+        // Commit header (clickable to toggle diffs)
         const header = el('div', {
-          style: 'background:var(--bg-code);padding:10px 14px;border-radius:var(--radius-sm);margin-bottom:8px;border-left:3px solid var(--accent)',
+          style: 'background:var(--bg-code);padding:10px 14px;border-radius:var(--radius-sm);border-left:3px solid var(--accent);cursor:pointer;user-select:none',
         });
         const titleRow = el('div', { style: 'display:flex;align-items:center;gap:8px' });
+        const chevron = el('span', { style: 'font-size:11px;color:var(--text-muted);display:inline-block;transition:transform 0.15s;width:12px' }, '▶');
+        titleRow.appendChild(chevron);
         titleRow.appendChild(el('span', { className: 'mono', style: 'font-size:11px;color:var(--text-muted)' }, commit.change_id.slice(0, 8)));
         titleRow.appendChild(el('strong', { style: 'font-size:13px' }, commit.description || '(no description)'));
         header.appendChild(titleRow);
 
-        const metaRow = el('div', { style: 'font-size:11px;color:var(--text-muted);margin-top:4px;display:flex;gap:12px' });
+        const metaRow = el('div', { style: 'font-size:11px;color:var(--text-muted);margin-top:4px;display:flex;gap:12px;padding-left:20px' });
         metaRow.appendChild(el('span', null, timeAgo(commit.timestamp)));
         metaRow.appendChild(el('span', null, `${commit.files.length} files`));
         metaRow.appendChild(el('span', { className: 'diff-add', style: 'background:none;font-size:11px' }, `+${commit.lines_added}`));
@@ -1659,8 +1661,17 @@
 
         section.appendChild(header);
 
-        // Diff hunks for this commit
-        renderDiffHunks(commit.hunks, section);
+        // Diff hunks (collapsed by default)
+        const diffBody = el('div', { style: 'display:none;padding-top:8px;padding-bottom:8px' });
+        renderDiffHunks(commit.hunks, diffBody);
+        section.appendChild(diffBody);
+
+        // Toggle on click
+        header.addEventListener('click', () => {
+          const isOpen = diffBody.style.display !== 'none';
+          diffBody.style.display = isOpen ? 'none' : 'block';
+          chevron.textContent = isOpen ? '▶' : '▼';
+        });
 
         container.appendChild(section);
       });
