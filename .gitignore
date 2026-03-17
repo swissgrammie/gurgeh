@@ -20,6 +20,7 @@
 
 # Playwright
 playwright-profile/
+.playwright-mcp/
 test-results/
 playwright-report/
 
