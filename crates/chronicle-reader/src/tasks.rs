@@ -266,13 +266,17 @@ fn extract_from_transition_phrases(
 }
 
 fn strip_prefix_case_insensitive<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    if s.len() >= prefix.len()
-        && s[..prefix.len()].eq_ignore_ascii_case(prefix)
-    {
-        Some(&s[prefix.len()..])
-    } else {
-        None
+    // Compare char-by-char to handle multi-byte characters safely
+    let mut s_chars = s.char_indices();
+    for p_char in prefix.chars() {
+        match s_chars.next() {
+            Some((_, s_char)) if s_char.to_lowercase().eq(p_char.to_lowercase()) => {}
+            _ => return None,
+        }
     }
+    // Get the byte offset after consuming prefix chars
+    let byte_offset = s_chars.next().map(|(i, _)| i).unwrap_or(s.len());
+    Some(&s[byte_offset..])
 }
 
 #[cfg(test)]
