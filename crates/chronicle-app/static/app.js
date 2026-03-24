@@ -238,7 +238,8 @@
     if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;
     if (sec < 86400) {
       const h = Math.floor(sec / 3600);
-      return `${h}h ago`;
+      const m = Math.floor((sec % 3600) / 60);
+      return m > 0 ? `${h}h ${m}m ago` : `${h}h ago`;
     }
     if (sec < 172800) return 'yesterday';
     if (sec < 604800) return `${Math.floor(sec / 86400)}d ago`;
