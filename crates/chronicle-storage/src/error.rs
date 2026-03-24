@@ -23,6 +23,9 @@ pub enum StorageError {
     #[error("Run not found: {0}")]
     RunNotFound(Uuid),
 
+    #[error("Prompt not found: {0}")]
+    PromptNotFound(Uuid),
+
     #[error("Storage directory could not be created: {path}")]
     DirectoryCreation {
         path: PathBuf,

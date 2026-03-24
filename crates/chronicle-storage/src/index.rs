@@ -2,11 +2,12 @@ use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
 use chronicle_schema::{
-    ReviewStatus, Run, RunOutcome, RunType, Session, SessionOutcome,
+    Prompt, PromptOutcome, PromptType, ReviewStatus, Run, RunOutcome, RunType, Session,
+    SessionOutcome,
 };
 
 use crate::error::{Result, StorageError};
-use crate::filter::{RunFilter, RunSortField, SessionFilter, SortOrder};
+use crate::filter::{PromptFilter, PromptSortField, RunFilter, RunSortField, SessionFilter, SortOrder};
 
 /// Lightweight row returned from session index queries.
 #[derive(Debug, Clone)]
@@ -49,6 +50,29 @@ pub struct RunIndexEntry {
     pub outcome: String,
     pub unexplained_count: i64,
     pub review_status: String,
+    pub size_bytes: i64,
+}
+
+/// Lightweight row returned from prompt index queries.
+#[derive(Debug, Clone)]
+pub struct PromptIndexEntry {
+    pub id: Uuid,
+    pub prompt_type: String,
+    pub user_message: String,
+    pub project_path: String,
+    pub project_hash: String,
+    pub started_at: String,
+    pub ended_at: String,
+    pub duration_seconds: i64,
+    pub session_count: i64,
+    pub task_count: i64,
+    pub tasks_completed: i64,
+    pub tasks_failed: i64,
+    pub total_files_changed: i64,
+    pub outcome: String,
+    pub unexplained_count: i64,
+    pub review_status: String,
+    pub has_git_commit: bool,
     pub size_bytes: i64,
 }
 

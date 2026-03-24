@@ -4,9 +4,11 @@
 //! assembles them into Sessions, and groups Sessions into Runs.
 
 pub mod error;
+pub mod git;
 pub mod jj;
 pub mod jsonl;
 pub mod runs;
+pub mod tasks;
 
 // Re-exports for convenience
 pub use error::{ReaderError, Result};
@@ -18,4 +20,6 @@ pub use jsonl::{
     check_specs_for_files, extract_spec_references, parse_jsonl_file, parse_jsonl_reader,
     read_sessions_index,
 };
+pub use git::{build_commit_message, is_git_available, parse_chronicle_trailers};
 pub use runs::group_sessions_into_runs;
+pub use tasks::{correlate_snapshots_to_tasks, extract_tasks};

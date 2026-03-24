@@ -31,12 +31,20 @@ impl StorageLayout {
         self.root.join("runs")
     }
 
+    pub fn prompts_dir(&self) -> PathBuf {
+        self.root.join("prompts")
+    }
+
     pub fn project_sessions_dir(&self, project_hash: &str) -> PathBuf {
         self.sessions_dir().join(project_hash)
     }
 
     pub fn project_runs_dir(&self, project_hash: &str) -> PathBuf {
         self.runs_dir().join(project_hash)
+    }
+
+    pub fn prompt_dir(&self, project_hash: &str) -> PathBuf {
+        self.prompts_dir().join(project_hash)
     }
 
     // ── Files ────────────────────────────────────────────────
@@ -49,6 +57,11 @@ impl StorageLayout {
     pub fn run_path(&self, project_hash: &str, run_id: &uuid::Uuid) -> PathBuf {
         self.project_runs_dir(project_hash)
             .join(format!("{}.json", run_id))
+    }
+
+    pub fn prompt_path(&self, project_hash: &str, prompt_id: &uuid::Uuid) -> PathBuf {
+        self.prompt_dir(project_hash)
+            .join(format!("{}.json", prompt_id))
     }
 
     pub fn index_db_path(&self) -> PathBuf {
@@ -65,6 +78,11 @@ impl StorageLayout {
     pub fn run_tmp_path(&self, project_hash: &str, run_id: &uuid::Uuid) -> PathBuf {
         self.project_runs_dir(project_hash)
             .join(format!("{}.json.tmp", run_id))
+    }
+
+    pub fn prompt_tmp_path(&self, project_hash: &str, prompt_id: &uuid::Uuid) -> PathBuf {
+        self.prompt_dir(project_hash)
+            .join(format!("{}.json.tmp", prompt_id))
     }
 }
 
