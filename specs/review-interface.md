@@ -1,8 +1,7 @@
 # Review Interface
 
-> Web UI for reviewing Chronicle Runs and Sessions.
-> Read /design/DESIGN_RATIONALE.md for the reasoning behind every design decision.
-> Read /design/mockups/ for the visual targets.
+> Web UI for reviewing Chronicle Prompts and Conversations.
+> See /docs/plans/2026-03-24-chronicle-v2-design.md for the v2 design rationale.
 
 ## Crate
 
@@ -10,26 +9,28 @@
 
 ## Dependencies
 
-- /specs/session-schema.md — Run and Session data
+- /specs/session-schema.md — Prompt, Task, Session data
 - /specs/session-storage.md — data source
 - /specs/review-workflow.md — review actions
 
 ## Technology Stack
 
-- Frontend: HTML/CSS/JS (vanilla JS or Preact, no heavy framework for SLC)
+- Frontend: HTML/CSS/JS (vanilla JS SPA, hash-based routing, no framework)
 - Served by: `chronicle serve` (axum, see /specs/session-storage.md for API)
-- Diff rendering: custom (unified diff with +/- coloring)
+- Dark mode only, keyboard-first navigation
 - Local-first: reads from chronicle-storage via HTTP API. No external server.
 
-## Core Principle
+## Core Principle (v2)
 
-**The Run is the unit of review, not the Session.**
+**The Prompt is the unit of review, not the Run or Session.**
 
-The Run List is the primary view. A reviewer's morning workflow:
-1. Open Chronicle → see Runs for this project
-2. "Ralph loop · 80 iterations · 347 files · 73 passed, 7 failed" → click to open
-3. Scan the aggregate changes. Check unexplained files. Review failing iterations.
-4. "Approve passing, flag failures" → done in 3 minutes.
+The Dashboard is the primary view. A developer's workflow returning to their machine:
+1. Open Chronicle → see "What happened while you were away?" dashboard
+2. Prompts grouped by project, showing task counts, outcomes, review status
+3. Click a prompt → Conversation view with inline jj snapshots and git commits
+4. Read the conversation, expand snapshots of interest, approve or skip.
+
+> **v1 note:** The original Run-centric interface (Run List → 5-tab Run Detail) is replaced by the Prompt-centric Dashboard → Conversation View. Run API endpoints remain for backward compatibility.
 
 ## Pages
 

@@ -1,15 +1,32 @@
 # Chronicle
 
-Code review tool for Claude Code sessions. Ingests Claude Code JSONL conversation logs, groups them into reviewable runs, and serves a web UI for browsing sessions, diffs, and timelines.
+Review and monitor agentic code changes. Chronicle ingests Claude Code JSONL conversation logs, extracts task structure, and serves a web UI for reviewing what your agents did while you were away.
 
 ## What it does
 
 Chronicle reads the JSONL files Claude Code writes to `~/.claude/projects/` and turns them into structured, reviewable units:
 
-- **Session** — one Claude Code conversation (one JSONL file)
-- **Run** — a group of related sessions that form one reviewable unit (a Ralph loop, an Agent Team, or a single interactive session)
+- **Prompt** — a user message that initiated agent work. The primary unit of review.
+- **Task** — a logical unit of work the agent identified within a prompt (extracted from the conversation).
+- **Session** — one Claude Code conversation (one JSONL file). The raw material.
+- **jj Snapshot** — an intermediate commit from jj hooks, correlated to the task that produced it.
+- **Git Commit** — the final team-facing artifact, created via `chronicle commit` with structured trailers.
 
-It detects Ralph loops (consecutive sessions with the same prompt), Agent Teams (lead + teammate sessions), and interactive sessions automatically.
+The hierarchy:
+
+```
+Prompt ("implement user authentication")
+├── Task 1 ("add auth middleware")
+│   ├── jj snapshot (on-stop)
+│   └── jj snapshot (on-test-pass)
+├── Task 2 ("create user model")
+│   └── jj snapshot
+├── Task 3 ("add login endpoints")
+│   └── jj snapshot
+└── Git Commit (promoted from jj when complete)
+```
+
+Chronicle detects Ralph loops (consecutive sessions with the same prompt), Agent Teams (lead + teammate sessions), and interactive sessions automatically.
 
 ## Install
 
@@ -37,13 +54,37 @@ chronicle ingest --all
 chronicle serve
 ```
 
-Opens a browser at `http://localhost:3000` with tabs for:
+Opens a browser at `http://localhost:3000` with:
 
-- **Overview** — run summary, outcome bar, file activity sparkline, unexplained files
-- **Timeline** — session-by-session timeline with jj commits and diffs
-- **Changes** — aggregate file changes across the run
-- **Conversation** — full conversation view with collapsible prompt/response pairs
-- **Diff** — collapsible commit-by-commit diffs from jj history
+- **Dashboard** — "What happened while you were away?" Shows recent prompts grouped by project, with task counts, outcomes, and review status.
+- **Conversation View** — The primary review screen. Shows the full conversation with jj snapshots and git commits interleaved chronologically. A task sidebar lets you jump to specific points in the conversation.
+
+### Promote jj snapshots to git
+
+```bash
+# Create a git commit from a prompt's jj snapshots
+chronicle commit --prompt <uuid>
+
+# Use a custom commit message
+chronicle commit --prompt <uuid> -m "feat: implement auth"
+```
+
+This creates a structured git commit with task checklist and Chronicle trailers:
+
+```
+feat: implement user authentication
+
+Tasks:
+- [x] add auth middleware
+- [x] create user model
+- [x] add login endpoints
+- [ ] write integration tests
+
+Chronicle-Prompt: abc123
+Chronicle-Session: def456
+```
+
+The trailers let Chronicle link git commits back to conversations when any team member views the history.
 
 ### CLI commands
 
@@ -61,33 +102,164 @@ chronicle show <uuid>
 chronicle diff <uuid>
 ```
 
+## Architecture
+
+### Data model
+
+| Concept | Description |
+|---------|-------------|
+| **Prompt** | A user message that initiated work. The unit of review. Contains tasks, snapshots, and review state. |
+| **Task** | A logical work unit extracted from the conversation (via TodoWrite calls, numbered plans, or transition phrases). |
+| **Session** | One Claude Code conversation (one JSONL file). Multiple sessions may belong to one prompt (Ralph loops, Agent Teams). |
+| **jj Snapshot** | An intermediate commit from jj hooks (`on-stop.sh`, `on-test-pass.sh`), correlated to tasks by timestamp. |
+| **Git Commit** | Created by `chronicle commit`. Folds jj snapshots into a clean commit with Chronicle trailers. |
+
+### Dual VCS strategy
+
+Chronicle supports three user profiles:
+
+- **jj + git** — Use jj for granular intermediate snapshots, Chronicle promotes to git commits for the team.
+- **git only** — Chronicle reads git history and correlates commits to conversations by timestamp.
+- **Observer** — Team member who only uses the web UI to review.
+
+### Task extraction
+
+Chronicle parses agent conversations to identify task boundaries, using signals in priority order:
+
+1. **TodoWrite/TaskCreate tool calls** — Strongest signal. Each todo item = a task.
+2. **Numbered plans** — "1. Add middleware\n2. Create model..." parsed as task lists.
+3. **Transition phrases** — "Now working on...", "Moving to...", "Next, I'll..." mark task boundaries.
+
+jj snapshots are correlated to tasks by timestamp (a snapshot belongs to whichever task was active when it occurred).
+
+### Conversation timeline
+
+The key innovation: the conversation view interleaves three data sources chronologically:
+
+```
+┌─ You ──────────────────────────────────┐
+│ implement user authentication          │
+└────────────────────────────────────────┘
+
+┌─ Agent ────────────────────────────────┐
+│ I'll break this into 4 tasks:          │
+│ 1. Add auth middleware                 │
+│ 2. Create user model                   │
+└────────────────────────────────────────┘
+
+┌─ Agent ────────────────────────────────┐
+│ Creating the auth middleware...         │
+│ [Write src/auth/middleware.rs]          │
+│ [Bash cargo test]                      │
+└────────────────────────────────────────┘
+
+── jj snapshot: impl src/auth/ (+87 -3) ── [expand ▸]
+
+┌─ Agent ────────────────────────────────┐
+│ Now creating the user model...         │
+└────────────────────────────────────────┘
+
+── jj snapshot: impl src/models/user.rs (+45 -0) ── [expand ▸]
+
+══ git commit: feat: implement auth (abc1234) ══
+```
+
 ## Project structure
 
 Rust Cargo workspace with 5 crates:
 
 | Crate | Purpose |
 |-------|---------|
-| `chronicle-schema` | Data types (Session, Run, Message, etc.) |
-| `chronicle-reader` | JSONL parsing, jj integration, run grouping |
-| `chronicle-storage` | SQLite index + filesystem session/run storage |
-| `chronicle-app` | axum HTTP server, API endpoints, embedded static frontend |
-| `chronicle-cli` | CLI entry point, ingest orchestration |
+| `chronicle-schema` | Data types — Session, Run, Prompt, Task, Message, ReviewState |
+| `chronicle-reader` | JSONL parsing, task extraction, prompt grouping, jj/git integration |
+| `chronicle-storage` | SQLite index + filesystem storage for sessions, runs, and prompts |
+| `chronicle-app` | Embedded static frontend (vanilla JS SPA) |
+| `chronicle-cli` | CLI entry point — ingest, serve, commit, list, show, diff |
+
+### Key source files
+
+```
+crates/chronicle-schema/src/lib.rs      — All data types
+crates/chronicle-reader/src/
+  jsonl.rs    — JSONL parsing pipeline
+  tasks.rs    — Task extraction from conversations
+  prompts.rs  — Prompt grouping (Ralph, AgentTeam, Interactive)
+  jj.rs       — jj commit extraction and diff
+  git.rs      — Git trailer parsing and commit message builder
+crates/chronicle-storage/src/
+  store.rs    — LocalStore (filesystem + SQLite CRUD)
+  index.rs    — SQLite schema and queries
+crates/chronicle-cli/src/
+  main.rs     — CLI commands
+  ingest.rs   — Ingest orchestration
+  server.rs   — axum HTTP server and API endpoints
+  commit.rs   — chronicle commit (jj→git promotion)
+crates/chronicle-app/static/
+  app.js      — SPA frontend (dashboard + conversation view)
+  style.css   — Dark-mode CSS
+```
+
+## API
+
+The web UI is backed by a REST API:
+
+### Prompt endpoints (v2)
+
+| Endpoint | Description |
+|----------|-------------|
+| `GET /api/prompts` | List prompts (filterable by project, type, outcome, review status) |
+| `GET /api/prompts/:id` | Full prompt JSON |
+| `GET /api/prompts/:id/conversation` | Interleaved timeline (messages + snapshots + git commits) |
+| `GET /api/prompts/:id/sessions` | Sessions belonging to this prompt |
+| `PATCH /api/prompts/:id/review` | Set review status (approve, skip) |
+
+### Run endpoints (v1 compatibility)
+
+| Endpoint | Description |
+|----------|-------------|
+| `GET /api/runs` | List runs |
+| `GET /api/runs/:id` | Full run JSON |
+| `GET /api/runs/:id/sessions` | Sessions in run |
+| `GET /api/runs/:id/diff` | Aggregate diff |
+| `GET /api/runs/:id/commits` | jj changes |
+| `PATCH /api/runs/:id/review` | Set review status |
+
+### Session endpoints
+
+| Endpoint | Description |
+|----------|-------------|
+| `GET /api/sessions/:id` | Full session JSON |
+
+## Storage
+
+Chronicle stores data locally at `~/.chronicle/`:
+
+```
+~/.chronicle/
+  sessions/{project-hash}/{session-id}.json
+  runs/{project-hash}/{run-id}.json
+  prompts/{project-hash}/{prompt-id}.json
+  index.db    — SQLite for fast queries
+```
 
 ## jj (Jujutsu) integration
 
 Chronicle integrates with [jj](https://github.com/martinvonz/jj) to:
 
-- Extract commit history and attribute changes to sessions
-- Show per-commit diffs in the web UI
-- Aggregate diffs across runs
+- Extract commit history and attribute changes to sessions and tasks
+- Show per-commit diffs in the conversation view
+- Correlate snapshots to tasks by timestamp
+- Promote snapshots to git commits via `chronicle commit`
 
-If jj is not available, Chronicle still works but without commit-level diff information.
+If jj is not available, Chronicle still works but without snapshot-level detail.
 
 ## Testing
 
 ```bash
 cargo test --workspace
 ```
+
+134 tests across schema, reader, storage, and app crates.
 
 ## License
 

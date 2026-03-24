@@ -1,15 +1,21 @@
 # Session Schema
 
-> The canonical data format for Chronicle Sessions and Runs.
+> The canonical data format for Chronicle Sessions, Runs, Prompts, and Tasks.
 
 ## Overview
 
-Chronicle has two core units:
+Chronicle has four core units:
 
 - **Session** — one Claude Code conversation (one JSONL file). The raw material.
-- **Run** — a group of related Sessions. The unit of review.
+- **Run** — a group of related Sessions (v1, retained for backward compatibility).
+- **Prompt** — a user message that initiated agent work. The primary unit of review (v2).
+- **Task** — a logical unit of work within a Prompt, extracted from the conversation.
 
-A Ralph loop produces many Sessions (one per iteration). An Agent Team produces N+1 Sessions (lead + teammates). A single interactive session is a Run of one. **The reviewer works with Runs, not individual Sessions.**
+A Ralph loop produces many Sessions (one per iteration). An Agent Team produces N+1 Sessions (lead + teammates). A single interactive session maps to one Prompt. **The reviewer works with Prompts, not individual Sessions.**
+
+### v1 → v2 migration
+
+In v1, Run was the unit of review. In v2, Prompt replaces Run. Both are produced during ingest for backward compatibility. The web UI uses Prompts; the CLI `list` command still shows Runs.
 
 ## Dependencies
 
@@ -153,6 +159,104 @@ pub struct TeammateInfo {
 }
 
 // ═══════════════════════════════════════════════════════════
+// PROMPT — the unit of review (v2, replaces Run)
+// ═══════════════════════════════════════════════════════════
+
+/// A Prompt is a user input that initiated agent work.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Prompt {
+    pub id: Uuid,
+    pub schema_version: String,   // "2.0.0"
+
+    pub user_message: String,
+    pub prompt_type: PromptType,
+
+    pub project_path: String,
+    pub repo_root: Option<String>,
+    pub branch: Option<String>,
+
+    pub started_at: DateTime<Utc>,
+    pub ended_at: DateTime<Utc>,
+    pub duration_seconds: u64,
+
+    pub session_ids: Vec<Uuid>,
+    pub tasks: Vec<Task>,
+    pub jj_snapshots: Vec<JjChange>,
+    pub git_commit: Option<GitCommitRef>,
+
+    pub stats: PromptStats,
+    pub outcome: PromptOutcome,
+
+    pub files_changed: Vec<AggregateFileChange>,
+    pub unexplained_files: Vec<String>,
+
+    pub review: ReviewState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptType {
+    Interactive,
+    RalphLoop { iteration_count: u32 },
+    AgentTeam,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptOutcome {
+    AllPassed,
+    PartialFailure { passed: u32, failed: u32 },
+    AllFailed,
+    InProgress { completed: u32, total: u32 },
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PromptStats {
+    pub session_count: u32,
+    pub task_count: u32,
+    pub tasks_completed: u32,
+    pub tasks_failed: u32,
+    pub total_files_changed: u32,
+    pub total_lines_added: u32,
+    pub total_lines_removed: u32,
+    pub total_jj_snapshots: u32,
+    pub total_commands: u32,
+    pub total_tokens_in: u64,
+    pub total_tokens_out: u64,
+}
+
+/// A reference to a git commit created by `chronicle commit`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitCommitRef {
+    pub sha: String,
+    pub message: String,
+    pub created_at: DateTime<Utc>,
+}
+
+// ═══════════════════════════════════════════════════════════
+// TASK — a logical unit of work within a Prompt
+// ═══════════════════════════════════════════════════════════
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Task {
+    pub id: Uuid,
+    pub prompt_id: Uuid,
+    pub name: String,
+    pub status: TaskStatus,
+    pub started_at: Option<DateTime<Utc>>,
+    pub completed_at: Option<DateTime<Utc>>,
+    /// jj change_ids associated with this task.
+    pub snapshot_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    Pending, InProgress, Completed, Failed, Unknown,
+}
+
+// ═══════════════════════════════════════════════════════════
 // SESSION — the raw material
 // ═══════════════════════════════════════════════════════════
 
@@ -190,8 +294,11 @@ pub struct Session {
     pub parent_session_id: Option<Uuid>,
     pub child_session_ids: Vec<Uuid>,
 
-    /// Which Run this session belongs to.
+    /// Which Run this session belongs to (v1).
     pub run_id: Option<Uuid>,
+
+    /// Which Prompt this session belongs to (v2).
+    pub prompt_id: Option<Uuid>,
 
     pub is_ralph_iteration: bool,
 
@@ -312,6 +419,10 @@ pub struct JjChange {
     pub files: Vec<String>,
     pub lines_added: u32,
     pub lines_removed: u32,
+    pub attributed_session_id: Option<Uuid>,
+    /// Which Task this snapshot belongs to (correlated by timestamp).
+    #[serde(default)]
+    pub task_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -431,7 +542,23 @@ chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 ```
 
-## Run Detection Logic
+## Prompt Detection Logic (v2)
+
+The reader groups Sessions into Prompts (see `crates/chronicle-reader/src/prompts.rs`):
+
+1. **Ralph detection:** Sessions with `is_ralph_iteration=true`, same first user message, consecutive timestamps (gap < 10 min). → `PromptType::RalphLoop { iteration_count }`.
+2. **Agent Team detection:** Sessions with matching `AgentTeamInfo` (shared lead_session_id). → `PromptType::AgentTeam`.
+3. **Interactive (default):** Any session not grouped above. → `PromptType::Interactive`, one session per prompt.
+
+After grouping, the reader extracts Tasks from the conversation (see `crates/chronicle-reader/src/tasks.rs`):
+
+1. **TodoWrite/TaskCreate tool calls** — Strongest signal. Each todo item = a Task.
+2. **Numbered plans** — "1. Do X\n2. Do Y" in assistant messages.
+3. **Transition phrases** — "Now working on...", "Moving to..." mark task boundaries.
+
+jj snapshots are correlated to Tasks by timestamp: a snapshot belongs to whichever Task was most recently started before the snapshot occurred.
+
+## Run Detection Logic (v1)
 
 The reader (see /specs/capture-jsonl-reader.md) groups Sessions into Runs:
 
