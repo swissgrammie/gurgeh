@@ -23,11 +23,17 @@ Use conventional commit types: `feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `
 ## Project Structure
 
 Rust Cargo workspace with 5 crates:
-- `chronicle-schema` — data types (Session, Run, Message, etc.)
-- `chronicle-reader` — JSONL parsing, jj integration, run grouping
-- `chronicle-storage` — SQLite index + filesystem session/run storage
-- `chronicle-app` — axum HTTP server, API endpoints, embedded static frontend
-- `chronicle-cli` — CLI entry point, ingest orchestration
+- `chronicle-schema` — data types (Session, Run, Prompt, Task, Message, etc.)
+- `chronicle-reader` — JSONL parsing, jj/git integration, run grouping, prompt extraction (`prompts.rs`, `tasks.rs`, `git.rs`, `commit.rs`)
+- `chronicle-storage` — SQLite index + filesystem session/run/prompt storage
+- `chronicle-app` — axum HTTP server, API endpoints, embedded static frontend (prompt-centric dashboard)
+- `chronicle-cli` — CLI entry point, ingest orchestration, `chronicle commit` command
+
+### Key concepts
+
+- **Prompt** replaces Run as the primary review unit. A Prompt is a single human turn plus the agent's response — the natural unit of code review.
+- **Task** groups file changes within a prompt by logical purpose (extracted from conversation context).
+- `chronicle commit` promotes jj snapshots to git commits, optionally splitting by task (`--per-task`).
 
 ## Testing
 

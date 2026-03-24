@@ -13,7 +13,7 @@ use chronicle_storage::{
 };
 
 #[derive(Parser)]
-#[command(name = "chronicle", about = "AI code review for Claude Code sessions")]
+#[command(name = "chronicle", about = "Review and monitor agentic code changes")]
 #[command(version)]
 struct Cli {
     #[command(subcommand)]
@@ -22,7 +22,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Ingest Claude Code JSONL sessions into Chronicle
+    /// Ingest Claude Code JSONL sessions into Chronicle (creates sessions, runs, and prompts)
     Ingest {
         /// Ingest sessions from ALL projects (default: cwd only)
         #[arg(long)]
@@ -50,7 +50,7 @@ enum Commands {
         /// Run UUID
         id: String,
     },
-    /// Start the web UI server
+    /// Start the web UI server (prompt-centric dashboard with conversation view)
     Serve {
         /// Port to listen on
         #[arg(long, default_value = "3000")]
