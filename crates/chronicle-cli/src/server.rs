@@ -580,6 +580,205 @@ async fn patch_approve_passing(
     }))
 }
 
+// ─── Prompt Handlers ────────────────────────────────────────
+
+async fn list_prompts(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<PromptQueryParams>,
+) -> ApiResult<Vec<PromptListEntry>> {
+    let project_path = params
+        .project_path
+        .or_else(|| state.project_scope.clone());
+
+    let filter = PromptFilter {
+        project_path,
+        prompt_type: params.prompt_type,
+        review_status: params.review_status.and_then(|s| parse_review_status(&s)),
+        outcome: params.outcome,
+        sort_by: params.sort_by.as_deref().map(parse_prompt_sort_field),
+        sort_order: params.sort_order.as_deref().map(parse_sort_order),
+        limit: params.limit,
+    };
+
+    let entries = state.with_store(|s| s.list_prompts(filter))?;
+
+    let result: Vec<PromptListEntry> = entries
+        .into_iter()
+        .map(|e| PromptListEntry {
+            id: e.id.to_string(),
+            prompt_type: e.prompt_type,
+            user_message: e.user_message,
+            project_path: e.project_path,
+            started_at: e.started_at,
+            ended_at: e.ended_at,
+            duration_seconds: e.duration_seconds,
+            session_count: e.session_count,
+            task_count: e.task_count,
+            tasks_completed: e.tasks_completed,
+            tasks_failed: e.tasks_failed,
+            total_files_changed: e.total_files_changed,
+            outcome: e.outcome,
+            unexplained_count: e.unexplained_count,
+            review_status: e.review_status,
+            has_git_commit: e.has_git_commit,
+        })
+        .collect();
+
+    Ok(Json(result))
+}
+
+async fn get_prompt(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<serde_json::Value> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let prompt = state
+        .with_store(|s| s.get_prompt(uuid))?
+        .ok_or_else(|| not_found("Prompt"))?;
+    let json = serde_json::to_value(&prompt)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json))
+}
+
+async fn get_prompt_sessions(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<serde_json::Value>> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let sessions = state.with_store(|s| s.get_prompt_sessions(uuid))?;
+    let entries: Vec<serde_json::Value> = sessions
+        .iter()
+        .map(|s| {
+            serde_json::json!({
+                "id": s.id.to_string(),
+                "source_session_id": s.source_session_id,
+                "slug": s.slug,
+                "started_at": s.started_at.to_rfc3339(),
+                "ended_at": s.ended_at.to_rfc3339(),
+                "duration_seconds": s.duration_seconds,
+                "message_count": s.conversation.len(),
+                "files_changed_count": s.files_changed.len(),
+                "outcome": format!("{:?}", s.outcome).to_lowercase(),
+                "review_status": format!("{:?}", s.review.status).to_lowercase(),
+            })
+        })
+        .collect();
+    Ok(Json(entries))
+}
+
+async fn get_prompt_conversation(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<TimelineEntry>> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let prompt = state
+        .with_store(|s| s.get_prompt(uuid))?
+        .ok_or_else(|| not_found("Prompt"))?;
+
+    // Load all sessions for this prompt
+    let sessions = state.with_store(|s| s.get_prompt_sessions(uuid))?;
+
+    // Collect all conversation messages from all sessions with timestamps
+    let mut timeline: Vec<(chrono::DateTime<chrono::Utc>, TimelineEntry)> = Vec::new();
+
+    for session in &sessions {
+        for msg in &session.conversation {
+            let tool_calls: Vec<serde_json::Value> = msg
+                .tool_calls
+                .iter()
+                .map(|tc| {
+                    serde_json::to_value(tc).unwrap_or(serde_json::Value::Null)
+                })
+                .collect();
+
+            timeline.push((
+                msg.timestamp,
+                TimelineEntry::Message {
+                    role: format!("{:?}", msg.role).to_lowercase(),
+                    text: msg.text.clone(),
+                    timestamp: msg.timestamp.to_rfc3339(),
+                    tool_calls,
+                    is_compact_summary: msg.is_compact_summary,
+                },
+            ));
+        }
+    }
+
+    // Collect all jj_snapshots from the prompt
+    for snapshot in &prompt.jj_snapshots {
+        // Find matching task name by checking task.snapshot_ids
+        let task_name = prompt
+            .tasks
+            .iter()
+            .find(|t| t.snapshot_ids.contains(&snapshot.change_id))
+            .map(|t| t.name.clone());
+
+        timeline.push((
+            snapshot.timestamp,
+            TimelineEntry::Snapshot {
+                change_id: snapshot.change_id.clone(),
+                description: snapshot.description.clone(),
+                files: snapshot.files.clone(),
+                lines_added: snapshot.lines_added,
+                lines_removed: snapshot.lines_removed,
+                timestamp: snapshot.timestamp.to_rfc3339(),
+                task_name,
+            },
+        ));
+    }
+
+    // If prompt has a git_commit, add it as a GitCommit entry
+    if let Some(ref gc) = prompt.git_commit {
+        timeline.push((
+            gc.created_at,
+            TimelineEntry::GitCommit {
+                sha: gc.sha.clone(),
+                message: gc.message.clone(),
+                timestamp: gc.created_at.to_rfc3339(),
+            },
+        ));
+    }
+
+    // Sort everything by timestamp
+    timeline.sort_by_key(|(ts, _)| *ts);
+
+    let result: Vec<TimelineEntry> = timeline.into_iter().map(|(_, entry)| entry).collect();
+    Ok(Json(result))
+}
+
+async fn patch_prompt_review(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(body): Json<ReviewPatch>,
+) -> ApiResult<ReviewResult> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let reviewer = body.reviewer.as_deref().unwrap_or("anonymous");
+
+    match body.action.as_str() {
+        "approve" => {
+            state.with_store(|s| s.approve_prompt(uuid, reviewer))?;
+            Ok(Json(ReviewResult {
+                status: "approved".to_string(),
+                count: None,
+            }))
+        }
+        "skip" => {
+            state.with_store(|s| s.skip_prompt(uuid, reviewer))?;
+            Ok(Json(ReviewResult {
+                status: "skipped".to_string(),
+                count: None,
+            }))
+        }
+        _ => Err((
+            StatusCode::BAD_REQUEST,
+            format!(
+                "Unknown action: {}. Use approve or skip.",
+                body.action
+            ),
+        )),
+    }
+}
+
 async fn get_session(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -660,5 +859,14 @@ fn parse_sort_order(s: &str) -> SortOrder {
     match s {
         "asc" => SortOrder::Asc,
         _ => SortOrder::Desc,
+    }
+}
+
+fn parse_prompt_sort_field(s: &str) -> PromptSortField {
+    match s {
+        "task_count" | "tasks" => PromptSortField::TaskCount,
+        "files_changed" | "files" => PromptSortField::FilesChanged,
+        "duration" => PromptSortField::Duration,
+        _ => PromptSortField::StartedAt,
     }
 }
