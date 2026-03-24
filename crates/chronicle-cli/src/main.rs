@@ -221,22 +221,25 @@ fn cmd_ingest(all: bool) -> Result<(), Box<dyn std::error::Error>> {
 
     let mut total_sessions = 0u32;
     let mut total_runs = 0u32;
+    let mut total_prompts = 0u32;
     let mut total_unexplained = 0u32;
 
     for (project_path, project_dir) in &projects {
         let result = ingest::ingest_project(&store, project_path, project_dir)?;
         total_sessions += result.sessions;
         total_runs += result.runs;
+        total_prompts += result.prompts;
         total_unexplained += result.unexplained;
 
         if result.sessions > 0 {
             println!(
-                "  {} — {} sessions → {} runs{}",
+                "  {} — {} sessions → {} runs, {} prompts{}",
                 project_path,
                 result.sessions,
                 result.runs,
+                result.prompts,
                 if result.unexplained > 0 {
-                    format!(", {} unexplained files", result.unexplained)
+                    format!(". {} unexplained files", result.unexplained)
                 } else {
                     String::new()
                 }
@@ -245,9 +248,10 @@ fn cmd_ingest(all: bool) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     println!(
-        "\nIngested {} sessions → {} runs.{}",
+        "\nIngested {} sessions → {} runs, {} prompts.{}",
         total_sessions,
         total_runs,
+        total_prompts,
         if total_unexplained > 0 {
             format!(" {} unexplained files.", total_unexplained)
         } else {

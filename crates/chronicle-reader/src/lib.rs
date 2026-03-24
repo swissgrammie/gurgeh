@@ -7,6 +7,7 @@ pub mod error;
 pub mod git;
 pub mod jj;
 pub mod jsonl;
+pub mod prompts;
 pub mod runs;
 pub mod tasks;
 
@@ -21,5 +22,6 @@ pub use jsonl::{
     read_sessions_index,
 };
 pub use git::{build_commit_message, is_git_available, parse_chronicle_trailers};
+pub use prompts::group_sessions_into_prompts;
 pub use runs::group_sessions_into_runs;
 pub use tasks::{correlate_snapshots_to_tasks, extract_tasks};

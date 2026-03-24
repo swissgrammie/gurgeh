@@ -13,7 +13,8 @@ use uuid::Uuid;
 
 use chronicle_schema::{ReviewStatus, RunOutcome, RunType};
 use chronicle_storage::{
-    LocalStore, RunFilter, RunSortField, SessionFilter, SessionStore, SortOrder, StorageLayout,
+    LocalStore, PromptFilter, PromptSortField, RunFilter, RunSortField, SessionFilter,
+    SessionStore, SortOrder, StorageLayout,
 };
 
 struct AppState {
@@ -67,6 +68,11 @@ pub async fn run_server(
             "/api/runs/{id}/approve-passing",
             patch(patch_approve_passing),
         )
+        .route("/api/prompts", get(list_prompts))
+        .route("/api/prompts/{id}", get(get_prompt))
+        .route("/api/prompts/{id}/sessions", get(get_prompt_sessions))
+        .route("/api/prompts/{id}/conversation", get(get_prompt_conversation))
+        .route("/api/prompts/{id}/review", patch(patch_prompt_review))
         .route("/api/sessions/{id}", get(get_session))
         .route("/static/style.css", get(serve_css))
         .route("/static/app.js", get(serve_js))
@@ -166,6 +172,66 @@ struct ReviewPatch {
 struct ReviewResult {
     status: String,
     count: Option<u32>,
+}
+
+#[derive(Deserialize, Default)]
+struct PromptQueryParams {
+    project_path: Option<String>,
+    prompt_type: Option<String>,
+    review_status: Option<String>,
+    outcome: Option<String>,
+    sort_by: Option<String>,
+    sort_order: Option<String>,
+    limit: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct PromptListEntry {
+    id: String,
+    prompt_type: String,
+    user_message: String,
+    project_path: String,
+    started_at: String,
+    ended_at: String,
+    duration_seconds: i64,
+    session_count: i64,
+    task_count: i64,
+    tasks_completed: i64,
+    tasks_failed: i64,
+    total_files_changed: i64,
+    outcome: String,
+    unexplained_count: i64,
+    review_status: String,
+    has_git_commit: bool,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type")]
+enum TimelineEntry {
+    #[serde(rename = "message")]
+    Message {
+        role: String,
+        text: String,
+        timestamp: String,
+        tool_calls: Vec<serde_json::Value>,
+        is_compact_summary: bool,
+    },
+    #[serde(rename = "snapshot")]
+    Snapshot {
+        change_id: String,
+        description: String,
+        files: Vec<String>,
+        lines_added: u32,
+        lines_removed: u32,
+        timestamp: String,
+        task_name: Option<String>,
+    },
+    #[serde(rename = "git_commit")]
+    GitCommit {
+        sha: String,
+        message: String,
+        timestamp: String,
+    },
 }
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, String)>;

@@ -1,11 +1,12 @@
 use std::path::Path;
 
-use chronicle_reader::{group_sessions_into_runs, merge_jj_into_sessions, parse_jsonl_file};
+use chronicle_reader::{group_sessions_into_prompts, group_sessions_into_runs, merge_jj_into_sessions, parse_jsonl_file};
 use chronicle_storage::{LocalStore, SessionStore};
 
 pub struct IngestResult {
     pub sessions: u32,
     pub runs: u32,
+    pub prompts: u32,
     pub unexplained: u32,
 }
 
@@ -23,6 +24,7 @@ pub fn ingest_project(
         return Ok(IngestResult {
             sessions: 0,
             runs: 0,
+            prompts: 0,
             unexplained: 0,
         });
     }
@@ -45,6 +47,7 @@ pub fn ingest_project(
         return Ok(IngestResult {
             sessions: 0,
             runs: 0,
+            prompts: 0,
             unexplained: 0,
         });
     }
@@ -58,8 +61,12 @@ pub fn ingest_project(
     // Group into runs
     let runs = group_sessions_into_runs(&mut sessions, project_path);
 
+    // v2: Also create prompts
+    let prompts = group_sessions_into_prompts(&mut sessions, project_path);
+
     let session_count = sessions.len() as u32;
     let run_count = runs.len() as u32;
+    let prompt_count = prompts.len() as u32;
     let unexplained_count: u32 = runs.iter().map(|r| r.unexplained_files.len() as u32).sum();
 
     // Store sessions and runs
@@ -69,10 +76,14 @@ pub fn ingest_project(
     for run in &runs {
         store.save_run(run)?;
     }
+    for prompt in &prompts {
+        store.save_prompt(prompt)?;
+    }
 
     Ok(IngestResult {
         sessions: session_count,
         runs: run_count,
+        prompts: prompt_count,
         unexplained: unexplained_count,
     })
 }
