@@ -1,3 +1,4 @@
+mod commit;
 mod ingest;
 mod server;
 
@@ -61,6 +62,18 @@ enum Commands {
         #[arg(long)]
         no_open: bool,
     },
+    /// Promote jj snapshots to a git commit
+    Commit {
+        /// Prompt UUID to commit
+        #[arg(long)]
+        prompt: String,
+        /// Create one git commit per task instead of one for the whole prompt
+        #[arg(long)]
+        per_task: bool,
+        /// Custom commit message summary (auto-generated if omitted)
+        #[arg(long, short)]
+        message: Option<String>,
+    },
     /// Print version info
     Version,
 }
@@ -84,6 +97,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         } => cmd_list(sessions, all, limit),
         Commands::Show { id } => cmd_show(&id),
         Commands::Diff { id } => cmd_diff(&id),
+        Commands::Commit { prompt, per_task, message } => commit::cmd_commit(&prompt, per_task, message.as_deref()),
         Commands::Serve {
             port,
             all,
