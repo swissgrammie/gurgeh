@@ -141,13 +141,47 @@ impl SqliteIndex {
                 size_bytes INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS prompts (
+                id TEXT PRIMARY KEY,
+                prompt_type TEXT NOT NULL,
+                user_message TEXT NOT NULL,
+                project_path TEXT NOT NULL,
+                project_hash TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                ended_at TEXT NOT NULL,
+                duration_seconds INTEGER NOT NULL,
+                session_count INTEGER NOT NULL,
+                task_count INTEGER NOT NULL,
+                tasks_completed INTEGER NOT NULL DEFAULT 0,
+                tasks_failed INTEGER NOT NULL DEFAULT 0,
+                total_files_changed INTEGER NOT NULL,
+                outcome TEXT NOT NULL DEFAULT 'unknown',
+                unexplained_count INTEGER NOT NULL DEFAULT 0,
+                review_status TEXT NOT NULL DEFAULT 'pending',
+                has_git_commit INTEGER NOT NULL DEFAULT 0,
+                size_bytes INTEGER NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_sessions_run ON sessions(run_id);
             CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_path);
             CREATE INDEX IF NOT EXISTS idx_runs_project ON runs(project_path);
             CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at);
             CREATE INDEX IF NOT EXISTS idx_runs_review ON runs(review_status);
+            CREATE INDEX IF NOT EXISTS idx_prompts_project ON prompts(project_path);
+            CREATE INDEX IF NOT EXISTS idx_prompts_started ON prompts(started_at);
+            CREATE INDEX IF NOT EXISTS idx_prompts_review ON prompts(review_status);
             ",
         )?;
+
+        // Migration: add prompt_id column to sessions table for existing DBs.
+        // Ignore error if column already exists.
+        let _ = self.conn.execute_batch(
+            "ALTER TABLE sessions ADD COLUMN prompt_id TEXT;",
+        );
+        let _ = self.conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_sessions_prompt ON sessions(prompt_id);",
+        );
+
         Ok(())
     }
 
@@ -172,8 +206,9 @@ impl SqliteIndex {
                 (id, run_id, source_session_id, project_path, project_hash,
                  slug, started_at, ended_at, duration_seconds, message_count,
                  files_changed_count, jj_changes_count, outcome, review_status,
-                 is_ralph_iteration, ralph_iteration_index, team_role, size_bytes)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                 is_ralph_iteration, ralph_iteration_index, team_role, size_bytes,
+                 prompt_id)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
             params![
                 session.id.to_string(),
                 session.run_id.map(|id| id.to_string()),
@@ -193,6 +228,7 @@ impl SqliteIndex {
                 session.ralph_iteration_index.map(|i| i as i64),
                 team_role,
                 size_bytes as i64,
+                session.prompt_id.map(|id| id.to_string()),
             ],
         )?;
         Ok(())
@@ -351,7 +387,151 @@ impl SqliteIndex {
         Ok(())
     }
 
+    // ── Prompt index operations ────────────────────────────
+
+    pub fn upsert_prompt(
+        &self,
+        prompt: &Prompt,
+        project_hash: &str,
+        size_bytes: u64,
+    ) -> Result<()> {
+        let prompt_type_str = prompt_type_to_str(&prompt.prompt_type);
+        let outcome_str = prompt_outcome_to_str(&prompt.outcome);
+
+        self.conn.execute(
+            "INSERT OR REPLACE INTO prompts
+                (id, prompt_type, user_message, project_path, project_hash,
+                 started_at, ended_at, duration_seconds, session_count,
+                 task_count, tasks_completed, tasks_failed,
+                 total_files_changed, outcome, unexplained_count,
+                 review_status, has_git_commit, size_bytes)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+            params![
+                prompt.id.to_string(),
+                prompt_type_str,
+                prompt.user_message,
+                prompt.project_path,
+                project_hash,
+                prompt.started_at.to_rfc3339(),
+                prompt.ended_at.to_rfc3339(),
+                prompt.duration_seconds as i64,
+                prompt.stats.session_count as i64,
+                prompt.stats.task_count as i64,
+                prompt.stats.tasks_completed as i64,
+                prompt.stats.tasks_failed as i64,
+                prompt.stats.total_files_changed as i64,
+                outcome_str,
+                prompt.unexplained_files.len() as i64,
+                review_status_to_str(&prompt.review.status),
+                prompt.git_commit.is_some() as i32,
+                size_bytes as i64,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_prompt_entry(&self, id: Uuid) -> Result<Option<PromptIndexEntry>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, prompt_type, user_message, project_path, project_hash,
+                        started_at, ended_at, duration_seconds, session_count,
+                        task_count, tasks_completed, tasks_failed,
+                        total_files_changed, outcome, unexplained_count,
+                        review_status, has_git_commit, size_bytes
+                 FROM prompts WHERE id = ?1",
+                params![id.to_string()],
+                row_to_prompt_entry,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn list_prompts(&self, filter: &PromptFilter) -> Result<Vec<PromptIndexEntry>> {
+        let (where_clause, bind_values) = filter.to_sql();
+
+        let order = match (&filter.sort_by, &filter.sort_order) {
+            (Some(field), Some(SortOrder::Asc)) => {
+                format!("{} ASC", prompt_sort_field_sql(field))
+            }
+            (Some(field), _) => format!("{} DESC", prompt_sort_field_sql(field)),
+            (None, _) => "started_at DESC".to_string(),
+        };
+
+        let limit_clause = filter
+            .limit
+            .map(|l| format!(" LIMIT {}", l))
+            .unwrap_or_default();
+
+        let sql = format!(
+            "SELECT id, prompt_type, user_message, project_path, project_hash,
+                    started_at, ended_at, duration_seconds, session_count,
+                    task_count, tasks_completed, tasks_failed,
+                    total_files_changed, outcome, unexplained_count,
+                    review_status, has_git_commit, size_bytes
+             FROM prompts {} ORDER BY {}{}",
+            where_clause, order, limit_clause
+        );
+
+        let mut stmt = self.conn.prepare(&sql)?;
+        let params: Vec<&dyn rusqlite::types::ToSql> =
+            bind_values.iter().map(|v| v as &dyn rusqlite::types::ToSql).collect();
+        let rows = stmt.query_map(params.as_slice(), row_to_prompt_entry)?;
+
+        let mut entries = Vec::new();
+        for row in rows {
+            entries.push(row?);
+        }
+        Ok(entries)
+    }
+
+    pub fn delete_prompt(&self, id: Uuid) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM prompts WHERE id = ?1",
+            params![id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_prompt_review_status(&self, prompt_id: Uuid, status: &str) -> Result<()> {
+        let changed = self.conn.execute(
+            "UPDATE prompts SET review_status = ?1 WHERE id = ?2",
+            params![status, prompt_id.to_string()],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::PromptNotFound(prompt_id));
+        }
+        Ok(())
+    }
+
+    pub fn get_session_ids_for_prompt(&self, prompt_id: Uuid) -> Result<Vec<Uuid>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM sessions WHERE prompt_id = ?1 ORDER BY started_at")?;
+        let rows = stmt.query_map(params![prompt_id.to_string()], |row| {
+            let id_str: String = row.get(0)?;
+            Ok(id_str)
+        })?;
+
+        let mut ids = Vec::new();
+        for row in rows {
+            let id_str = row?;
+            let id = Uuid::parse_str(&id_str)
+                .map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e)))?;
+            ids.push(id);
+        }
+        Ok(ids)
+    }
+
     // ── Review batch operations ──────────────────────────────
+
+    pub fn update_session_review_status_single(&self, session_id: Uuid, status: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE sessions SET review_status = ?1 WHERE id = ?2",
+            params![status, session_id.to_string()],
+        )?;
+        Ok(())
+    }
 
     pub fn update_run_review_status(&self, run_id: Uuid, status: &str) -> Result<()> {
         let changed = self.conn.execute(
@@ -420,7 +600,7 @@ impl SqliteIndex {
 
     pub fn clear_all(&self) -> Result<()> {
         self.conn.execute_batch(
-            "DELETE FROM sessions; DELETE FROM runs;",
+            "DELETE FROM sessions; DELETE FROM runs; DELETE FROM prompts;",
         )?;
         Ok(())
     }
@@ -436,6 +616,13 @@ impl SqliteIndex {
         let count: i64 = self
             .conn
             .query_row("SELECT COUNT(*) FROM runs", [], |row| row.get(0))?;
+        Ok(count as u32)
+    }
+
+    pub fn prompt_count(&self) -> Result<u32> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM prompts", [], |row| row.get(0))?;
         Ok(count as u32)
     }
 }
@@ -534,5 +721,57 @@ fn sort_field_sql(field: &RunSortField) -> &'static str {
         RunSortField::SessionCount => "session_count",
         RunSortField::FilesChanged => "total_files_changed",
         RunSortField::Duration => "duration_seconds",
+    }
+}
+
+fn row_to_prompt_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<PromptIndexEntry> {
+    let id_str: String = row.get(0)?;
+    let has_git: i32 = row.get(16)?;
+    Ok(PromptIndexEntry {
+        id: Uuid::parse_str(&id_str).unwrap_or_default(),
+        prompt_type: row.get(1)?,
+        user_message: row.get(2)?,
+        project_path: row.get(3)?,
+        project_hash: row.get(4)?,
+        started_at: row.get(5)?,
+        ended_at: row.get(6)?,
+        duration_seconds: row.get(7)?,
+        session_count: row.get(8)?,
+        task_count: row.get(9)?,
+        tasks_completed: row.get(10)?,
+        tasks_failed: row.get(11)?,
+        total_files_changed: row.get(12)?,
+        outcome: row.get(13)?,
+        unexplained_count: row.get(14)?,
+        review_status: row.get(15)?,
+        has_git_commit: has_git != 0,
+        size_bytes: row.get(17)?,
+    })
+}
+
+fn prompt_type_to_str(pt: &PromptType) -> &'static str {
+    match pt {
+        PromptType::Interactive => "interactive",
+        PromptType::RalphLoop { .. } => "ralph_loop",
+        PromptType::AgentTeam => "agent_team",
+    }
+}
+
+fn prompt_outcome_to_str(o: &PromptOutcome) -> &'static str {
+    match o {
+        PromptOutcome::AllPassed => "all_passed",
+        PromptOutcome::PartialFailure { .. } => "partial_failure",
+        PromptOutcome::AllFailed => "all_failed",
+        PromptOutcome::InProgress { .. } => "in_progress",
+        PromptOutcome::Unknown => "unknown",
+    }
+}
+
+fn prompt_sort_field_sql(field: &PromptSortField) -> &'static str {
+    match field {
+        PromptSortField::StartedAt => "started_at",
+        PromptSortField::TaskCount => "task_count",
+        PromptSortField::FilesChanged => "total_files_changed",
+        PromptSortField::Duration => "duration_seconds",
     }
 }

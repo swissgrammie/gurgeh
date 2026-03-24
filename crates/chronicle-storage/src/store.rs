@@ -4,11 +4,11 @@ use std::path::Path;
 use chrono::Utc;
 use uuid::Uuid;
 
-use chronicle_schema::{ReviewStatus, Run, Session};
+use chronicle_schema::{Prompt, ReviewStatus, Run, Session};
 
 use crate::error::{Result, StorageError};
-use crate::filter::{RunFilter, SessionFilter};
-use crate::index::{RunIndexEntry, SessionIndexEntry, SqliteIndex};
+use crate::filter::{PromptFilter, RunFilter, SessionFilter};
+use crate::index::{PromptIndexEntry, RunIndexEntry, SessionIndexEntry, SqliteIndex};
 use crate::layout::{project_hash, StorageLayout};
 
 /// The SessionStore trait: CRUD for sessions and runs, batch review, index rebuild.
@@ -174,6 +174,125 @@ impl LocalStore {
             .ok_or(StorageError::RunNotFound(run_id))?;
         Ok(entry.project_hash)
     }
+
+    fn read_prompt_file(&self, project_hash: &str, id: Uuid) -> Result<Option<Prompt>> {
+        let path = self.layout.prompt_path(project_hash, &id);
+        if !path.exists() {
+            return Ok(None);
+        }
+        let data = fs::read(&path).map_err(|e| StorageError::io(&path, e))?;
+        let prompt: Prompt = serde_json::from_slice(&data)?;
+        Ok(Some(prompt))
+    }
+
+    /// Look up the project_hash for a prompt from the index.
+    fn prompt_project_hash(&self, prompt_id: Uuid) -> Result<String> {
+        let entry = self
+            .index
+            .get_prompt_entry(prompt_id)?
+            .ok_or(StorageError::PromptNotFound(prompt_id))?;
+        Ok(entry.project_hash)
+    }
+
+    /// Update review state in a prompt JSON file on disk.
+    fn update_prompt_review_on_disk(
+        &self,
+        prompt_id: Uuid,
+        project_hash: &str,
+        status: ReviewStatus,
+        reviewer: &str,
+    ) -> Result<()> {
+        let path = self.layout.prompt_path(project_hash, &prompt_id);
+        if !path.exists() {
+            return Ok(());
+        }
+        let data = fs::read(&path).map_err(|e| StorageError::io(&path, e))?;
+        let mut prompt: Prompt = serde_json::from_slice(&data)?;
+        prompt.review.status = status.clone();
+        if prompt.review.assignee.is_none() {
+            prompt.review.assignee = Some(reviewer.to_string());
+        }
+        if status == ReviewStatus::Approved || status == ReviewStatus::Skipped {
+            prompt.review.completed_at = Some(Utc::now());
+        }
+
+        let json = serde_json::to_vec_pretty(&prompt)?;
+        let tmp = self.layout.prompt_tmp_path(project_hash, &prompt_id);
+        self.atomic_write_json(&tmp, &path, &json)?;
+        Ok(())
+    }
+
+    // ── Prompt operations ────────────────────────────────────
+
+    pub fn save_prompt(&self, prompt: &Prompt) -> Result<()> {
+        let ph = project_hash(&prompt.project_path);
+        let json = serde_json::to_vec_pretty(prompt)?;
+        let tmp = self.layout.prompt_tmp_path(&ph, &prompt.id);
+        let final_path = self.layout.prompt_path(&ph, &prompt.id);
+        let size = self.atomic_write_json(&tmp, &final_path, &json)?;
+        self.index.upsert_prompt(prompt, &ph, size)?;
+        Ok(())
+    }
+
+    pub fn get_prompt(&self, id: Uuid) -> Result<Option<Prompt>> {
+        let entry = match self.index.get_prompt_entry(id)? {
+            Some(e) => e,
+            None => return Ok(None),
+        };
+        self.read_prompt_file(&entry.project_hash, id)
+    }
+
+    pub fn list_prompts(&self, filter: PromptFilter) -> Result<Vec<PromptIndexEntry>> {
+        self.index.list_prompts(&filter)
+    }
+
+    pub fn get_prompt_sessions(&self, prompt_id: Uuid) -> Result<Vec<Session>> {
+        let entry = self
+            .index
+            .get_prompt_entry(prompt_id)?
+            .ok_or(StorageError::PromptNotFound(prompt_id))?;
+
+        let session_ids = self.index.get_session_ids_for_prompt(prompt_id)?;
+        let mut sessions = Vec::new();
+        for sid in session_ids {
+            if let Some(s) = self.read_session_file(&entry.project_hash, sid)? {
+                sessions.push(s);
+            }
+        }
+        Ok(sessions)
+    }
+
+    pub fn approve_prompt(&self, id: Uuid, reviewer: &str) -> Result<()> {
+        let ph = self.prompt_project_hash(id)?;
+
+        self.index.update_prompt_review_status(id, "approved")?;
+
+        self.update_prompt_review_on_disk(id, &ph, ReviewStatus::Approved, reviewer)?;
+
+        // Also approve all sessions belonging to this prompt
+        let session_ids = self.index.get_session_ids_for_prompt(id)?;
+        for sid in session_ids {
+            let _ = self.index.update_session_review_status_single(sid, "approved");
+            self.update_session_review_on_disk(sid, &ph, ReviewStatus::Approved, reviewer)?;
+        }
+        Ok(())
+    }
+
+    pub fn skip_prompt(&self, id: Uuid, reviewer: &str) -> Result<()> {
+        let ph = self.prompt_project_hash(id)?;
+
+        self.index.update_prompt_review_status(id, "skipped")?;
+
+        self.update_prompt_review_on_disk(id, &ph, ReviewStatus::Skipped, reviewer)?;
+
+        // Also skip all sessions belonging to this prompt
+        let session_ids = self.index.get_session_ids_for_prompt(id)?;
+        for sid in session_ids {
+            let _ = self.index.update_session_review_status_single(sid, "skipped");
+            self.update_session_review_on_disk(sid, &ph, ReviewStatus::Skipped, reviewer)?;
+        }
+        Ok(())
+    }
 }
 
 impl SessionStore for LocalStore {
@@ -331,6 +450,49 @@ impl SessionStore for LocalStore {
         let mut session_count = 0u32;
         let mut run_count = 0u32;
 
+        // Scan prompts directory
+        let prompts_dir = self.layout.prompts_dir();
+        if prompts_dir.exists() {
+            for project_entry in
+                fs::read_dir(&prompts_dir).map_err(|e| StorageError::io(&prompts_dir, e))?
+            {
+                let project_entry = project_entry.map_err(|e| StorageError::io(&prompts_dir, e))?;
+                let project_hash_name = project_entry
+                    .file_name()
+                    .to_string_lossy()
+                    .to_string();
+
+                if !project_entry
+                    .file_type()
+                    .map_err(|e| StorageError::io(&prompts_dir, e))?
+                    .is_dir()
+                {
+                    continue;
+                }
+
+                let project_dir = project_entry.path();
+                for file_entry in
+                    fs::read_dir(&project_dir).map_err(|e| StorageError::io(&project_dir, e))?
+                {
+                    let file_entry =
+                        file_entry.map_err(|e| StorageError::io(&project_dir, e))?;
+                    let path = file_entry.path();
+                    if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                        continue;
+                    }
+
+                    let data = fs::read(&path).map_err(|e| StorageError::io(&path, e))?;
+                    let size = data.len() as u64;
+                    match serde_json::from_slice::<Prompt>(&data) {
+                        Ok(prompt) => {
+                            self.index.upsert_prompt(&prompt, &project_hash_name, size)?;
+                        }
+                        Err(_) => continue,
+                    }
+                }
+            }
+        }
+
         // Scan runs directory
         let runs_dir = self.layout.runs_dir();
         if runs_dir.exists() {
@@ -426,7 +588,7 @@ impl SessionStore for LocalStore {
 }
 
 fn ensure_dirs(layout: &StorageLayout) -> Result<()> {
-    for dir in [layout.root(), &layout.sessions_dir(), &layout.runs_dir()] {
+    for dir in [layout.root(), &layout.sessions_dir(), &layout.runs_dir(), &layout.prompts_dir()] {
         fs::create_dir_all(dir).map_err(|e| StorageError::DirectoryCreation {
             path: dir.to_path_buf(),
             source: e,

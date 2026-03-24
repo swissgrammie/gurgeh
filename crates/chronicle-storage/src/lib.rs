@@ -5,8 +5,8 @@ pub mod layout;
 pub mod store;
 
 pub use error::{Result, StorageError};
-pub use filter::{RunFilter, RunSortField, SessionFilter, SortOrder};
-pub use index::{RunIndexEntry, SessionIndexEntry, SqliteIndex};
+pub use filter::{PromptFilter, PromptSortField, RunFilter, RunSortField, SessionFilter, SortOrder};
+pub use index::{PromptIndexEntry, RunIndexEntry, SessionIndexEntry, SqliteIndex};
 pub use layout::{project_hash, StorageLayout};
 pub use store::{LocalStore, SessionStore};
 
