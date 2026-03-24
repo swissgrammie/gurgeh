@@ -100,6 +100,7 @@ fn parse_jj_log_line(line: &str, repo_path: &str) -> Result<Option<JjChange>> {
         lines_added,
         lines_removed,
         attributed_session_id: None,
+        task_id: None,
     }))
 }
 
@@ -455,6 +456,7 @@ new file mode 100644
             lines_added: 10,
             lines_removed: 5,
             attributed_session_id: None,
+            task_id: None,
         }];
 
         attribute_team_changes(&mut changes, &team_info, &[]);
@@ -499,6 +501,7 @@ new file mode 100644
             lines_added: 5,
             lines_removed: 3,
             attributed_session_id: None,
+            task_id: None,
         }];
 
         attribute_team_changes(&mut changes, &team_info, &[]);
@@ -531,6 +534,7 @@ new file mode 100644
             lines_added: 2,
             lines_removed: 1,
             attributed_session_id: None,
+            task_id: None,
         }];
 
         attribute_team_changes(&mut changes, &team_info, &[]);
@@ -590,6 +594,7 @@ new file mode 100644
             lines_added: 5,
             lines_removed: 3,
             attributed_session_id: None,
+            task_id: None,
         };
 
         let result = fallback_attribution(&change, &[], &team_info);

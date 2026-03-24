@@ -170,6 +170,7 @@ pub struct Session {
     pub child_session_ids: Vec<Uuid>,
 
     pub run_id: Option<Uuid>,
+    pub prompt_id: Option<Uuid>,
 
     pub is_ralph_iteration: bool,
     pub ralph_iteration_index: Option<u32>,
@@ -228,6 +229,7 @@ impl Session {
             parent_session_id: None,
             child_session_ids: vec![],
             run_id: None,
+            prompt_id: None,
             is_ralph_iteration: false,
             ralph_iteration_index: None,
             team: None,
@@ -349,6 +351,9 @@ pub struct JjChange {
     pub lines_removed: u32,
     /// Which session this commit is attributed to. None if ambiguous.
     pub attributed_session_id: Option<Uuid>,
+    /// Which task this snapshot belongs to. None if not yet assigned.
+    #[serde(default)]
+    pub task_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -390,6 +395,133 @@ pub struct AgentTeamInfo {
 pub enum TeamRole {
     Lead,
     Teammate,
+}
+
+// ═══════════════════════════════════════════════════════════
+// PROMPT — the v2 primary unit of review
+// ═══════════════════════════════════════════════════════════
+
+/// A Prompt is the v2 replacement for Run as the primary unit of review.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Prompt {
+    pub id: Uuid,
+    pub schema_version: String,
+
+    pub user_message: String,
+    pub prompt_type: PromptType,
+
+    pub project_path: String,
+    pub repo_root: Option<String>,
+    pub branch: Option<String>,
+
+    pub started_at: DateTime<Utc>,
+    pub ended_at: DateTime<Utc>,
+    pub duration_seconds: u64,
+
+    pub session_ids: Vec<Uuid>,
+    pub tasks: Vec<Task>,
+    pub jj_snapshots: Vec<JjChange>,
+    pub git_commit: Option<GitCommitRef>,
+
+    pub stats: PromptStats,
+    pub outcome: PromptOutcome,
+
+    pub files_changed: Vec<AggregateFileChange>,
+    pub unexplained_files: Vec<String>,
+
+    pub review: ReviewState,
+}
+
+impl Prompt {
+    pub fn new(user_message: String, project_path: String) -> Self {
+        let now = Utc::now();
+        Self {
+            id: Uuid::new_v4(),
+            schema_version: "2.0.0".to_string(),
+            user_message,
+            prompt_type: PromptType::Interactive,
+            project_path,
+            repo_root: None,
+            branch: None,
+            started_at: now,
+            ended_at: now,
+            duration_seconds: 0,
+            session_ids: vec![],
+            tasks: vec![],
+            jj_snapshots: vec![],
+            git_commit: None,
+            stats: PromptStats::default(),
+            outcome: PromptOutcome::Unknown,
+            files_changed: vec![],
+            unexplained_files: vec![],
+            review: ReviewState::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptType {
+    Interactive,
+    RalphLoop { iteration_count: u32 },
+    AgentTeam,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptOutcome {
+    AllPassed,
+    PartialFailure { passed: u32, failed: u32 },
+    AllFailed,
+    InProgress { completed: u32, total: u32 },
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PromptStats {
+    pub session_count: u32,
+    pub task_count: u32,
+    pub tasks_completed: u32,
+    pub tasks_failed: u32,
+    pub total_files_changed: u32,
+    pub total_lines_added: u32,
+    pub total_lines_removed: u32,
+    pub total_jj_snapshots: u32,
+    pub total_commands: u32,
+    pub total_tokens_in: u64,
+    pub total_tokens_out: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitCommitRef {
+    pub sha: String,
+    pub message: String,
+    pub created_at: DateTime<Utc>,
+}
+
+// ═══════════════════════════════════════════════════════════
+// TASK — sub-unit of a Prompt
+// ═══════════════════════════════════════════════════════════
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Task {
+    pub id: Uuid,
+    pub prompt_id: Uuid,
+    pub name: String,
+    pub status: TaskStatus,
+    pub started_at: Option<DateTime<Utc>>,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub snapshot_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    Pending,
+    InProgress,
+    Completed,
+    Failed,
+    Unknown,
 }
 
 // --- AI-generated (v2) ---
@@ -894,6 +1026,7 @@ mod tests {
             lines_added: 150,
             lines_removed: 20,
             attributed_session_id: None,
+            task_id: None,
         };
         let json = serde_json::to_value(&change).unwrap();
         assert_eq!(json["description"], "impl: src/reader/jsonl.rs");
@@ -928,6 +1061,182 @@ mod tests {
         let arr = json["unexplained_files"].as_array().unwrap();
         assert_eq!(arr.len(), 2);
         assert_eq!(arr[0], "foo.rs");
+    }
+
+    // ── v2 Prompt/Task type tests ──
+
+    fn make_minimal_prompt() -> Prompt {
+        Prompt::new("Add authentication".to_string(), "/home/user/project".to_string())
+    }
+
+    #[test]
+    fn test_prompt_new_has_v4_uuid() {
+        let p = make_minimal_prompt();
+        assert_eq!(
+            p.id.get_version().unwrap(),
+            uuid::Version::Random,
+            "Prompt ID must be a v4 (random) UUID"
+        );
+    }
+
+    #[test]
+    fn test_prompt_new_defaults() {
+        let p = make_minimal_prompt();
+        assert_eq!(p.schema_version, "2.0.0");
+        assert_eq!(p.user_message, "Add authentication");
+        assert_eq!(p.project_path, "/home/user/project");
+        assert_eq!(p.prompt_type, PromptType::Interactive);
+        assert!(p.repo_root.is_none());
+        assert!(p.branch.is_none());
+        assert!(p.session_ids.is_empty());
+        assert!(p.tasks.is_empty());
+        assert!(p.jj_snapshots.is_empty());
+        assert!(p.git_commit.is_none());
+        assert_eq!(p.outcome, PromptOutcome::Unknown);
+        assert_eq!(p.review.status, ReviewStatus::Pending);
+        assert!(p.files_changed.is_empty());
+        assert!(p.unexplained_files.is_empty());
+        assert_eq!(p.duration_seconds, 0);
+    }
+
+    #[test]
+    fn test_prompt_ids_are_unique() {
+        let p1 = make_minimal_prompt();
+        let p2 = make_minimal_prompt();
+        assert_ne!(p1.id, p2.id, "each Prompt should get a unique random ID");
+    }
+
+    #[test]
+    fn test_prompt_round_trip_serde() {
+        let mut p = make_minimal_prompt();
+        p.repo_root = Some("/home/user/project".to_string());
+        p.branch = Some("main".to_string());
+        p.session_ids = vec![Uuid::new_v4()];
+        p.tasks = vec![Task {
+            id: Uuid::new_v4(),
+            prompt_id: p.id,
+            name: "Run tests".to_string(),
+            status: TaskStatus::Completed,
+            started_at: Some(Utc::now()),
+            completed_at: Some(Utc::now()),
+            snapshot_ids: vec!["snap-1".to_string()],
+        }];
+        p.stats.task_count = 1;
+        p.stats.tasks_completed = 1;
+        p.outcome = PromptOutcome::AllPassed;
+        p.git_commit = Some(GitCommitRef {
+            sha: "abc123".to_string(),
+            message: "feat: auth".to_string(),
+            created_at: Utc::now(),
+        });
+
+        let json = serde_json::to_string_pretty(&p).expect("serialize");
+        let d: Prompt = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(d.id, p.id);
+        assert_eq!(d.user_message, "Add authentication");
+        assert_eq!(d.tasks.len(), 1);
+        assert_eq!(d.tasks[0].status, TaskStatus::Completed);
+        assert_eq!(d.outcome, PromptOutcome::AllPassed);
+        assert!(d.git_commit.is_some());
+    }
+
+    #[test]
+    fn test_prompt_type_serde() {
+        let types = vec![
+            (PromptType::Interactive, r#""interactive""#),
+            (PromptType::RalphLoop { iteration_count: 5 }, r#"{"ralph_loop":{"iteration_count":5}}"#),
+            (PromptType::AgentTeam, r#""agent_team""#),
+        ];
+        for (pt, expected) in &types {
+            let json = serde_json::to_string(pt).expect("serialize");
+            assert_eq!(&json, expected);
+            let d: PromptType = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(d, *pt);
+        }
+    }
+
+    #[test]
+    fn test_prompt_outcome_serde() {
+        let outcomes = vec![
+            PromptOutcome::AllPassed,
+            PromptOutcome::PartialFailure { passed: 3, failed: 1 },
+            PromptOutcome::AllFailed,
+            PromptOutcome::InProgress { completed: 2, total: 5 },
+            PromptOutcome::Unknown,
+        ];
+        for o in outcomes {
+            let json = serde_json::to_string(&o).expect("serialize");
+            let d: PromptOutcome = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(d, o);
+        }
+    }
+
+    #[test]
+    fn test_task_status_serde() {
+        let statuses = vec![
+            TaskStatus::Pending,
+            TaskStatus::InProgress,
+            TaskStatus::Completed,
+            TaskStatus::Failed,
+            TaskStatus::Unknown,
+        ];
+        for s in statuses {
+            let json = serde_json::to_string(&s).expect("serialize");
+            let d: TaskStatus = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(d, s);
+        }
+    }
+
+    #[test]
+    fn test_prompt_stats_default() {
+        let stats = PromptStats::default();
+        assert_eq!(stats.session_count, 0);
+        assert_eq!(stats.task_count, 0);
+        assert_eq!(stats.tasks_completed, 0);
+        assert_eq!(stats.tasks_failed, 0);
+        assert_eq!(stats.total_files_changed, 0);
+        assert_eq!(stats.total_lines_added, 0);
+        assert_eq!(stats.total_lines_removed, 0);
+        assert_eq!(stats.total_jj_snapshots, 0);
+        assert_eq!(stats.total_commands, 0);
+        assert_eq!(stats.total_tokens_in, 0);
+        assert_eq!(stats.total_tokens_out, 0);
+    }
+
+    #[test]
+    fn test_session_has_prompt_id_field() {
+        let s = make_minimal_session();
+        assert!(s.prompt_id.is_none());
+    }
+
+    #[test]
+    fn test_jj_change_task_id_default() {
+        // Existing JjChange JSON without task_id should deserialize with task_id = None
+        let json = r#"{
+            "change_id": "abc",
+            "commit_id": "def",
+            "description": "test",
+            "timestamp": "2025-01-01T00:00:00Z",
+            "files": [],
+            "lines_added": 0,
+            "lines_removed": 0,
+            "attributed_session_id": null
+        }"#;
+        let change: JjChange = serde_json::from_str(json).expect("deserialize");
+        assert!(change.task_id.is_none());
+    }
+
+    #[test]
+    fn test_git_commit_ref_round_trip() {
+        let gcr = GitCommitRef {
+            sha: "abc123def456".to_string(),
+            message: "feat: add auth module".to_string(),
+            created_at: Utc::now(),
+        };
+        let json = serde_json::to_string(&gcr).expect("serialize");
+        let d: GitCommitRef = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(d.sha, "abc123def456");
+        assert_eq!(d.message, "feat: add auth module");
     }
 
     #[test]
