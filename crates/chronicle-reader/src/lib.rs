@@ -9,6 +9,7 @@ pub mod jj;
 pub mod jsonl;
 pub mod prompts;
 pub mod runs;
+pub mod scope;
 pub mod tasks;
 
 // Re-exports for convenience
@@ -26,6 +27,11 @@ pub use git::{
 };
 pub use prompts::group_sessions_into_prompts;
 pub use runs::group_sessions_into_runs;
+pub use scope::{
+    collect_promoted_prompt_ids, current_branch, list_unpushed_commits, repo_root,
+    resolve_upstream_baseline, upstream_ref_from_env, ScopeError, DEFAULT_UPSTREAM_REF,
+    UPSTREAM_REF_ENV,
+};
 pub use tasks::{
     correlate_snapshots_to_tasks, detect_task_file_overlaps, extract_tasks,
     order_tasks_chronologically, FileOverlap,

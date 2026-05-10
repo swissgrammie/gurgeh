@@ -82,4 +82,159 @@ mod tests {
         assert!(APP_JS.contains("${h}h ${m}m ago"), "app.js should format hours with minutes");
         assert!(APP_JS.contains("${h}h ago"), "app.js should handle exact hours");
     }
+
+    // ═══════════════════════════════════════════════════════════
+    // REVIEW-MODE STRING-GREP TESTS — Lane A (sub-step 2 frontend)
+    //
+    // The frontend at `/review/current` is a single-file plain-JS SPA.
+    // These tests assert that the JS contains the markers that wire the
+    // review-mode UI to the API contract pinned in chronicle-schema.
+    //
+    // They are intentionally string-grep tests, not behavior tests:
+    // we are pinning that the review-mode UI lives in app.js (no separate
+    // bundle, no extra deps) and that it consumes the exact API surface
+    // sub-step 1 + 2 produced.
+    // ═══════════════════════════════════════════════════════════
+
+    #[test]
+    fn test_app_js_detects_review_current_pathname() {
+        // Detection mechanism: app.js checks window.location.pathname for
+        // the `/review/current` URL and switches to review mode instead of
+        // the dashboard hash router. Pinning the pathname literal ensures
+        // we do not silently break the URL the CLI opens.
+        assert!(
+            APP_JS.contains("/review/current"),
+            "app.js should reference the /review/current path for detection"
+        );
+        assert!(
+            APP_JS.contains("location.pathname") || APP_JS.contains("window.location.pathname"),
+            "app.js should detect review mode via window.location.pathname"
+        );
+    }
+
+    #[test]
+    fn test_app_js_calls_review_current_api() {
+        // app.js must fetch the API contract endpoint pinned in
+        // crates/chronicle-cli/src/server.rs (`/api/review/current`).
+        assert!(
+            APP_JS.contains("/api/review/current"),
+            "app.js should call GET /api/review/current"
+        );
+    }
+
+    #[test]
+    fn test_app_js_has_review_mode_renderer() {
+        // Review mode is its own renderer — distinct from the dashboard.
+        // Pinning the function/class names keeps Lane B / future work
+        // from accidentally folding review-mode logic into the dashboard.
+        assert!(
+            APP_JS.contains("review-mode"),
+            "app.js should mark the review-mode container with class 'review-mode'"
+        );
+        assert!(
+            APP_JS.contains("renderReviewMode") || APP_JS.contains("showReviewMode"),
+            "app.js should have a dedicated review-mode renderer function"
+        );
+    }
+
+    #[test]
+    fn test_app_js_renders_review_prompt_fields() {
+        // Pin the API contract field names the UI reads. These match
+        // ReviewCurrentResponse / ReviewPrompt / ReviewTask / ReviewFile
+        // in chronicle-schema. If the schema renames a field, both the
+        // schema and these tests fail in lockstep — that is the point.
+        assert!(APP_JS.contains("user_message"), "app.js should render ReviewPrompt.user_message");
+        assert!(APP_JS.contains("proposed_mr_description"),
+            "app.js should render ReviewCurrentResponse.proposed_mr_description");
+        assert!(APP_JS.contains("lines_added"), "app.js should render ReviewFile.lines_added");
+        assert!(APP_JS.contains("lines_removed"), "app.js should render ReviewFile.lines_removed");
+    }
+
+    #[test]
+    fn test_app_js_renders_task_status_labels() {
+        // TaskStatus enum from chronicle-schema has 5 variants:
+        // pending / in_progress / completed / failed / unknown.
+        // The UI must surface human-readable labels for each.
+        assert!(APP_JS.contains("Completed"), "app.js should label completed tasks");
+        assert!(APP_JS.contains("In Progress") || APP_JS.contains("in_progress"),
+            "app.js should label in-progress tasks");
+        assert!(APP_JS.contains("Pending"), "app.js should label pending tasks");
+        assert!(APP_JS.contains("Failed"), "app.js should label failed tasks");
+        assert!(APP_JS.contains("Unknown"), "app.js should label unknown tasks");
+    }
+
+    #[test]
+    fn test_app_js_has_two_action_buttons() {
+        // Two buttons per the design doc: "Mark understood" (no-op
+        // placeholder for the wedge) and "Run chronicle commit" (shows
+        // a copyable command sequence — no in-browser action).
+        assert!(APP_JS.contains("Mark understood"),
+            "app.js should have a 'Mark understood' button");
+        assert!(APP_JS.contains("Run chronicle commit"),
+            "app.js should have a 'Run chronicle commit' button");
+    }
+
+    #[test]
+    fn test_app_js_shows_copyable_commit_commands() {
+        // The "Run chronicle commit" button must surface the literal
+        // commands the engineer copies into their terminal.
+        assert!(APP_JS.contains("chronicle commit"),
+            "app.js should show the `chronicle commit` command literal");
+        assert!(APP_JS.contains("--per-task"),
+            "app.js should show the --per-task flag for per-task commits");
+        assert!(APP_JS.contains("chronicle mr-update") || APP_JS.contains("mr-update"),
+            "app.js should show the `chronicle mr-update` follow-up command");
+    }
+
+    #[test]
+    fn test_app_js_has_empty_state_for_no_prompts() {
+        // When `prompts` is empty, the design doc requires a friendly
+        // message that names the next step (`chronicle ingest`).
+        assert!(
+            APP_JS.contains("No agent work since your last git commit"),
+            "app.js should show the empty-state message when prompts.length === 0"
+        );
+        assert!(
+            APP_JS.contains("chronicle ingest"),
+            "app.js should reference `chronicle ingest` in the empty state"
+        );
+    }
+
+    #[test]
+    fn test_app_js_dashboard_routes_still_intact() {
+        // Regression guard: review-mode work must not break the existing
+        // dashboard. Mirror of test_app_js_contains_matching_time_ago_logic.
+        assert!(APP_JS.contains("route('/'"),
+            "dashboard root route still registered");
+        assert!(APP_JS.contains("/prompts/:id"),
+            "prompt detail route still registered");
+        assert!(APP_JS.contains("showDashboard"),
+            "showDashboard renderer still defined");
+        assert!(APP_JS.contains("showConversation"),
+            "showConversation renderer still defined");
+    }
+
+    #[test]
+    fn test_index_html_unchanged_for_review_mode() {
+        // Review mode reuses the existing INDEX_HTML; the SPA shell does
+        // not need a separate template. Pin the existing structure so
+        // we notice if review work accidentally modifies the shell.
+        assert!(INDEX_HTML.contains(r#"id="main-content""#),
+            "main-content container still present");
+        assert!(INDEX_HTML.contains(r#"src="/static/app.js""#),
+            "app.js script tag still wired");
+    }
+
+    #[test]
+    fn test_style_css_has_review_mode_classes() {
+        // CSS must define the review-mode container and the per-element
+        // visual classes the JS adds (file-diff added/removed colors,
+        // task-status indicators).
+        assert!(STYLE_CSS.contains(".review-mode"),
+            "style.css should style the .review-mode container");
+        assert!(STYLE_CSS.contains(".review-file-added") || STYLE_CSS.contains(".lines-added"),
+            "style.css should color lines added (green)");
+        assert!(STYLE_CSS.contains(".review-file-removed") || STYLE_CSS.contains(".lines-removed"),
+            "style.css should color lines removed (red)");
+    }
 }

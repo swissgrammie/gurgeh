@@ -30,3 +30,6 @@ node_modules/
 # Environment
 .env
 .env.local
+
+# Claude Code worktrees (created by Agent tool with isolation: "worktree")
+.claude/worktrees/

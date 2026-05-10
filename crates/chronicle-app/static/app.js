@@ -1003,6 +1003,278 @@
   }
 
   // ══════════════════════════════════════════════════
+  //  REVIEW MODE — pre-push author surface
+  //
+  //  Renders the scoped pre-push review UI when the SPA loads at
+  //  `/review/current`. Consumes ReviewCurrentResponse from
+  //  `GET /api/review/current` (contract pinned in chronicle-schema).
+  //
+  //  Distinct from the dashboard hash router: review mode does not
+  //  participate in hash routing and is selected purely by
+  //  window.location.pathname at boot time.
+  // ══════════════════════════════════════════════════
+
+  const TASK_STATUS_LABELS = {
+    completed: 'Completed',
+    in_progress: 'In Progress',
+    pending: 'Pending',
+    failed: 'Failed',
+    unknown: 'Unknown',
+  };
+
+  function taskStatusLabel(status) {
+    if (!status) return TASK_STATUS_LABELS.unknown;
+    return TASK_STATUS_LABELS[status] || TASK_STATUS_LABELS.unknown;
+  }
+
+  function showReviewToast(message) {
+    // Lightweight ephemeral confirmation. No state change — pure UI feedback
+    // for the wedge's "Mark understood" placeholder.
+    const existing = document.querySelector('.review-toast');
+    if (existing) existing.remove();
+    const toast = el('div', { className: 'review-toast' }, message);
+    document.body.appendChild(toast);
+    setTimeout(() => toast.classList.add('review-toast-visible'), 10);
+    setTimeout(() => {
+      toast.classList.remove('review-toast-visible');
+      setTimeout(() => toast.remove(), 300);
+    }, 1800);
+  }
+
+  function renderReviewFile(file) {
+    const added = file.lines_added || 0;
+    const removed = file.lines_removed || 0;
+    return el('li', { className: 'review-file' },
+      el('span', { className: 'review-file-path mono' }, file.path),
+      el('span', { className: 'review-file-stats' },
+        el('span', { className: 'review-file-added' }, `+${added}`),
+        el('span', { className: 'review-file-removed' }, `-${removed}`)
+      ),
+      file.rationale
+        ? el('div', { className: 'review-file-rationale' }, file.rationale)
+        : null
+    );
+  }
+
+  function renderReviewTask(task) {
+    const status = (task.status || 'unknown').toLowerCase();
+    return el('li', { className: `review-task review-task-${status}` },
+      el('span', { className: `review-task-status review-task-status-${status}` },
+        taskStatusLabel(status)
+      ),
+      el('span', { className: 'review-task-name' }, task.name || '(untitled task)'),
+      task.files && task.files.length
+        ? el('span', { className: 'review-task-filecount' },
+            `${task.files.length} file${task.files.length === 1 ? '' : 's'}`)
+        : null
+    );
+  }
+
+  function renderReviewPrompt(prompt) {
+    const wrapper = el('section', { className: 'review-prompt' });
+
+    // Original user prompt — preserve formatting via <pre>.
+    wrapper.appendChild(
+      el('div', { className: 'review-prompt-header' },
+        el('h2', { className: 'review-section-heading' }, 'Original prompt'),
+        prompt.started_at
+          ? el('span', { className: 'review-prompt-time' }, timeAgo(prompt.started_at))
+          : null
+      )
+    );
+    wrapper.appendChild(
+      el('pre', { className: 'review-prompt-message' }, prompt.user_message || '')
+    );
+
+    // Tasks
+    if (prompt.tasks && prompt.tasks.length) {
+      wrapper.appendChild(
+        el('h3', { className: 'review-section-heading' }, 'Tasks')
+      );
+      const taskList = el('ul', { className: 'review-task-list' });
+      prompt.tasks.forEach((t) => taskList.appendChild(renderReviewTask(t)));
+      wrapper.appendChild(taskList);
+    }
+
+    // Files changed
+    if (prompt.files && prompt.files.length) {
+      wrapper.appendChild(
+        el('h3', { className: 'review-section-heading' }, 'Files changed')
+      );
+      const fileList = el('ul', { className: 'review-file-list' });
+      prompt.files.forEach((f) => fileList.appendChild(renderReviewFile(f)));
+      wrapper.appendChild(fileList);
+    }
+
+    return wrapper;
+  }
+
+  function renderReviewActionBar(promptIds) {
+    // Two action buttons per the design doc:
+    //  - "Mark understood": no-op placeholder — small toast for feedback.
+    //  - "Run chronicle commit": shows a copyable command sequence in a
+    //    popover. NO in-browser action — the engineer copies and runs it.
+    const promptArg = promptIds && promptIds.length === 1 ? promptIds[0] : null;
+    const cmdLines = [
+      promptArg
+        ? `chronicle commit --prompt ${promptArg} --per-task`
+        : 'chronicle commit --per-task',
+      'git push',
+      'chronicle mr-update',
+    ];
+
+    let popover = null;
+
+    function closePopover() {
+      if (popover) {
+        popover.remove();
+        popover = null;
+      }
+    }
+
+    function togglePopover(anchor) {
+      if (popover) {
+        closePopover();
+        return;
+      }
+      popover = el('div', { className: 'review-cmd-popover' },
+        el('div', { className: 'review-cmd-popover-title' },
+          'Copy and run in your terminal:'),
+        el('pre', { className: 'review-cmd-popover-block' },
+          cmdLines.join('\n')
+        ),
+        el('button', {
+          className: 'btn btn-small',
+          onclick: async () => {
+            try {
+              await navigator.clipboard.writeText(cmdLines.join('\n'));
+              showReviewToast('Commands copied');
+            } catch (e) {
+              showReviewToast('Copy failed — select manually');
+            }
+          },
+        }, 'Copy'),
+        el('button', {
+          className: 'btn btn-small btn-secondary',
+          onclick: closePopover,
+        }, 'Close')
+      );
+      anchor.parentElement.appendChild(popover);
+    }
+
+    const markUnderstood = el('button', {
+      className: 'btn btn-approve review-action-mark-understood',
+      onclick: () => showReviewToast('Marked understood (placeholder — no state change yet)'),
+    }, 'Mark understood');
+
+    const runCommit = el('button', {
+      className: 'btn review-action-run-commit',
+      onclick: (e) => togglePopover(e.currentTarget),
+    }, 'Run chronicle commit');
+
+    return el('div', { className: 'review-action-bar' },
+      markUnderstood,
+      runCommit
+    );
+  }
+
+  function renderReviewMrPreview(markdown) {
+    return el('section', { className: 'review-mr-preview' },
+      el('h2', { className: 'review-section-heading' }, 'Proposed MR description'),
+      el('p', { className: 'review-mr-preview-help text-muted' },
+        'Preview of the description Chronicle will inject into your GitLab MR.'),
+      el('pre', { className: 'review-mr-preview-body' }, markdown || '')
+    );
+  }
+
+  function renderReviewEmptyState() {
+    return el('div', { className: 'review-empty-state empty-state' },
+      el('h2', null, 'Nothing to review'),
+      el('p', null,
+        "No agent work since your last git commit. If you've been using " +
+        "Cursor or Claude Code, run "),
+      el('pre', { className: 'review-empty-state-cmd' }, 'chronicle ingest'),
+      el('p', null, 'and refresh.')
+    );
+  }
+
+  function renderReviewScopeBanner(scope) {
+    if (!scope) return null;
+    const branchText = scope.current_branch
+      ? `${scope.current_branch} → ${scope.upstream_ref}`
+      : scope.upstream_ref;
+    return el('div', { className: 'review-scope-banner' },
+      el('span', { className: 'review-scope-label' }, 'Scope:'),
+      el('span', { className: 'mono' }, branchText),
+      typeof scope.unpushed_commits === 'number'
+        ? el('span', { className: 'review-scope-commits' },
+            `${scope.unpushed_commits} unpushed commit${scope.unpushed_commits === 1 ? '' : 's'}`)
+        : null
+    );
+  }
+
+  async function showReviewMode() {
+    state.currentPage = 'review';
+    hideFooter();
+    setBreadcrumb([{ text: 'Review (current)' }]);
+    showLoading();
+    clearKeys();
+
+    let resp;
+    try {
+      // Calls GET /api/review/current — the API contract pinned in
+      // chronicle-schema as ReviewCurrentResponse.
+      resp = await api.get('/review/current');
+    } catch (e) {
+      showError('Failed to load review: ' + e.message);
+      return;
+    }
+
+    renderReviewMode(resp);
+  }
+
+  function renderReviewMode(resp) {
+    const container = el('div', { className: 'review-mode' });
+
+    container.appendChild(
+      el('div', { className: 'review-mode-header' },
+        el('h1', null, 'Pre-push review'),
+        el('p', { className: 'text-muted' },
+          'Everything your agent did since your last git commit.')
+      )
+    );
+
+    const scopeBanner = renderReviewScopeBanner(resp.scope);
+    if (scopeBanner) container.appendChild(scopeBanner);
+
+    const prompts = (resp && resp.prompts) || [];
+    if (prompts.length === 0) {
+      container.appendChild(renderReviewEmptyState());
+      setMain(container);
+      return;
+    }
+
+    const promptIds = [];
+    prompts.forEach((p) => {
+      if (p.id) promptIds.push(p.id);
+      container.appendChild(renderReviewPrompt(p));
+    });
+
+    container.appendChild(renderReviewMrPreview(resp.proposed_mr_description));
+    container.appendChild(renderReviewActionBar(promptIds));
+
+    setMain(container);
+  }
+
+  function isReviewModePath() {
+    // Detection: review mode is selected purely by URL pathname.
+    // The CLI opens `/review/current`; the dashboard lives at `/`.
+    return typeof window !== 'undefined'
+      && window.location
+      && window.location.pathname === '/review/current';
+  }
+
+  // ══════════════════════════════════════════════════
   //  ROUTES
   // ══════════════════════════════════════════════════
 
@@ -1011,6 +1283,13 @@
   route('/sessions/:id', ({ id }) => showSession(id));
 
   // ── Boot ────────────────────────────────────────
-  window.addEventListener('hashchange', onHashChange);
-  onHashChange();
+  if (isReviewModePath()) {
+    // Review mode: bypass the hash router. Dashboard hash links from
+    // breadcrumbs etc. still work because browsers will navigate to `/`
+    // (which serves the SPA + dashboard) when followed.
+    showReviewMode();
+  } else {
+    window.addEventListener('hashchange', onHashChange);
+    onHashChange();
+  }
 })();

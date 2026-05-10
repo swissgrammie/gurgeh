@@ -17,7 +17,7 @@ use chronicle_storage::{
     SessionStore, SortOrder, StorageLayout,
 };
 
-struct AppState {
+pub(crate) struct AppState {
     store: Mutex<LocalStore>,
     project_scope: Option<String>,
 }
@@ -797,16 +797,73 @@ async fn serve_frontend() -> impl IntoResponse {
     Html(chronicle_app::INDEX_HTML)
 }
 
-/// Placeholder for sub-step 2. Returns a valid empty response so the frontend
-/// can be wired and the contract verified end-to-end. Real scope detection
-/// (parse trailers on unpushed commits, query chronicle-storage for prompts
-/// not yet promoted, build the response) lands in the next sub-step.
-pub async fn get_review_current() -> Json<ReviewCurrentResponse> {
-    Json(ReviewCurrentResponse {
+/// `GET /api/review/current` — real implementation backed by
+/// `crate::review::build_review_current_response`.
+///
+/// Behaviour:
+///   * Resolves the repo path from the project scope passed to the server.
+///     If unset (the `--all` case), falls back to the cwd.
+///   * On success: returns the populated `ReviewCurrentResponse`.
+///   * On any error during scope detection (no upstream baseline, git not
+///     installed, storage failure, etc.) the error is logged to stderr and
+///     a placeholder empty response is returned so the UI can render an
+///     empty state instead of breaking. A future iteration may swap this
+///     for a 5xx with structured error payload — for the wedge the empty
+///     response is the friendlier failure mode.
+pub(crate) async fn get_review_current(
+    State(state): State<Arc<AppState>>,
+) -> Json<ReviewCurrentResponse> {
+    Json(build_review_current_or_placeholder(&state))
+}
+
+fn build_review_current_or_placeholder(state: &AppState) -> ReviewCurrentResponse {
+    let repo_path = match resolve_review_repo_path(state) {
+        Some(p) => p,
+        None => {
+            eprintln!(
+                "chronicle review: could not determine repo path (no project scope, cwd unavailable)"
+            );
+            return placeholder_review_response();
+        }
+    };
+
+    let store = match state.store.lock() {
+        Ok(s) => s,
+        Err(_) => {
+            eprintln!("chronicle review: store mutex poisoned; returning placeholder");
+            return placeholder_review_response();
+        }
+    };
+
+    match crate::review::build_review_current_response(&repo_path, &store) {
+        Ok(resp) => resp,
+        Err(e) => {
+            // Log and degrade gracefully. The frontend (Lane A) will render
+            // a friendly empty state when prompts is empty.
+            eprintln!("chronicle review: build_review_current_response failed: {e}");
+            placeholder_review_response()
+        }
+    }
+}
+
+/// Determine the repo path to scope review against. Prefers the explicit
+/// `project_scope` set when the server was started by `chronicle review`;
+/// otherwise falls back to the process cwd.
+fn resolve_review_repo_path(state: &AppState) -> Option<String> {
+    if let Some(p) = state.project_scope.as_ref() {
+        return Some(p.clone());
+    }
+    std::env::current_dir()
+        .ok()
+        .map(|p| p.to_string_lossy().to_string())
+}
+
+fn placeholder_review_response() -> ReviewCurrentResponse {
+    ReviewCurrentResponse {
         scope: default_empty_review_scope(),
         prompts: vec![],
         proposed_mr_description: String::new(),
-    })
+    }
 }
 
 /// Sensible defaults for `ReviewScope` when there is no real scope to report
@@ -902,29 +959,43 @@ mod tests {
     use super::*;
     use chronicle_schema::ReviewCurrentResponse;
 
-    /// Sub-step 2 placeholder: the route returns a valid empty response that
-    /// matches the contract pinned in chronicle-schema. Real scope detection
-    /// arrives in the next sub-step; this test guards the contract shape.
-    #[tokio::test]
-    async fn get_review_current_returns_contract_shaped_placeholder() {
-        let Json(resp): Json<ReviewCurrentResponse> = get_review_current().await;
+    fn make_test_state(project_scope: Option<String>) -> Arc<AppState> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store =
+            LocalStore::open_with_memory_index(dir.path()).expect("open store");
+        // Leak the tempdir to keep its files alive for the duration of the test;
+        // tests are short-lived and the OS reclaims on process exit.
+        let _ = Box::leak(Box::new(dir));
+        Arc::new(AppState {
+            store: Mutex::new(store),
+            project_scope,
+        })
+    }
 
-        // Empty placeholder for now — real data lands in sub-step 2.5.
-        assert!(resp.prompts.is_empty(), "placeholder must have empty prompts");
+    /// Driving the handler against a non-git project_scope must NOT panic;
+    /// the error path falls back to the empty-placeholder response so the
+    /// UI can render a friendly state.
+    #[tokio::test]
+    async fn get_review_current_falls_back_to_placeholder_on_error() {
+        // Point project_scope at a guaranteed-non-git path.
+        let state = make_test_state(Some("/__chronicle_does_not_exist__".to_string()));
+        let Json(resp): Json<ReviewCurrentResponse> = get_review_current(State(state)).await;
+
+        assert!(resp.prompts.is_empty(), "fallback must have empty prompts");
         assert!(
             resp.proposed_mr_description.is_empty(),
-            "placeholder must have empty MR description"
+            "fallback must have empty MR description"
         );
-        // Scope is still well-formed: defaults to origin/main upstream.
         assert_eq!(resp.scope.upstream_ref, "origin/main");
         assert_eq!(resp.scope.unpushed_commits, 0);
     }
 
     #[tokio::test]
     async fn get_review_current_response_serializes_to_json() {
-        // Round-trip through serde to confirm the placeholder is valid JSON
-        // matching the contract.
-        let Json(resp): Json<ReviewCurrentResponse> = get_review_current().await;
+        // Round-trip through serde to confirm the response is valid JSON
+        // matching the contract, even on the fallback path.
+        let state = make_test_state(Some("/__chronicle_does_not_exist__".to_string()));
+        let Json(resp): Json<ReviewCurrentResponse> = get_review_current(State(state)).await;
         let json = serde_json::to_string(&resp).expect("serialize");
         let parsed: ReviewCurrentResponse =
             serde_json::from_str(&json).expect("round-trip parse");
@@ -945,5 +1016,13 @@ mod tests {
         assert_eq!(scope.unpushed_commits, 0);
         assert!(scope.repo_root.is_empty());
         assert!(scope.current_branch.is_none());
+    }
+
+    #[test]
+    fn placeholder_response_matches_contract_defaults() {
+        let resp = placeholder_review_response();
+        assert!(resp.prompts.is_empty());
+        assert!(resp.proposed_mr_description.is_empty());
+        assert_eq!(resp.scope.upstream_ref, "origin/main");
     }
 }
