@@ -21,7 +21,12 @@ pub use jsonl::{
     check_specs_for_files, extract_spec_references, parse_jsonl_file, parse_jsonl_reader,
     read_sessions_index,
 };
-pub use git::{build_commit_message, is_git_available, parse_chronicle_trailers};
+pub use git::{
+    build_commit_message, build_per_task_commit_message, is_git_available, parse_chronicle_trailers,
+};
 pub use prompts::group_sessions_into_prompts;
 pub use runs::group_sessions_into_runs;
-pub use tasks::{correlate_snapshots_to_tasks, extract_tasks};
+pub use tasks::{
+    correlate_snapshots_to_tasks, detect_task_file_overlaps, extract_tasks,
+    order_tasks_chronologically, FileOverlap,
+};

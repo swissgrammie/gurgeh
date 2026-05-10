@@ -5,9 +5,64 @@
 //! 2. Numbered plans ("1. Do X\n2. Do Y")
 //! 3. Transition phrases ("Now working on...", "Moving to...", etc.)
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
-use chronicle_schema::{ConversationMessage, MessageRole, Task, TaskStatus};
+use chronicle_schema::{ConversationMessage, JjChange, MessageRole, Task, TaskStatus};
 use uuid::Uuid;
+
+/// One file claimed by two or more tasks, surfaced by [`detect_task_file_overlaps`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileOverlap {
+    pub path: String,
+    pub task_ids: Vec<Uuid>,
+}
+
+/// Detect files claimed by more than one Task within a single Prompt.
+///
+/// Per the Approach B engineering review (AM-04), `chronicle commit --per-task`
+/// fails with an error when two tasks touch the same file: silent
+/// last-write-wins behavior would corrupt git history.
+///
+/// Returns one [`FileOverlap`] per offending file (empty when no overlaps).
+/// The caller decides how to surface the failure to the user.
+pub fn detect_task_file_overlaps(tasks: &[Task], snapshots: &[JjChange]) -> Vec<FileOverlap> {
+    // Index snapshots by change_id for O(1) lookup.
+    let snap_by_id: std::collections::HashMap<&str, &JjChange> = snapshots
+        .iter()
+        .map(|s| (s.change_id.as_str(), s))
+        .collect();
+
+    // For each file path, accumulate the set of task ids that touch it.
+    // BTreeMap → deterministic iteration order (sorted by file path) for stable output.
+    let mut file_to_tasks: BTreeMap<String, Vec<Uuid>> = BTreeMap::new();
+
+    for task in tasks {
+        // Track which files this task already contributed (avoid double-adding when
+        // the same task lists the same file via two of its own snapshots).
+        let mut seen_files_for_this_task: std::collections::HashSet<&str> =
+            std::collections::HashSet::new();
+
+        for snap_id in &task.snapshot_ids {
+            if let Some(snap) = snap_by_id.get(snap_id.as_str()) {
+                for file in &snap.files {
+                    if seen_files_for_this_task.insert(file.as_str()) {
+                        file_to_tasks
+                            .entry(file.clone())
+                            .or_default()
+                            .push(task.id);
+                    }
+                }
+            }
+        }
+    }
+
+    file_to_tasks
+        .into_iter()
+        .filter(|(_, ids)| ids.len() > 1)
+        .map(|(path, task_ids)| FileOverlap { path, task_ids })
+        .collect()
+}
 
 /// Main entry point: extract tasks from a conversation.
 ///
@@ -34,6 +89,52 @@ pub fn extract_tasks(conversation: &[ConversationMessage], prompt_id: Uuid) -> V
 
     // Priority 3: Transition phrases
     extract_from_transition_phrases(conversation, prompt_id)
+}
+
+/// Order tasks chronologically for per-task git commits.
+///
+/// Sort key:
+/// 1. Tasks with `completed_at: Some(_)` come first, ordered ascending by `completed_at`.
+/// 2. Tasks with `completed_at: None` come after, ordered ascending by `started_at`.
+/// 3. Tasks with both fields `None` come last, in original input order.
+/// 4. Ties are broken by preserving input order (stable sort).
+///
+/// Used by `chronicle commit --per-task` to determine commit sequence.
+pub fn order_tasks_chronologically(tasks: &[Task]) -> Vec<&Task> {
+    // Pair each task with its original index so we can rebuild a stable order.
+    let mut indexed: Vec<(usize, &Task)> = tasks.iter().enumerate().collect();
+
+    indexed.sort_by(|(ia, a), (ib, b)| {
+        // Bucket: 0 = has completed_at, 1 = has only started_at, 2 = neither.
+        let bucket = |t: &Task| -> u8 {
+            match (t.completed_at, t.started_at) {
+                (Some(_), _) => 0,
+                (None, Some(_)) => 1,
+                (None, None) => 2,
+            }
+        };
+
+        let ba = bucket(a);
+        let bb = bucket(b);
+        if ba != bb {
+            return ba.cmp(&bb);
+        }
+
+        // Same bucket: compare by the relevant timestamp, fall back to input order.
+        let ord = match ba {
+            0 => a.completed_at.cmp(&b.completed_at),
+            1 => a.started_at.cmp(&b.started_at),
+            _ => std::cmp::Ordering::Equal,
+        };
+
+        if ord == std::cmp::Ordering::Equal {
+            ia.cmp(ib)
+        } else {
+            ord
+        }
+    });
+
+    indexed.into_iter().map(|(_, t)| t).collect()
 }
 
 /// Assign jj change_ids to tasks by timestamp.
@@ -611,5 +712,205 @@ mod tests {
 
         // Snapshot at exact start time should be assigned (started <= snap_time)
         assert_eq!(tasks[0].snapshot_ids, vec!["snap-exact"]);
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // order_tasks_chronologically (sub-step 0 of Approach B per-task)
+    // ─────────────────────────────────────────────────────────────
+
+    fn make_task(name: &str, started: Option<i64>, completed: Option<i64>) -> Task {
+        Task {
+            id: Uuid::new_v4(),
+            prompt_id: Uuid::new_v4(),
+            name: name.to_string(),
+            status: TaskStatus::Completed,
+            started_at: started.map(ts),
+            completed_at: completed.map(ts),
+            snapshot_ids: vec![],
+        }
+    }
+
+    #[test]
+    fn order_tasks_by_completed_at_ascending() {
+        let tasks = vec![
+            make_task("third", Some(0), Some(3000)),
+            make_task("first", Some(0), Some(1000)),
+            make_task("second", Some(0), Some(2000)),
+        ];
+        let ordered = order_tasks_chronologically(&tasks);
+        let names: Vec<&str> = ordered.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["first", "second", "third"]);
+    }
+
+    #[test]
+    fn order_tasks_with_none_completed_at_go_to_end() {
+        let tasks = vec![
+            make_task("incomplete", Some(500), None),
+            make_task("done-second", Some(0), Some(2000)),
+            make_task("done-first", Some(0), Some(1000)),
+        ];
+        let ordered = order_tasks_chronologically(&tasks);
+        let names: Vec<&str> = ordered.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["done-first", "done-second", "incomplete"]);
+    }
+
+    #[test]
+    fn order_tasks_none_completed_ordered_by_started_at() {
+        let tasks = vec![
+            make_task("nc-late", Some(2000), None),
+            make_task("nc-early", Some(1000), None),
+            make_task("nc-middle", Some(1500), None),
+        ];
+        let ordered = order_tasks_chronologically(&tasks);
+        let names: Vec<&str> = ordered.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["nc-early", "nc-middle", "nc-late"]);
+    }
+
+    #[test]
+    fn order_tasks_tied_completed_at_preserves_input_order() {
+        // Two tasks with identical completed_at — input order wins (stable sort).
+        let tasks = vec![
+            make_task("a-tied", Some(0), Some(1000)),
+            make_task("b-tied", Some(0), Some(1000)),
+            make_task("c-tied", Some(0), Some(1000)),
+        ];
+        let ordered = order_tasks_chronologically(&tasks);
+        let names: Vec<&str> = ordered.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["a-tied", "b-tied", "c-tied"]);
+    }
+
+    #[test]
+    fn order_tasks_empty_input_returns_empty() {
+        let tasks: Vec<Task> = vec![];
+        let ordered = order_tasks_chronologically(&tasks);
+        assert!(ordered.is_empty());
+    }
+
+    #[test]
+    fn order_tasks_no_started_at_or_completed_at_at_input_order_at_end() {
+        let tasks = vec![
+            make_task("done", Some(0), Some(500)),
+            make_task("orphan-a", None, None),
+            make_task("orphan-b", None, None),
+        ];
+        let ordered = order_tasks_chronologically(&tasks);
+        let names: Vec<&str> = ordered.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["done", "orphan-a", "orphan-b"]);
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // detect_task_file_overlaps (sub-step 0 of Approach B per-task)
+    //
+    // Per eng-review AM-04, behavior on overlap is fail-with-error.
+    // This helper returns the overlap data; the caller decides to abort.
+    // ─────────────────────────────────────────────────────────────
+
+    use chronicle_schema::JjChange;
+
+    fn make_snapshot(change_id: &str, task_id: Option<&str>, files: &[&str]) -> JjChange {
+        JjChange {
+            change_id: change_id.to_string(),
+            commit_id: format!("commit-{}", change_id),
+            description: String::new(),
+            timestamp: ts(0),
+            files: files.iter().map(|f| f.to_string()).collect(),
+            lines_added: 0,
+            lines_removed: 0,
+            attributed_session_id: None,
+            task_id: task_id.map(|s| s.to_string()),
+        }
+    }
+
+    fn make_task_with_snapshots(name: &str, snap_ids: &[&str]) -> Task {
+        Task {
+            id: Uuid::new_v4(),
+            prompt_id: Uuid::new_v4(),
+            name: name.to_string(),
+            status: TaskStatus::Completed,
+            started_at: Some(ts(0)),
+            completed_at: Some(ts(1000)),
+            snapshot_ids: snap_ids.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn detect_overlaps_disjoint_files_returns_none() {
+        let tasks = vec![
+            make_task_with_snapshots("t1", &["s1"]),
+            make_task_with_snapshots("t2", &["s2"]),
+        ];
+        let snapshots = vec![
+            make_snapshot("s1", None, &["a.rs"]),
+            make_snapshot("s2", None, &["b.rs"]),
+        ];
+        let overlaps = detect_task_file_overlaps(&tasks, &snapshots);
+        assert!(overlaps.is_empty());
+    }
+
+    #[test]
+    fn detect_overlaps_two_tasks_share_a_file() {
+        let t1 = make_task_with_snapshots("t1", &["s1"]);
+        let t2 = make_task_with_snapshots("t2", &["s2"]);
+        let t1_id = t1.id;
+        let t2_id = t2.id;
+        let tasks = vec![t1, t2];
+        let snapshots = vec![
+            make_snapshot("s1", None, &["shared.rs", "only-1.rs"]),
+            make_snapshot("s2", None, &["shared.rs", "only-2.rs"]),
+        ];
+        let overlaps = detect_task_file_overlaps(&tasks, &snapshots);
+        assert_eq!(overlaps.len(), 1);
+        let o = &overlaps[0];
+        assert_eq!(o.path, "shared.rs");
+        // Both task IDs present (order not guaranteed but both must appear)
+        assert!(o.task_ids.contains(&t1_id));
+        assert!(o.task_ids.contains(&t2_id));
+    }
+
+    #[test]
+    fn detect_overlaps_three_tasks_two_overlap() {
+        let t1 = make_task_with_snapshots("t1", &["s1"]);
+        let t2 = make_task_with_snapshots("t2", &["s2"]);
+        let t3 = make_task_with_snapshots("t3", &["s3"]);
+        let tasks = vec![t1, t2, t3];
+        let snapshots = vec![
+            make_snapshot("s1", None, &["common.rs"]),
+            make_snapshot("s2", None, &["common.rs"]),
+            make_snapshot("s3", None, &["isolated.rs"]),
+        ];
+        let overlaps = detect_task_file_overlaps(&tasks, &snapshots);
+        assert_eq!(overlaps.len(), 1);
+        assert_eq!(overlaps[0].path, "common.rs");
+        assert_eq!(overlaps[0].task_ids.len(), 2);
+    }
+
+    #[test]
+    fn detect_overlaps_one_task_multiple_snapshots_same_file_is_not_overlap() {
+        let tasks = vec![make_task_with_snapshots("t1", &["s1", "s2"])];
+        let snapshots = vec![
+            make_snapshot("s1", None, &["file.rs"]),
+            make_snapshot("s2", None, &["file.rs"]), // same task touched same file twice — fine
+        ];
+        let overlaps = detect_task_file_overlaps(&tasks, &snapshots);
+        assert!(overlaps.is_empty());
+    }
+
+    #[test]
+    fn detect_overlaps_empty_inputs() {
+        let overlaps = detect_task_file_overlaps(&[], &[]);
+        assert!(overlaps.is_empty());
+    }
+
+    #[test]
+    fn detect_overlaps_snapshot_not_claimed_by_any_task_is_ignored() {
+        // A snapshot exists but no task lists it in its snapshot_ids.
+        // The overlap check only considers task-claimed snapshots; orphans don't trigger.
+        let tasks = vec![make_task_with_snapshots("t1", &["s1"])];
+        let snapshots = vec![
+            make_snapshot("s1", None, &["a.rs"]),
+            make_snapshot("orphan", None, &["a.rs"]), // not in t1.snapshot_ids
+        ];
+        let overlaps = detect_task_file_overlaps(&tasks, &snapshots);
+        assert!(overlaps.is_empty());
     }
 }

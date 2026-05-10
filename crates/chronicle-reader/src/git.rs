@@ -88,6 +88,35 @@ pub fn build_commit_message(
     msg
 }
 
+/// Build a structured commit message for a single per-task git commit.
+///
+/// Used by `chronicle commit --per-task` when a Prompt is split into N commits,
+/// one per Task. The Chronicle-Task trailer identifies which task this commit
+/// represents; no task checklist is included because the commit IS one task.
+///
+/// # Example output
+///
+/// ```text
+/// add login endpoints
+///
+/// Chronicle-Prompt: prompt-uuid-abc
+/// Chronicle-Session: session-uuid-xyz
+/// Chronicle-Task: task-uuid-001
+/// ```
+pub fn build_per_task_commit_message(
+    summary: &str,
+    task_id: &str,
+    prompt_id: &str,
+    session_id: &str,
+) -> String {
+    let mut msg = String::new();
+    msg.push_str(summary);
+    msg.push_str(&format!(
+        "\n\nChronicle-Prompt: {prompt_id}\nChronicle-Session: {session_id}\nChronicle-Task: {task_id}\n"
+    ));
+    msg
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,5 +210,47 @@ Chronicle-Session: def456
         assert!(!msg.contains("Tasks:"));
         assert!(msg.contains("Chronicle-Prompt: p"));
         assert!(msg.contains("Chronicle-Session: s"));
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // Per-task commits (sub-step 0 of Approach B)
+    // ─────────────────────────────────────────────────────────────
+
+    #[test]
+    fn build_per_task_commit_message_correct_format() {
+        let msg = build_per_task_commit_message(
+            "add login endpoints",
+            "task-uuid-001",
+            "prompt-uuid-abc",
+            "session-uuid-xyz",
+        );
+
+        let expected = "\
+add login endpoints
+
+Chronicle-Prompt: prompt-uuid-abc
+Chronicle-Session: session-uuid-xyz
+Chronicle-Task: task-uuid-001
+";
+        assert_eq!(msg, expected);
+    }
+
+    #[test]
+    fn build_per_task_commit_message_does_not_include_task_checklist() {
+        let msg = build_per_task_commit_message("fix: typo", "t1", "p1", "s1");
+        // Per-task commits represent a single task; the trailer identifies it.
+        // No "Tasks:" checklist should appear (that is for prompt-level commits).
+        assert!(!msg.contains("Tasks:"));
+        assert!(!msg.contains("- ["));
+    }
+
+    #[test]
+    fn build_per_task_commit_message_round_trips_through_parse() {
+        let msg = build_per_task_commit_message("refactor: split", "tt", "pp", "ss");
+        let (prompt, session) = parse_chronicle_trailers(&msg);
+        assert_eq!(prompt.as_deref(), Some("pp"));
+        assert_eq!(session.as_deref(), Some("ss"));
+        // Chronicle-Task trailer is also present and parseable by a future helper
+        assert!(msg.contains("Chronicle-Task: tt"));
     }
 }

@@ -1,4 +1,3 @@
-mod commit;
 mod ingest;
 mod server;
 
@@ -8,9 +7,12 @@ use clap::{Parser, Subcommand};
 use uuid::Uuid;
 
 use chronicle_storage::{
-    project_hash, LocalStore, RunFilter, RunSortField, SessionFilter, SessionStore, SortOrder,
-    StorageLayout,
+    project_hash, RunFilter, RunSortField, SessionFilter, SessionStore, SortOrder,
 };
+
+// Bring the lib's commit module and open_store helper into scope so the binary
+// uses the same code path that tests exercise via the library.
+use chronicle_cli::{commit, open_store};
 
 #[derive(Parser)]
 #[command(name = "chronicle", about = "Review and monitor agentic code changes")]
@@ -111,12 +113,6 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 // ─── Helpers ────────────────────────────────────────────────
-
-fn open_store() -> Result<LocalStore, Box<dyn std::error::Error>> {
-    let layout = StorageLayout::default_location()
-        .ok_or("Could not determine home directory")?;
-    Ok(LocalStore::open(layout.root())?)
-}
 
 fn cwd_project_path() -> Result<String, Box<dyn std::error::Error>> {
     let cwd = std::env::current_dir()?;
