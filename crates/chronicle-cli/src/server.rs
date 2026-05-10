@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use tower_http::cors::{Any, CorsLayer};
 use uuid::Uuid;
 
-use chronicle_schema::{ReviewStatus, RunOutcome, RunType};
+use chronicle_schema::{ReviewCurrentResponse, ReviewScope, ReviewStatus, RunOutcome, RunType};
 use chronicle_storage::{
     LocalStore, PromptFilter, PromptSortField, RunFilter, RunSortField, SessionFilter,
     SessionStore, SortOrder, StorageLayout,
@@ -74,6 +74,7 @@ pub async fn run_server(
         .route("/api/prompts/{id}/conversation", get(get_prompt_conversation))
         .route("/api/prompts/{id}/review", patch(patch_prompt_review))
         .route("/api/sessions/{id}", get(get_session))
+        .route("/api/review/current", get(get_review_current))
         .route("/static/style.css", get(serve_css))
         .route("/static/app.js", get(serve_js))
         .fallback(get(serve_frontend))
@@ -796,6 +797,31 @@ async fn serve_frontend() -> impl IntoResponse {
     Html(chronicle_app::INDEX_HTML)
 }
 
+/// Placeholder for sub-step 2. Returns a valid empty response so the frontend
+/// can be wired and the contract verified end-to-end. Real scope detection
+/// (parse trailers on unpushed commits, query chronicle-storage for prompts
+/// not yet promoted, build the response) lands in the next sub-step.
+pub async fn get_review_current() -> Json<ReviewCurrentResponse> {
+    Json(ReviewCurrentResponse {
+        scope: default_empty_review_scope(),
+        prompts: vec![],
+        proposed_mr_description: String::new(),
+    })
+}
+
+/// Sensible defaults for `ReviewScope` when there is no real scope to report
+/// (placeholder + empty cases). Pulled out so test assertions can pin the
+/// defaults exactly once.
+pub fn default_empty_review_scope() -> ReviewScope {
+    ReviewScope {
+        repo_root: String::new(),
+        current_branch: None,
+        upstream_ref: "origin/main".to_string(),
+        unpushed_commits: 0,
+        generated_at: chrono::Utc::now(),
+    }
+}
+
 async fn serve_css() -> impl IntoResponse {
     ([
         (header::CONTENT_TYPE, "text/css"),
@@ -868,5 +894,56 @@ fn parse_prompt_sort_field(s: &str) -> PromptSortField {
         "files_changed" | "files" => PromptSortField::FilesChanged,
         "duration" => PromptSortField::Duration,
         _ => PromptSortField::StartedAt,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chronicle_schema::ReviewCurrentResponse;
+
+    /// Sub-step 2 placeholder: the route returns a valid empty response that
+    /// matches the contract pinned in chronicle-schema. Real scope detection
+    /// arrives in the next sub-step; this test guards the contract shape.
+    #[tokio::test]
+    async fn get_review_current_returns_contract_shaped_placeholder() {
+        let Json(resp): Json<ReviewCurrentResponse> = get_review_current().await;
+
+        // Empty placeholder for now — real data lands in sub-step 2.5.
+        assert!(resp.prompts.is_empty(), "placeholder must have empty prompts");
+        assert!(
+            resp.proposed_mr_description.is_empty(),
+            "placeholder must have empty MR description"
+        );
+        // Scope is still well-formed: defaults to origin/main upstream.
+        assert_eq!(resp.scope.upstream_ref, "origin/main");
+        assert_eq!(resp.scope.unpushed_commits, 0);
+    }
+
+    #[tokio::test]
+    async fn get_review_current_response_serializes_to_json() {
+        // Round-trip through serde to confirm the placeholder is valid JSON
+        // matching the contract.
+        let Json(resp): Json<ReviewCurrentResponse> = get_review_current().await;
+        let json = serde_json::to_string(&resp).expect("serialize");
+        let parsed: ReviewCurrentResponse =
+            serde_json::from_str(&json).expect("round-trip parse");
+        assert_eq!(parsed, resp);
+
+        // Verify the JSON object has the contract's top-level keys.
+        let value: serde_json::Value =
+            serde_json::from_str(&json).expect("parse as Value");
+        assert!(value.get("scope").is_some());
+        assert!(value.get("prompts").is_some());
+        assert!(value.get("proposed_mr_description").is_some());
+    }
+
+    #[test]
+    fn review_scope_default_helper_returns_sensible_defaults() {
+        let scope = default_empty_review_scope();
+        assert_eq!(scope.upstream_ref, "origin/main");
+        assert_eq!(scope.unpushed_commits, 0);
+        assert!(scope.repo_root.is_empty());
+        assert!(scope.current_branch.is_none());
     }
 }

@@ -1,5 +1,4 @@
 mod ingest;
-mod server;
 
 use std::path::{Path, PathBuf};
 
@@ -10,9 +9,10 @@ use chronicle_storage::{
     project_hash, RunFilter, RunSortField, SessionFilter, SessionStore, SortOrder,
 };
 
-// Bring the lib's commit module and open_store helper into scope so the binary
-// uses the same code path that tests exercise via the library.
-use chronicle_cli::{commit, open_store};
+// Bring the lib's commit module, server module, and open_store helper into
+// scope so the binary uses the same code path that tests exercise via the
+// library.
+use chronicle_cli::{commit, open_store, server};
 
 #[derive(Parser)]
 #[command(name = "chronicle", about = "Review and monitor agentic code changes")]
@@ -76,6 +76,18 @@ enum Commands {
         #[arg(long, short)]
         message: Option<String>,
     },
+    /// Open the pre-push review surface (web UI scoped to "current uncommitted agent work")
+    Review {
+        /// Port for the chronicle server (started if not already running on this port)
+        #[arg(long, default_value = "3000")]
+        port: u16,
+        /// Show all projects (default: cwd only)
+        #[arg(long)]
+        all: bool,
+        /// Don't open the browser automatically
+        #[arg(long)]
+        no_open: bool,
+    },
     /// Print version info
     Version,
 }
@@ -105,6 +117,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             all,
             no_open,
         } => cmd_serve(port, all, no_open),
+        Commands::Review {
+            port,
+            all,
+            no_open,
+        } => cmd_review(port, all, no_open),
         Commands::Version => {
             println!("chronicle {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -519,6 +536,33 @@ fn cmd_serve(port: u16, all: bool, no_open: bool) -> Result<(), Box<dyn std::err
         let url = format!("http://{}", addr);
 
         println!("Chronicle server starting at {}", url);
+        if project_path.is_some() {
+            println!("Scoped to: {}", project_path.as_deref().unwrap());
+        } else {
+            println!("Showing all projects");
+        }
+
+        if !no_open {
+            let _ = open_browser(&url);
+        }
+
+        server::run_server(&addr, project_path).await
+    })
+}
+
+fn cmd_review(port: u16, all: bool, no_open: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let rt = tokio::runtime::Runtime::new()?;
+    rt.block_on(async {
+        let project_path = if all {
+            None
+        } else {
+            Some(cwd_project_path()?)
+        };
+
+        let addr = format!("127.0.0.1:{}", port);
+        let url = format!("http://{}/review/current", addr);
+
+        println!("Chronicle review starting at {}", url);
         if project_path.is_some() {
             println!("Scoped to: {}", project_path.as_deref().unwrap());
         } else {

@@ -524,6 +524,91 @@ pub enum TaskStatus {
     Unknown,
 }
 
+// ═══════════════════════════════════════════════════════════
+// REVIEW API CONTRACT — sub-step 1 of Approach B
+//
+// Response shape for `GET /api/review/current`. Pinned by serde tests in
+// chronicle-schema before any UI work because the server, the reader, and the
+// frontend all depend on this shape.
+// ═══════════════════════════════════════════════════════════
+
+/// Full response body for `GET /api/review/current`.
+///
+/// Returned by the chronicle-cli web server when the author runs
+/// `chronicle review`. Contains everything needed to render the pre-push
+/// review UI: the prompts the agent has worked on since the last git
+/// commit, the tasks within each, the files those tasks touched, and a
+/// pre-rendered MR description preview the author can edit before
+/// running `chronicle commit`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ReviewCurrentResponse {
+    pub scope: ReviewScope,
+    pub prompts: Vec<ReviewPrompt>,
+    /// Markdown rendered from the MR description template, ready to
+    /// be inserted between the `<!-- chronicle-start -->` markers in
+    /// the GitLab MR description. The author may edit before commit.
+    pub proposed_mr_description: String,
+}
+
+/// Metadata describing what "current" means for this review surface.
+///
+/// Per the design doc's git-first scope detection: anchored on the merge-base
+/// against the upstream baseline (`origin/main` by default, overridable via
+/// `CHRONICLE_UPSTREAM_REF`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ReviewScope {
+    pub repo_root: String,
+    pub current_branch: Option<String>,
+    pub upstream_ref: String,
+    pub unpushed_commits: u32,
+    pub generated_at: DateTime<Utc>,
+}
+
+/// One Prompt's worth of agent work, slimmed for the review UI.
+///
+/// This is a projection of `Prompt` — only the fields the UI needs.
+/// Keeping a separate type prevents wire-format drift when storage adds
+/// internal fields that aren't user-facing.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ReviewPrompt {
+    pub id: Uuid,
+    pub user_message: String,
+    pub started_at: DateTime<Utc>,
+    pub ended_at: DateTime<Utc>,
+    pub session_ids: Vec<Uuid>,
+    pub tasks: Vec<ReviewTask>,
+    pub files: Vec<ReviewFile>,
+}
+
+/// One Task within a `ReviewPrompt`, with the files it specifically touched.
+///
+/// `files` is the per-task file list (computed from the task's snapshot
+/// associations) — distinct from `ReviewPrompt.files` which is the whole
+/// prompt's union.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ReviewTask {
+    pub id: Uuid,
+    pub name: String,
+    pub status: TaskStatus,
+    pub started_at: Option<DateTime<Utc>>,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub snapshot_count: u32,
+    pub files: Vec<String>,
+}
+
+/// One changed file in the review scope.
+///
+/// `rationale` is best-effort: extracted from the agent's narrative when
+/// available, `None` when the file changed without a clear reason in the
+/// conversation (typical for purely-mechanical edits).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ReviewFile {
+    pub path: String,
+    pub lines_added: u32,
+    pub lines_removed: u32,
+    pub rationale: Option<String>,
+}
+
 // --- AI-generated (v2) ---
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1252,5 +1337,190 @@ mod tests {
         assert_eq!(json["sessions_passed"], 73);
         assert_eq!(json["sessions_failed"], 5);
         assert_eq!(json["sessions_incomplete"], 2);
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // ReviewCurrentResponse — sub-step 1 of Approach B
+    //
+    // The API contract for `GET /api/review/current`. Pinned by these tests
+    // before any UI work because three callers (server, reader, frontend)
+    // all depend on the shape.
+    // ─────────────────────────────────────────────────────────────
+
+    fn make_review_response_fixture() -> ReviewCurrentResponse {
+        let prompt_id = Uuid::new_v4();
+        let task_id = Uuid::new_v4();
+        let session_id = Uuid::new_v4();
+        ReviewCurrentResponse {
+            scope: ReviewScope {
+                repo_root: "/home/user/chronicle".to_string(),
+                current_branch: Some("feat/per-task".to_string()),
+                upstream_ref: "origin/main".to_string(),
+                unpushed_commits: 2,
+                generated_at: Utc::now(),
+            },
+            prompts: vec![ReviewPrompt {
+                id: prompt_id,
+                user_message: "implement chronicle commit --per-task".to_string(),
+                started_at: Utc::now(),
+                ended_at: Utc::now(),
+                session_ids: vec![session_id],
+                tasks: vec![ReviewTask {
+                    id: task_id,
+                    name: "add helper".to_string(),
+                    status: TaskStatus::Completed,
+                    started_at: Some(Utc::now()),
+                    completed_at: Some(Utc::now()),
+                    snapshot_count: 2,
+                    files: vec!["crates/chronicle-reader/src/git.rs".to_string()],
+                }],
+                files: vec![ReviewFile {
+                    path: "crates/chronicle-reader/src/git.rs".to_string(),
+                    lines_added: 24,
+                    lines_removed: 0,
+                    rationale: Some("add build_per_task_commit_message helper".to_string()),
+                }],
+            }],
+            proposed_mr_description: "## Intent (Chronicle)\n\n...".to_string(),
+        }
+    }
+
+    #[test]
+    fn review_current_response_round_trips_through_serde() {
+        let resp = make_review_response_fixture();
+        let json = serde_json::to_string(&resp).expect("serialize");
+        let parsed: ReviewCurrentResponse = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(parsed, resp);
+    }
+
+    #[test]
+    fn review_current_response_empty_scope_serializes() {
+        let resp = ReviewCurrentResponse {
+            scope: ReviewScope {
+                repo_root: "/empty".to_string(),
+                current_branch: None,
+                upstream_ref: "origin/main".to_string(),
+                unpushed_commits: 0,
+                generated_at: Utc::now(),
+            },
+            prompts: vec![],
+            proposed_mr_description: String::new(),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["prompts"].as_array().unwrap().len(), 0);
+        assert_eq!(json["proposed_mr_description"], "");
+        assert_eq!(json["scope"]["unpushed_commits"], 0);
+    }
+
+    #[test]
+    fn review_current_response_uses_snake_case_field_names() {
+        // The frontend (chronicle-app/static/app.js) and downstream tooling read
+        // the JSON directly. Pin the field names here so a casual rename in Rust
+        // doesn't silently break the wire contract.
+        let resp = make_review_response_fixture();
+        let json = serde_json::to_value(&resp).unwrap();
+
+        // Top-level
+        assert!(json.get("scope").is_some());
+        assert!(json.get("prompts").is_some());
+        assert!(json.get("proposed_mr_description").is_some());
+
+        // ReviewScope
+        let scope = &json["scope"];
+        for field in [
+            "repo_root",
+            "current_branch",
+            "upstream_ref",
+            "unpushed_commits",
+            "generated_at",
+        ] {
+            assert!(scope.get(field).is_some(), "scope missing {}", field);
+        }
+
+        // ReviewPrompt[0]
+        let p = &json["prompts"][0];
+        for field in [
+            "id",
+            "user_message",
+            "started_at",
+            "ended_at",
+            "session_ids",
+            "tasks",
+            "files",
+        ] {
+            assert!(p.get(field).is_some(), "prompt missing {}", field);
+        }
+
+        // ReviewTask[0]
+        let t = &p["tasks"][0];
+        for field in [
+            "id",
+            "name",
+            "status",
+            "started_at",
+            "completed_at",
+            "snapshot_count",
+            "files",
+        ] {
+            assert!(t.get(field).is_some(), "task missing {}", field);
+        }
+
+        // ReviewFile[0]
+        let f = &p["files"][0];
+        for field in ["path", "lines_added", "lines_removed", "rationale"] {
+            assert!(f.get(field).is_some(), "file missing {}", field);
+        }
+    }
+
+    #[test]
+    fn review_task_none_timestamps_serialize_as_null() {
+        let task = ReviewTask {
+            id: Uuid::new_v4(),
+            name: "in-flight".to_string(),
+            status: TaskStatus::InProgress,
+            started_at: None,
+            completed_at: None,
+            snapshot_count: 0,
+            files: vec![],
+        };
+        let json = serde_json::to_value(&task).unwrap();
+        // Match existing Task schema convention: Option fields serialize as null.
+        assert!(json["started_at"].is_null());
+        assert!(json["completed_at"].is_null());
+    }
+
+    #[test]
+    fn review_file_none_rationale_serializes_as_null() {
+        let f = ReviewFile {
+            path: "manual.rs".to_string(),
+            lines_added: 1,
+            lines_removed: 1,
+            rationale: None,
+        };
+        let json = serde_json::to_value(&f).unwrap();
+        assert!(json["rationale"].is_null());
+    }
+
+    #[test]
+    fn review_current_response_tolerates_extra_unknown_fields() {
+        // Forward compatibility: a future server returning an extra key should
+        // not break older clients deserializing.
+        let json = r#"{
+          "scope": {
+            "repo_root": "/x",
+            "current_branch": null,
+            "upstream_ref": "origin/main",
+            "unpushed_commits": 0,
+            "generated_at": "2026-05-10T10:00:00Z",
+            "future_field_added_by_server": "ignored"
+          },
+          "prompts": [],
+          "proposed_mr_description": "",
+          "future_top_level_field": [1, 2, 3]
+        }"#;
+        let parsed: ReviewCurrentResponse =
+            serde_json::from_str(json).expect("should tolerate unknown fields");
+        assert_eq!(parsed.scope.repo_root, "/x");
+        assert_eq!(parsed.prompts.len(), 0);
     }
 }

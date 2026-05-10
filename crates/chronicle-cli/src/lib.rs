@@ -5,6 +5,7 @@
 //! `chronicle commit` without spawning the full CLI process.
 
 pub mod commit;
+pub mod server;
 
 use chronicle_storage::{LocalStore, StorageLayout};
 
