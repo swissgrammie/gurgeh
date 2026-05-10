@@ -88,6 +88,8 @@ enum Commands {
         #[arg(long)]
         no_open: bool,
     },
+    /// Push the Chronicle-rendered MR description into the GitLab MR for the current branch
+    MrUpdate,
     /// Print version info
     Version,
 }
@@ -122,6 +124,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             all,
             no_open,
         } => cmd_review(port, all, no_open),
+        Commands::MrUpdate => cmd_mr_update(),
         Commands::Version => {
             println!("chronicle {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -548,6 +551,45 @@ fn cmd_serve(port: u16, all: bool, no_open: bool) -> Result<(), Box<dyn std::err
 
         server::run_server(&addr, project_path).await
     })
+}
+
+fn cmd_mr_update() -> Result<(), Box<dyn std::error::Error>> {
+    let store = open_store()?;
+    let repo_path = cwd_project_path()?;
+    let client = chronicle_cli::gitlab::GitlabClient::from_env()?;
+
+    let rt = tokio::runtime::Runtime::new()?;
+    let outcome =
+        rt.block_on(chronicle_cli::mr_update::run_mr_update(&repo_path, &client, &store))?;
+
+    match outcome {
+        chronicle_cli::mr_update::MrUpdateOutcome::Updated { iid, web_url } => {
+            println!("Updated MR !{}", iid);
+            println!("  {}", web_url);
+        }
+        chronicle_cli::mr_update::MrUpdateOutcome::NoMrYet { branch } => {
+            println!(
+                "No MR exists for branch `{}` yet.",
+                branch
+            );
+            println!(
+                "Create the MR in GitLab (push with `-o merge_request.create` or open the New MR page),"
+            );
+            println!(
+                "then re-run `chronicle mr-update` to populate the description."
+            );
+        }
+        chronicle_cli::mr_update::MrUpdateOutcome::NothingToUpdate => {
+            println!(
+                "No Chronicle-tagged commits on this branch."
+            );
+            println!(
+                "Run `chronicle commit --prompt <id> --per-task` first, then re-run `chronicle mr-update`."
+            );
+        }
+    }
+
+    Ok(())
 }
 
 fn cmd_review(port: u16, all: bool, no_open: bool) -> Result<(), Box<dyn std::error::Error>> {

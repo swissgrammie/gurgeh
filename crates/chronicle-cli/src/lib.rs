@@ -6,6 +6,7 @@
 
 pub mod commit;
 pub mod gitlab;
+pub mod mr_update;
 pub mod review;
 pub mod server;
 

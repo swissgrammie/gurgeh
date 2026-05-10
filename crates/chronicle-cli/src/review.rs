@@ -143,7 +143,7 @@ pub fn build_review_current_response(
 /// `files: Vec<ReviewFile>` is the union across tasks, with per-file line
 /// counts taken from `prompt.files_changed` when available (it is the
 /// authoritative source — populated by `chronicle ingest`).
-fn project_prompt(prompt: &Prompt) -> ReviewPrompt {
+pub fn project_prompt(prompt: &Prompt) -> ReviewPrompt {
     let tasks: Vec<ReviewTask> = prompt
         .tasks
         .iter()
