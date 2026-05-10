@@ -36,6 +36,12 @@ cargo install --path crates/chronicle-cli
 
 Requires Rust 1.70+.
 
+> **First time using Chronicle?** See [docs/STARTUP.md](docs/STARTUP.md) for the full
+> install + configure walkthrough (prerequisites, env vars, GitLab credentials,
+> common first-time issues). Then walk the end-to-end flow on a sample task in
+> [docs/TUTORIAL.md](docs/TUTORIAL.md) — agent work → ingest → review → commit →
+> push → MR description populated.
+
 ## Usage
 
 ### Ingest sessions
@@ -62,14 +68,17 @@ Opens a browser at `http://localhost:3000` with:
 ### Promote jj snapshots to git
 
 ```bash
-# Create a git commit from a prompt's jj snapshots
+# Create one git commit per prompt (default — folds all tasks into one commit)
 chronicle commit --prompt <uuid>
 
-# Use a custom commit message
+# Create one git commit PER TASK (recommended for multi-task prompts)
+chronicle commit --prompt <uuid> --per-task
+
+# Use a custom commit message (single-commit mode only)
 chronicle commit --prompt <uuid> -m "feat: implement auth"
 ```
 
-This creates a structured git commit with task checklist and Chronicle trailers:
+Without `--per-task`, the commit looks like this:
 
 ```
 feat: implement user authentication
@@ -84,7 +93,42 @@ Chronicle-Prompt: abc123
 Chronicle-Session: def456
 ```
 
+With `--per-task`, you get N commits, one per task, each with a `Chronicle-Task:`
+trailer identifying which task it is. Commits are ordered by task completion time.
+Tasks with overlapping files fail with a clear error rather than silently corrupting
+history (see [the engineering review's AM-04 decision](#)).
+
 The trailers let Chronicle link git commits back to conversations when any team member views the history.
+
+### Pre-push review (sub-step 2 of Approach B)
+
+```bash
+# Open the pre-push review surface in your browser
+chronicle review
+
+# Or, if a chronicle server is already running, just visit the URL
+open http://localhost:3000/review/current
+```
+
+Shows the agent work that hasn't yet been promoted to a git commit on this branch:
+the original prompt, tasks, files, and a proposed MR description preview. Author
+reads, optionally edits the description, then runs `chronicle commit --per-task`
+to promote.
+
+### Push intent into the GitLab MR description (sub-step 5a of Approach B)
+
+```bash
+# After git push, splice the Chronicle intent block into the GitLab MR description
+chronicle mr-update
+```
+
+Requires three env vars: `CHRONICLE_GITLAB_URL`, `CHRONICLE_GITLAB_TOKEN` (per-user
+PAT with `api` scope), `CHRONICLE_GITLAB_PROJECT_ID`. Optional: `CHRONICLE_UPSTREAM_REF`
+overrides the default `origin/main` upstream baseline. See [docs/STARTUP.md](docs/STARTUP.md#step-4--configure-gitlab-credentials-only-if-youll-use-chronicle-mr-update)
+for the full setup.
+
+The MR description is spliced between `<!-- chronicle-start -->` and
+`<!-- chronicle-end -->` markers, preserving any author content outside.
 
 ### CLI commands
 
@@ -259,7 +303,8 @@ If jj is not available, Chronicle still works but without snapshot-level detail.
 cargo test --workspace
 ```
 
-134 tests across schema, reader, storage, and app crates.
+236 tests across schema, reader, storage, app, and cli crates (as of sub-step 5a
+of Approach B). Run `cargo test --workspace 2>&1 | grep "test result: ok" | awk -F'[. ]+' '{ s += $4 } END { print s }'` for the live count.
 
 ## License
 
