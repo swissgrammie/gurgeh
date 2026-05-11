@@ -115,20 +115,40 @@ the original prompt, tasks, files, and a proposed MR description preview. Author
 reads, optionally edits the description, then runs `chronicle commit --per-task`
 to promote.
 
-### Push intent into the GitLab MR description (sub-step 5a of Approach B)
+### Push intent into the PR/MR description (sub-step 5a of Approach B)
 
 ```bash
-# After git push, splice the Chronicle intent block into the GitLab MR description
+# After git push, splice the Chronicle intent block into the PR (GitHub) or MR (GitLab) description
 chronicle mr-update
 ```
 
-Requires three env vars: `CHRONICLE_GITLAB_URL`, `CHRONICLE_GITLAB_TOKEN` (per-user
-PAT with `api` scope), `CHRONICLE_GITLAB_PROJECT_ID`. Optional: `CHRONICLE_UPSTREAM_REF`
-overrides the default `origin/main` upstream baseline. See [docs/STARTUP.md](docs/STARTUP.md#step-4--configure-gitlab-credentials-only-if-youll-use-chronicle-mr-update)
-for the full setup.
+Chronicle supports both forges. Backend is chosen per repo:
 
-The MR description is spliced between `<!-- chronicle-start -->` and
-`<!-- chronicle-end -->` markers, preserving any author content outside.
+1. `<repo>/.chronicle/config.toml`'s `[remote] backend = "github" | "gitlab"` wins.
+2. Otherwise, `git remote get-url origin` is parsed (`github.com`, `gitlab.com`, GitHub Enterprise, self-hosted GitLab all recognized).
+3. Otherwise, the CLI prompts once and persists the choice to `<repo>/.chronicle/config.toml`.
+
+Env vars (set whichever forges you target — both can coexist):
+
+```bash
+# GitHub
+export GITHUB_TOKEN="ghp_xxx"
+export CHRONICLE_GITHUB_OWNER="heirloom"
+export CHRONICLE_GITHUB_REPO="chronicle"
+# Optional for GitHub Enterprise:
+# export CHRONICLE_GITHUB_API_URL="https://github.example.com/api/v3"
+
+# GitLab
+export CHRONICLE_GITLAB_URL="https://gitlab.example.com"   # or https://gitlab.com
+export CHRONICLE_GITLAB_TOKEN="glpat-xxx"
+export CHRONICLE_GITLAB_PROJECT_ID="42"
+```
+
+Optional `CHRONICLE_UPSTREAM_REF` overrides the default `origin/main` upstream baseline.
+
+See [docs/STARTUP.md](docs/STARTUP.md#step-4--configure-forge-credentials-only-if-youll-use-chronicle-mr-update) for the full setup walkthrough.
+
+The description is spliced between `<!-- chronicle-start -->` and `<!-- chronicle-end -->` markers, preserving any author content outside.
 
 ### CLI commands
 

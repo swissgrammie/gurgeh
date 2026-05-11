@@ -2,8 +2,10 @@
 
 Walk the full Approach B flow on a real task. After this tutorial, you'll have:
 - An agent-driven branch with Chronicle-tagged commits.
-- A GitLab MR whose description carries the Chronicle-rendered intent block.
+- A merge request / pull request whose description carries the Chronicle-rendered intent block.
 - Calibrated expectations for what works, what's rough, and what's intentionally out of scope.
+
+The flow is identical for GitHub (Pull Requests) and GitLab (Merge Requests). Chronicle picks the forge per repo from the `origin` remote, or asks you once for local-only repos. Steps that diverge between forges are called out inline; everything else applies to both.
 
 If you haven't installed and configured Chronicle yet, do [STARTUP.md](./STARTUP.md) first.
 
@@ -155,23 +157,29 @@ Each commit:
 
 If you see "tasks overlap on these files" instead, the agent's tasks both modified the same file. Per the engineering review's AM-04 decision, Chronicle aborts rather than corrupting history. Re-run without `--per-task` for a single combined commit.
 
-## Step 4 — `git push` and create the MR
+## Step 4 — `git push` and create the MR/PR
 
 ```bash
 git push -u origin feat/chronicle-tutorial-example
 ```
 
-In GitLab, open the **Merge Requests** page for the project and click **New merge request**. Set source = your branch, target = main (or whatever your upstream is). Submit.
+Now create the merge request / pull request:
 
-You can shortcut the manual MR creation with a push option:
+- **GitLab:** open the **Merge Requests** page for the project and click **New merge request**. Set source = your branch, target = main (or your upstream). Submit. You can shortcut with a push option:
 
-```bash
-git push -u origin feat/chronicle-tutorial-example \
-  -o merge_request.create \
-  -o merge_request.target=main
-```
+  ```bash
+  git push -u origin feat/chronicle-tutorial-example \
+    -o merge_request.create \
+    -o merge_request.target=main
+  ```
 
-Either way, the MR exists with whatever description GitLab auto-fills (often blank or a copy of the latest commit message).
+- **GitHub:** open the **Pull Requests** page for the repo and click **New pull request**. Set base = main (or your upstream), compare = your branch. Submit. Or use the `gh` CLI:
+
+  ```bash
+  gh pr create --base main --head feat/chronicle-tutorial-example --fill
+  ```
+
+Either way, the MR/PR exists with whatever description the forge auto-fills (often blank or a copy of the latest commit message). The next step replaces it with Chronicle's intent block.
 
 ## Step 5 — `chronicle mr-update`
 
@@ -179,14 +187,33 @@ Either way, the MR exists with whatever description GitLab auto-fills (often bla
 chronicle mr-update
 ```
 
-Output:
+On first run in a given repo, if the `origin` remote isn't recognized (or there's no remote), Chronicle prompts you:
+
+```
+This repo has no `origin` remote, so Chronicle can't auto-detect
+the forge backend. Which forge would you like Chronicle to target?
+Type `github` or `gitlab`:
+```
+
+Type your choice; Chronicle writes it to `.chronicle/config.toml` for future runs. For repos pointing at `github.com` or a `gitlab.*` host, no prompt fires — Chronicle picks the right backend automatically.
+
+Output for GitLab:
 
 ```
 Updated MR !42
   https://gitlab.your-company.com/group/repo/-/merge_requests/42
 ```
 
-Open that URL. The MR description now contains a marker-bounded block:
+Output for GitHub:
+
+```
+Updated MR !17
+  https://github.com/heirloom/chronicle/pull/17
+```
+
+(The CLI says `MR !N` for both forges right now — same internal type. The URL tells you which forge. A future iteration may say `PR #N` for GitHub specifically.)
+
+Open the URL. The MR/PR description now contains a marker-bounded block:
 
 ```markdown
 <!-- chronicle-start: do not edit between these markers; chronicle will overwrite -->
@@ -217,16 +244,17 @@ Anything you'd written in the MR description outside the markers is preserved. I
 
 ## What just happened
 
-You took agent-generated code from "the working tree" all the way to "intent visible to the reviewer in the GitLab MR description," with these durable artifacts:
+You took agent-generated code from "the working tree" all the way to "intent visible to the reviewer in the merge/pull request description," with these durable artifacts:
 
 | Layer | Artifact | Where to look |
 |---|---|---|
 | Conversation | Claude Code JSONL transcript | `~/.claude/projects/<hash>/<session>.jsonl` |
 | Indexed Chronicle data | Prompt + Tasks + JjChanges | `~/.chronicle/prompts/<hash>/<id>.json` and `index.db` |
 | Per-task git commits | Trailers identify which prompt and task | `git log --format=%B` |
-| MR description | Marker-bounded intent block | the GitLab MR page |
+| Forge backend choice | `[remote] backend = "github" \| "gitlab"` | `<repo>/.chronicle/config.toml` |
+| PR/MR description | Marker-bounded intent block | the GitHub PR page OR the GitLab MR page |
 
-The reviewer in GitLab now has the original prompt, the task breakdown, and the file rationale right next to the diff. Whether they read it is a culture problem, not a tooling one — but at least they have something worth reading.
+The reviewer (on either forge) now has the original prompt, the task breakdown, and the file rationale right next to the diff. Whether they read it is a culture problem, not a tooling one — but at least they have something worth reading.
 
 ## What this iteration intentionally does NOT do
 
@@ -245,10 +273,13 @@ These are bookmarked in `TODOS.md` (in the repo root) for future iterations:
 You ran `chronicle mr-update` before `chronicle commit`. Order: `chronicle commit` → `git push` → `chronicle mr-update`.
 
 **`No MR exists for branch X yet.`**
-Push happened but no MR was created. Either use `-o merge_request.create` on push, or open the New MR page in GitLab manually, then re-run.
+Push happened but no MR/PR was created. GitLab: use `-o merge_request.create` on push or open the New MR page manually. GitHub: use `gh pr create --fill` or open the New PR page manually. Then re-run.
 
-**`GitLab token expired or invalid`**
-`CHRONICLE_GITLAB_TOKEN` is missing/expired. Re-mint a PAT in GitLab and update the env var.
+**`token expired or invalid`**
+The relevant token env var is missing or expired. Re-mint a PAT in your forge and update either `GITHUB_TOKEN` or `CHRONICLE_GITLAB_TOKEN` (whichever this repo targets).
+
+**Chronicle keeps asking which forge to use**
+The interactive prompt persists your answer to `<repo>/.chronicle/config.toml`. If it keeps asking, the file isn't being written — check directory permissions, or open the file and confirm it contains `[remote] backend = "github"` (or `"gitlab"`).
 
 **`MR description marker error: corrupted`**
 You (or a teammate) deleted one of the `<!-- chronicle-start -->` / `<!-- chronicle-end -->` markers in the GitLab UI. Restore the missing marker by editing the description (paste the marker line back) and re-run `chronicle mr-update`. Sub-step 5b's `chronicle mr-init` automates this.
