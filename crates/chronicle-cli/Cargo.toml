@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "chronicle"
+path = "src/main.rs"
+
 [dependencies]
 chronicle-schema = { path = "../chronicle-schema" }
 chronicle-reader = { path = "../chronicle-reader" }

@@ -6,7 +6,7 @@ use clap::{Parser, Subcommand};
 use uuid::Uuid;
 
 use chronicle_storage::{
-    project_hash, RunFilter, RunSortField, SessionFilter, SessionStore, SortOrder,
+    claude_project_dir_name, RunFilter, RunSortField, SessionFilter, SessionStore, SortOrder,
 };
 
 // Bring the lib's commit module, server module, and open_store helper into
@@ -142,7 +142,10 @@ fn cwd_project_path() -> Result<String, Box<dyn std::error::Error>> {
 /// Encode a project path the way Claude Code does: replace / with -
 fn claude_projects_dir(project_path: &str) -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_default();
-    let encoded = project_hash(project_path);
+    // Use the Claude-Code-matching encoder (keeps the leading hyphen). The
+    // `project_hash` encoder strips it and is for Chronicle's OWN storage
+    // under ~/.chronicle/, not for looking up Claude Code's dirs.
+    let encoded = claude_project_dir_name(project_path);
     PathBuf::from(home)
         .join(".claude")
         .join("projects")

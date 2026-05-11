@@ -86,14 +86,29 @@ impl StorageLayout {
     }
 }
 
-/// Compute project_hash from project_path: replace `/` and ` ` with `-`
-/// to match Claude Code's directory encoding under ~/.claude/projects/.
+/// Compute the directory hash used by Chronicle's own storage layer
+/// (`~/.chronicle/{sessions,runs,prompts}/<hash>/`). Strips the leading
+/// hyphen for aesthetics. NOT used for finding Claude Code's project
+/// dirs — see [`claude_project_dir_name`] for that.
 pub fn project_hash(project_path: &str) -> String {
     project_path
         .replace('/', "-")
         .replace(' ', "-")
         .trim_start_matches('-')
         .to_string()
+}
+
+/// Compute the project directory name Claude Code uses under
+/// `~/.claude/projects/`. Same `/`-and-space-to-`-` substitution as
+/// [`project_hash`], but PRESERVES the leading hyphen because that's
+/// how Claude Code names its directories (e.g.,
+/// `/Users/x/repo` → `-Users-x-repo`, not `Users-x-repo`).
+///
+/// This is the encoder to use when looking up Claude Code's data;
+/// `project_hash` is the wrong one and silently returns a path that
+/// doesn't exist.
+pub fn claude_project_dir_name(project_path: &str) -> String {
+    project_path.replace('/', "-").replace(' ', "-")
 }
 
 fn dirs_home() -> Option<PathBuf> {

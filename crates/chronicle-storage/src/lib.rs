@@ -7,7 +7,7 @@ pub mod store;
 pub use error::{Result, StorageError};
 pub use filter::{PromptFilter, PromptSortField, RunFilter, RunSortField, SessionFilter, SortOrder};
 pub use index::{PromptIndexEntry, RunIndexEntry, SessionIndexEntry, SqliteIndex};
-pub use layout::{project_hash, StorageLayout};
+pub use layout::{claude_project_dir_name, project_hash, StorageLayout};
 pub use store::{LocalStore, SessionStore};
 
 #[cfg(test)]
@@ -494,6 +494,22 @@ mod tests {
         assert_eq!(
             project_hash("/Users/example/code/chronicle"),
             "Users-example-code-chronicle"
+        );
+    }
+
+    #[test]
+    fn test_claude_project_dir_name_keeps_leading_hyphen() {
+        // This MUST match Claude Code's actual on-disk encoding under
+        // ~/.claude/projects/. Bug we hit before: project_hash strips the
+        // leading hyphen, so the cwd-specific `chronicle ingest` lookup
+        // missed Claude Code's actual directory by exactly one character.
+        assert_eq!(
+            claude_project_dir_name("/Users/example/code/chronicle"),
+            "-Users-example-code-chronicle"
+        );
+        assert_eq!(
+            claude_project_dir_name("/Users/example/Downloads/chronicle 4"),
+            "-Users-example-Downloads-chronicle-4"
         );
     }
 }
