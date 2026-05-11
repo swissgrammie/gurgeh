@@ -77,6 +77,20 @@ pub struct PromptIndexEntry {
 }
 
 /// The SQLite index for sessions and runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingMrUpdate {
+    pub id: i64,
+    pub repo_root: String,
+    pub branch: String,
+    pub forge_backend: String,
+    pub description: String,
+    pub created_at: String,
+    pub last_attempt_at: Option<String>,
+    pub attempts: i64,
+    pub last_error: Option<String>,
+    pub status: String,
+}
+
 pub struct SqliteIndex {
     conn: Connection,
 }
@@ -170,6 +184,20 @@ impl SqliteIndex {
             CREATE INDEX IF NOT EXISTS idx_prompts_project ON prompts(project_path);
             CREATE INDEX IF NOT EXISTS idx_prompts_started ON prompts(started_at);
             CREATE INDEX IF NOT EXISTS idx_prompts_review ON prompts(review_status);
+
+            CREATE TABLE IF NOT EXISTS pending_mr_updates (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                repo_root TEXT NOT NULL,
+                branch TEXT NOT NULL,
+                forge_backend TEXT NOT NULL,
+                description TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                last_attempt_at TEXT,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT,
+                status TEXT NOT NULL DEFAULT 'pending'
+            );
+            CREATE INDEX IF NOT EXISTS idx_pending_mr_repo ON pending_mr_updates(repo_root, status);
             ",
         )?;
 
@@ -624,6 +652,76 @@ impl SqliteIndex {
             .conn
             .query_row("SELECT COUNT(*) FROM prompts", [], |row| row.get(0))?;
         Ok(count as u32)
+    }
+
+    // ── Pending MR updates queue ──────────────────────────────
+
+    pub fn enqueue_pending_mr_update(
+        &self,
+        repo_root: &str,
+        branch: &str,
+        backend: &str,
+        description: &str,
+    ) -> Result<i64> {
+        let now = chrono::Utc::now().to_rfc3339();
+        self.conn.execute(
+            "INSERT INTO pending_mr_updates
+             (repo_root, branch, forge_backend, description, created_at, attempts, status)
+             VALUES (?, ?, ?, ?, ?, 0, 'pending')",
+            rusqlite::params![repo_root, branch, backend, description, now],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn list_pending_mr_updates(&self, repo_root: &str) -> Result<Vec<PendingMrUpdate>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, repo_root, branch, forge_backend, description, created_at,
+                    last_attempt_at, attempts, last_error, status
+             FROM pending_mr_updates
+             WHERE repo_root = ? AND status = 'pending'
+             ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map([repo_root], |row| {
+            Ok(PendingMrUpdate {
+                id: row.get(0)?,
+                repo_root: row.get(1)?,
+                branch: row.get(2)?,
+                forge_backend: row.get(3)?,
+                description: row.get(4)?,
+                created_at: row.get(5)?,
+                last_attempt_at: row.get(6)?,
+                attempts: row.get(7)?,
+                last_error: row.get(8)?,
+                status: row.get(9)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn mark_pending_mr_succeeded(&self, id: i64) -> Result<()> {
+        let now = chrono::Utc::now().to_rfc3339();
+        self.conn.execute(
+            "UPDATE pending_mr_updates
+             SET status = 'succeeded', last_attempt_at = ?
+             WHERE id = ?",
+            rusqlite::params![now, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn mark_pending_mr_failed_attempt(&self, id: i64, error: &str) -> Result<()> {
+        let now = chrono::Utc::now().to_rfc3339();
+        self.conn.execute(
+            "UPDATE pending_mr_updates
+             SET attempts = attempts + 1, last_attempt_at = ?, last_error = ?
+             WHERE id = ?",
+            rusqlite::params![now, error, id],
+        )?;
+        Ok(())
     }
 }
 

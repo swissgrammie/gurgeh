@@ -89,7 +89,16 @@ enum Commands {
         no_open: bool,
     },
     /// Push the Chronicle-rendered intent into the PR (GitHub) or MR (GitLab) description for the current branch
-    MrUpdate,
+    MrUpdate {
+        /// Show the pending queue for this repo (don't try to update)
+        #[arg(long)]
+        status: bool,
+        /// Drain the pending queue: retry every queued update against the forge
+        #[arg(long, conflicts_with = "status")]
+        retry: bool,
+    },
+    /// Re-insert Chronicle markers into a PR/MR description that has lost them (recovery command)
+    MrInit,
     /// Print version info
     Version,
 }
@@ -124,7 +133,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             all,
             no_open,
         } => cmd_review(port, all, no_open),
-        Commands::MrUpdate => cmd_mr_update(),
+        Commands::MrUpdate { status, retry } => cmd_mr_update(status, retry),
+        Commands::MrInit => cmd_mr_init(),
         Commands::Version => {
             println!("chronicle {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -556,8 +566,9 @@ fn cmd_serve(port: u16, all: bool, no_open: bool) -> Result<(), Box<dyn std::err
     })
 }
 
-fn cmd_mr_update() -> Result<(), Box<dyn std::error::Error>> {
+fn cmd_mr_update(status: bool, retry: bool) -> Result<(), Box<dyn std::error::Error>> {
     use chronicle_cli::forge::Forge;
+    use chronicle_cli::mr_update;
     use chronicle_cli::remote::{
         resolve_backend, write_repo_config, RemoteBackend, ResolveError,
     };
@@ -565,7 +576,14 @@ fn cmd_mr_update() -> Result<(), Box<dyn std::error::Error>> {
     let store = open_store()?;
     let repo_path = cwd_project_path()?;
 
-    // 1. Figure out which forge backend to use.
+    // --status is read-only and forge-agnostic: doesn't need backend resolution.
+    if status {
+        let pending = store.list_pending_mr_updates(&repo_path)?;
+        print!("{}", mr_update::format_pending_queue(&pending));
+        return Ok(());
+    }
+
+    // Both the default update flow and --retry need a forge.
     let backend = match resolve_backend(&repo_path) {
         Ok(b) => b,
         Err(ResolveError::Ambiguous(reason)) => {
@@ -581,41 +599,26 @@ fn cmd_mr_update() -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => return Err(format!("backend resolution failed: {}", e).into()),
     };
 
-    // 2. Build the forge from env vars matching the chosen backend.
     let forge = match backend {
         RemoteBackend::GitHub => Forge::github_from_env()?,
         RemoteBackend::GitLab => Forge::gitlab_from_env()?,
     };
 
     let rt = tokio::runtime::Runtime::new()?;
-    let outcome =
-        rt.block_on(chronicle_cli::mr_update::run_mr_update(&repo_path, &forge, &store))?;
 
-    match outcome {
-        chronicle_cli::mr_update::MrUpdateOutcome::Updated { iid, web_url } => {
-            println!("Updated MR !{}", iid);
-            println!("  {}", web_url);
+    if retry {
+        let report = rt.block_on(mr_update::retry_pending(&repo_path, &forge, &store))?;
+        for line in report.format_for_cli() {
+            println!("{}", line);
         }
-        chronicle_cli::mr_update::MrUpdateOutcome::NoMrYet { branch } => {
-            println!(
-                "No MR exists for branch `{}` yet.",
-                branch
-            );
-            println!(
-                "Create the MR in GitLab (push with `-o merge_request.create` or open the New MR page),"
-            );
-            println!(
-                "then re-run `chronicle mr-update` to populate the description."
-            );
-        }
-        chronicle_cli::mr_update::MrUpdateOutcome::NothingToUpdate => {
-            println!(
-                "No Chronicle-tagged commits on this branch."
-            );
-            println!(
-                "Run `chronicle commit --prompt <id> --per-task` first, then re-run `chronicle mr-update`."
-            );
-        }
+        return Ok(());
+    }
+
+    // Default flow: apply Chronicle intent to this branch's MR/PR.
+    let outcome =
+        rt.block_on(mr_update::run_mr_update(&repo_path, &forge, &store))?;
+    for line in outcome.format_for_cli() {
+        println!("{}", line);
     }
 
     Ok(())
@@ -646,6 +649,34 @@ fn cmd_review(port: u16, all: bool, no_open: bool) -> Result<(), Box<dyn std::er
 
         server::run_server(&addr, project_path).await
     })
+}
+
+fn cmd_mr_init() -> Result<(), Box<dyn std::error::Error>> {
+    use chronicle_cli::forge::Forge;
+    use chronicle_cli::remote::{resolve_backend, RemoteBackend, ResolveError};
+
+    let repo_path = cwd_project_path()?;
+    let backend = match resolve_backend(&repo_path) {
+        Ok(b) => b,
+        Err(ResolveError::Ambiguous(_)) => {
+            return Err(
+                "Cannot determine forge backend. Run `chronicle mr-update` first to set it up."
+                    .into(),
+            );
+        }
+        Err(e) => return Err(format!("backend resolution failed: {}", e).into()),
+    };
+    let forge = match backend {
+        RemoteBackend::GitHub => Forge::github_from_env()?,
+        RemoteBackend::GitLab => Forge::gitlab_from_env()?,
+    };
+
+    let rt = tokio::runtime::Runtime::new()?;
+    let outcome = rt.block_on(chronicle_cli::mr_init::run_mr_init(&repo_path, &forge))?;
+    for line in outcome.format_for_cli() {
+        println!("{}", line);
+    }
+    Ok(())
 }
 
 /// Interactive prompt asking the user which forge to use for this repo.

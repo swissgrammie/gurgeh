@@ -281,6 +281,59 @@ The relevant token env var is missing or expired. Re-mint a PAT in your forge an
 **Chronicle keeps asking which forge to use**
 The interactive prompt persists your answer to `<repo>/.chronicle/config.toml`. If it keeps asking, the file isn't being written — check directory permissions, or open the file and confirm it contains `[remote] backend = "github"` (or `"gitlab"`).
 
+## When things go sideways: the queue + recovery commands
+
+Two situations Chronicle handles gracefully without making you re-run `chronicle commit`:
+
+**The forge was unreachable.** Run `chronicle mr-update`, see a network error. Chronicle has automatically queued the description in its SQLite store. Later, when the forge is back:
+
+```bash
+chronicle mr-update --retry
+```
+
+drains the queue and tries each pending update against the forge.
+
+**You pushed before creating the MR/PR.** First run of `chronicle mr-update` returns `No MR/PR exists for branch X yet.` Chronicle queues the description anyway. Create the MR/PR in your forge, then:
+
+```bash
+chronicle mr-update --retry
+```
+
+picks up where you left off.
+
+**Inspect what's queued.**
+
+```bash
+chronicle mr-update --status
+```
+
+prints a small table:
+
+```
+1 pending MR/PR update:
+
+  MR on branch `feat/x`
+    created at:  2026-05-11T10:00:00Z
+    last try:    2026-05-11T11:30:00Z (attempt #2)
+    last error:  GitLab 503
+
+Run `chronicle mr-update --retry` to retry these against the forge.
+```
+
+When the queue is empty:
+
+```
+No pending MR/PR updates queued for this repo. ✓
+```
+
+**Reviewer deleted the markers.** If someone edits the MR/PR description in the forge UI and removes one of `<!-- chronicle-start -->` or `<!-- chronicle-end -->`, the next `chronicle mr-update` aborts with a clear error. Recovery:
+
+```bash
+chronicle mr-init
+```
+
+inserts a fresh empty marker pair into the description, preserving any author content. Then run `chronicle mr-update` again to refill the Chronicle section.
+
 **`MR description marker error: corrupted`**
 You (or a teammate) deleted one of the `<!-- chronicle-start -->` / `<!-- chronicle-end -->` markers in the GitLab UI. Restore the missing marker by editing the description (paste the marker line back) and re-run `chronicle mr-update`. Sub-step 5b's `chronicle mr-init` automates this.
 

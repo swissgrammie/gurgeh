@@ -6,7 +6,9 @@ pub mod store;
 
 pub use error::{Result, StorageError};
 pub use filter::{PromptFilter, PromptSortField, RunFilter, RunSortField, SessionFilter, SortOrder};
-pub use index::{PromptIndexEntry, RunIndexEntry, SessionIndexEntry, SqliteIndex};
+pub use index::{
+    PendingMrUpdate, PromptIndexEntry, RunIndexEntry, SessionIndexEntry, SqliteIndex,
+};
 pub use layout::{claude_project_dir_name, project_hash, StorageLayout};
 pub use store::{LocalStore, SessionStore};
 
@@ -495,6 +497,105 @@ mod tests {
             project_hash("/Users/example/code/chronicle"),
             "Users-example-code-chronicle"
         );
+    }
+
+    // ── Pending MR updates queue (Approach B sub-step 5b) ───
+
+    #[test]
+    fn pending_mr_enqueue_then_list_returns_one_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(dir.path()).unwrap();
+
+        let id = store
+            .enqueue_pending_mr_update("/repos/x", "feat/y", "gitlab", "body content")
+            .unwrap();
+        assert!(id > 0);
+
+        let pending = store.list_pending_mr_updates("/repos/x").unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].branch, "feat/y");
+        assert_eq!(pending[0].forge_backend, "gitlab");
+        assert_eq!(pending[0].description, "body content");
+        assert_eq!(pending[0].attempts, 0);
+        assert_eq!(pending[0].status, "pending");
+        assert!(pending[0].last_attempt_at.is_none());
+        assert!(pending[0].last_error.is_none());
+    }
+
+    #[test]
+    fn pending_mr_list_scopes_by_repo_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(dir.path()).unwrap();
+
+        store
+            .enqueue_pending_mr_update("/repos/a", "feat/x", "github", "a body")
+            .unwrap();
+        store
+            .enqueue_pending_mr_update("/repos/b", "feat/y", "gitlab", "b body")
+            .unwrap();
+
+        let a = store.list_pending_mr_updates("/repos/a").unwrap();
+        let b = store.list_pending_mr_updates("/repos/b").unwrap();
+        assert_eq!(a.len(), 1);
+        assert_eq!(b.len(), 1);
+        assert_eq!(a[0].forge_backend, "github");
+        assert_eq!(b[0].forge_backend, "gitlab");
+    }
+
+    #[test]
+    fn pending_mr_mark_succeeded_removes_from_pending_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(dir.path()).unwrap();
+
+        let id = store
+            .enqueue_pending_mr_update("/repos/x", "feat/y", "gitlab", "body")
+            .unwrap();
+        store.mark_pending_mr_succeeded(id).unwrap();
+
+        let pending = store.list_pending_mr_updates("/repos/x").unwrap();
+        assert!(pending.is_empty(), "succeeded entries must not appear in pending list");
+    }
+
+    #[test]
+    fn pending_mr_failed_attempt_increments_counter_and_records_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(dir.path()).unwrap();
+
+        let id = store
+            .enqueue_pending_mr_update("/repos/x", "feat/y", "gitlab", "body")
+            .unwrap();
+        store
+            .mark_pending_mr_failed_attempt(id, "GitLab 503")
+            .unwrap();
+        store
+            .mark_pending_mr_failed_attempt(id, "GitLab 504")
+            .unwrap();
+
+        let pending = store.list_pending_mr_updates("/repos/x").unwrap();
+        assert_eq!(pending.len(), 1, "still pending");
+        assert_eq!(pending[0].attempts, 2);
+        assert_eq!(pending[0].last_error.as_deref(), Some("GitLab 504"));
+        assert!(pending[0].last_attempt_at.is_some());
+    }
+
+    #[test]
+    fn pending_mr_list_orders_chronologically_by_created_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(dir.path()).unwrap();
+
+        let id_first = store
+            .enqueue_pending_mr_update("/repos/x", "feat/a", "gitlab", "first")
+            .unwrap();
+        // Sleep one millisecond to guarantee a different created_at timestamp.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let id_second = store
+            .enqueue_pending_mr_update("/repos/x", "feat/b", "gitlab", "second")
+            .unwrap();
+
+        let pending = store.list_pending_mr_updates("/repos/x").unwrap();
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[0].id, id_first);
+        assert_eq!(pending[1].id, id_second);
     }
 
     #[test]

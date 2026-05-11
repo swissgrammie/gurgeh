@@ -93,6 +93,16 @@ impl Forge {
         Ok(Forge::GitHub(GithubClient::from_env()?))
     }
 
+    /// Which backend this forge speaks. Used by the CLI to format
+    /// output ("PR #N" for GitHub, "MR !N" for GitLab) and to tag
+    /// queue entries with the right backend.
+    pub fn kind(&self) -> crate::remote::RemoteBackend {
+        match self {
+            Forge::GitHub(_) => crate::remote::RemoteBackend::GitHub,
+            Forge::GitLab(_) => crate::remote::RemoteBackend::GitLab,
+        }
+    }
+
     /// Locate an open MR/PR by its source branch.
     pub async fn locate_mr_by_branch(
         &self,

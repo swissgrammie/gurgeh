@@ -8,7 +8,9 @@ use chronicle_schema::{Prompt, ReviewStatus, Run, Session};
 
 use crate::error::{Result, StorageError};
 use crate::filter::{PromptFilter, RunFilter, SessionFilter};
-use crate::index::{PromptIndexEntry, RunIndexEntry, SessionIndexEntry, SqliteIndex};
+use crate::index::{
+    PendingMrUpdate, PromptIndexEntry, RunIndexEntry, SessionIndexEntry, SqliteIndex,
+};
 use crate::layout::{project_hash, StorageLayout};
 
 /// The SessionStore trait: CRUD for sessions and runs, batch review, index rebuild.
@@ -292,6 +294,37 @@ impl LocalStore {
             self.update_session_review_on_disk(sid, &ph, ReviewStatus::Skipped, reviewer)?;
         }
         Ok(())
+    }
+
+    // ──────────────────────────────────────────────────────────
+    // Pending MR updates queue (Approach B sub-step 5b)
+    //
+    // SQLite-backed queue for `chronicle mr-update` so transient failures
+    // (GitLab/GitHub unreachable, MR doesn't exist yet) survive process
+    // restarts. The queue is per-repo (rows tagged with repo_root).
+    // ──────────────────────────────────────────────────────────
+
+    pub fn enqueue_pending_mr_update(
+        &self,
+        repo_root: &str,
+        branch: &str,
+        backend: &str,
+        description: &str,
+    ) -> Result<i64> {
+        self.index
+            .enqueue_pending_mr_update(repo_root, branch, backend, description)
+    }
+
+    pub fn list_pending_mr_updates(&self, repo_root: &str) -> Result<Vec<PendingMrUpdate>> {
+        self.index.list_pending_mr_updates(repo_root)
+    }
+
+    pub fn mark_pending_mr_succeeded(&self, id: i64) -> Result<()> {
+        self.index.mark_pending_mr_succeeded(id)
+    }
+
+    pub fn mark_pending_mr_failed_attempt(&self, id: i64, error: &str) -> Result<()> {
+        self.index.mark_pending_mr_failed_attempt(id, error)
     }
 }
 

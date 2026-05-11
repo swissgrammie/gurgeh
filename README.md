@@ -150,6 +150,16 @@ See [docs/STARTUP.md](docs/STARTUP.md#step-4--configure-forge-credentials-only-i
 
 The description is spliced between `<!-- chronicle-start -->` and `<!-- chronicle-end -->` markers, preserving any author content outside.
 
+Three operational flags for the queue (sub-step 5b):
+
+```bash
+chronicle mr-update --status   # show what's queued for retry
+chronicle mr-update --retry    # drain the queue against the forge
+chronicle mr-init              # re-insert markers if an author manually deleted them
+```
+
+Transient failures (forge unreachable, MR/PR doesn't exist yet) auto-enqueue into a SQLite-backed queue scoped to the repo. `--retry` walks the queue and applies each entry; succeeded ones drop out, failed ones increment their attempt counter and stay pending with the last error recorded.
+
 ### CLI commands
 
 ```bash

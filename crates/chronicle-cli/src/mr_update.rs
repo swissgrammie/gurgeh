@@ -17,6 +17,11 @@
 const MARKER_START: &str = "<!-- chronicle-start: do not edit between these markers; chronicle will overwrite -->";
 const MARKER_END: &str = "<!-- chronicle-end -->";
 
+/// Public re-exports of the marker strings for sibling modules
+/// (`mr_init.rs`) that need to detect or insert them.
+pub const MARKER_START_PUB: &str = MARKER_START;
+pub const MARKER_END_PUB: &str = MARKER_END;
+
 /// Splice a Chronicle-rendered description block into an existing MR description,
 /// preserving any author content outside the markers.
 ///
@@ -88,14 +93,41 @@ pub enum MarkerError {
 /// Result of a single `chronicle mr-update` invocation.
 #[derive(Debug)]
 pub enum MrUpdateOutcome {
-    /// The MR description was patched successfully.
-    Updated { iid: u64, web_url: String },
-    /// No MR exists for the current branch yet. The user must create the MR
-    /// in GitLab manually (Chronicle doesn't auto-create), then re-run.
+    /// The MR/PR description was patched successfully. `forge` lets the CLI
+    /// format the right label ("PR #N" for GitHub, "MR !N" for GitLab).
+    Updated {
+        id: u64,
+        web_url: String,
+        forge: crate::remote::RemoteBackend,
+    },
+    /// No MR/PR exists for the current branch yet. The user must create one
+    /// in their forge (Chronicle doesn't auto-create), then re-run.
     NoMrYet { branch: String },
     /// No Chronicle-tagged commits on the current branch — there is nothing
     /// to surface in the MR description.
     NothingToUpdate,
+}
+
+impl MrUpdateOutcome {
+    /// Render a forge-aware status line for the CLI.
+    pub fn format_for_cli(&self) -> Vec<String> {
+        use crate::remote::RemoteBackend;
+        match self {
+            MrUpdateOutcome::Updated { id, web_url, forge } => match forge {
+                RemoteBackend::GitHub => vec![format!("Updated PR #{}", id), format!("  {}", web_url)],
+                RemoteBackend::GitLab => vec![format!("Updated MR !{}", id), format!("  {}", web_url)],
+            },
+            MrUpdateOutcome::NoMrYet { branch } => vec![
+                format!("No MR/PR exists for branch `{}` yet.", branch),
+                "Create one in your forge (use `-o merge_request.create` on push for GitLab, or `gh pr create --fill` for GitHub),".to_string(),
+                "then re-run `chronicle mr-update` to populate the description.".to_string(),
+            ],
+            MrUpdateOutcome::NothingToUpdate => vec![
+                "No Chronicle-tagged commits on this branch.".to_string(),
+                "Run `chronicle commit --prompt <id> --per-task` first, then re-run `chronicle mr-update`.".to_string(),
+            ],
+        }
+    }
 }
 
 /// Errors that abort `run_mr_update`.
@@ -177,7 +209,19 @@ pub async fn run_mr_update(
     let mr = forge.locate_mr_by_branch(&branch).await?;
     let mr = match mr {
         Some(mr) => mr,
-        None => return Ok(MrUpdateOutcome::NoMrYet { branch }),
+        None => {
+            // No MR yet — queue the description so a future `--retry` (after
+            // the user creates the MR in their forge) picks it up. Skip if
+            // a pending entry for this branch already exists.
+            let _ = enqueue_if_absent(
+                store,
+                repo_path,
+                &branch,
+                forge.kind(),
+                &chronicle_block,
+            );
+            return Ok(MrUpdateOutcome::NoMrYet { branch });
+        }
     };
 
     // 4. Fetch existing description, splice, patch.
@@ -189,8 +233,9 @@ pub async fn run_mr_update(
         .await
     {
         Ok(()) => Ok(MrUpdateOutcome::Updated {
-            iid: mr.id,
+            id: mr.id,
             web_url: mr.web_url,
+            forge: forge.kind(),
         }),
         Err(crate::forge::ForgeError::ETagMismatch { latest_body }) => {
             // 5. Concurrent edit: refetch happened inside the forge client,
@@ -198,12 +243,244 @@ pub async fn run_mr_update(
             let merged_again = splice_into_markers(&latest_body, &chronicle_block)?;
             forge.patch_description(mr.id, &merged_again, None).await?;
             Ok(MrUpdateOutcome::Updated {
-                iid: mr.id,
+                id: mr.id,
                 web_url: mr.web_url,
+                forge: forge.kind(),
             })
+        }
+        Err(crate::forge::ForgeError::Network(msg)) => {
+            // Transient: queue for retry. Don't enqueue on Unauthorized,
+            // NotFound, or Marker errors — those need user action.
+            let _ = enqueue_if_absent(
+                store,
+                repo_path,
+                &branch,
+                forge.kind(),
+                &chronicle_block,
+            );
+            Err(MrUpdateError::Forge(crate::forge::ForgeError::Network(msg)))
         }
         Err(e) => Err(MrUpdateError::Forge(e)),
     }
+}
+
+// ─────────────────────────────────────────────────────────────
+// --status: format the pending queue for human reading
+// ─────────────────────────────────────────────────────────────
+
+/// Render the queue as a small text table. Empty input returns a single
+/// friendly line so `chronicle mr-update --status` always says something.
+pub fn format_pending_queue(
+    entries: &[chronicle_storage::PendingMrUpdate],
+) -> String {
+    if entries.is_empty() {
+        return "No pending MR/PR updates queued for this repo. ✓".to_string();
+    }
+    let mut out = String::new();
+    out.push_str(&format!(
+        "{} pending MR/PR update{}:\n",
+        entries.len(),
+        if entries.len() == 1 { "" } else { "s" }
+    ));
+    out.push_str("\n");
+    for e in entries {
+        let label = match e.forge_backend.as_str() {
+            "github" => "PR",
+            _ => "MR",
+        };
+        out.push_str(&format!("  {} on branch `{}`\n", label, e.branch));
+        out.push_str(&format!("    created at:  {}\n", e.created_at));
+        if let Some(ref t) = e.last_attempt_at {
+            out.push_str(&format!("    last try:    {} (attempt #{})\n", t, e.attempts));
+        }
+        if let Some(ref err) = e.last_error {
+            // Truncate long errors to keep the table readable.
+            let truncated = if err.len() > 120 {
+                format!("{}...", &err[..117])
+            } else {
+                err.clone()
+            };
+            out.push_str(&format!("    last error:  {}\n", truncated));
+        }
+        out.push_str("\n");
+    }
+    out.push_str(
+        "Run `chronicle mr-update --retry` to retry these against the forge.\n",
+    );
+    out
+}
+
+// ─────────────────────────────────────────────────────────────
+// --retry: drain the queue
+// ─────────────────────────────────────────────────────────────
+
+#[derive(Debug)]
+pub struct RetryReport {
+    pub outcomes: Vec<RetryOutcome>,
+}
+
+#[derive(Debug)]
+pub struct RetryOutcome {
+    pub branch: String,
+    pub result: RetryResult,
+}
+
+#[derive(Debug)]
+pub enum RetryResult {
+    Succeeded {
+        id: u64,
+        web_url: String,
+        forge: crate::remote::RemoteBackend,
+    },
+    StillNoMr,
+    Failed(String),
+}
+
+impl RetryReport {
+    pub fn format_for_cli(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        if self.outcomes.is_empty() {
+            lines.push("No pending MR/PR updates to retry. ✓".to_string());
+            return lines;
+        }
+        let mut succeeded = 0;
+        let mut still_no_mr = 0;
+        let mut failed = 0;
+        for o in &self.outcomes {
+            match &o.result {
+                RetryResult::Succeeded { id, web_url, forge } => {
+                    let label = match forge {
+                        crate::remote::RemoteBackend::GitHub => format!("PR #{}", id),
+                        crate::remote::RemoteBackend::GitLab => format!("MR !{}", id),
+                    };
+                    lines.push(format!("✓ {} on branch `{}` → {}", label, o.branch, web_url));
+                    succeeded += 1;
+                }
+                RetryResult::StillNoMr => {
+                    lines.push(format!(
+                        "… branch `{}` still has no MR/PR. Create one in your forge and re-run.",
+                        o.branch
+                    ));
+                    still_no_mr += 1;
+                }
+                RetryResult::Failed(err) => {
+                    lines.push(format!("✗ branch `{}` failed: {}", o.branch, err));
+                    failed += 1;
+                }
+            }
+        }
+        lines.push(format!(
+            "\n{} succeeded, {} waiting for MR/PR creation, {} failed.",
+            succeeded, still_no_mr, failed
+        ));
+        lines
+    }
+}
+
+/// Drain the pending MR-update queue for `repo_path` against `forge`.
+///
+/// For each pending entry whose branch is found on the forge, this fetches
+/// the current description, splices the queued Chronicle block in via
+/// `splice_into_markers`, and PATCHes back. On success the row is removed
+/// from the pending list. On failure the attempt count is incremented and
+/// the row stays pending.
+pub async fn retry_pending(
+    repo_path: &str,
+    forge: &crate::forge::Forge,
+    store: &chronicle_storage::LocalStore,
+) -> Result<RetryReport, MrUpdateError> {
+    let pending = store
+        .list_pending_mr_updates(repo_path)
+        .map_err(|e| MrUpdateError::Storage(e.to_string()))?;
+
+    let mut outcomes = Vec::with_capacity(pending.len());
+    for entry in pending {
+        // Only retry entries that match the forge we have configured. If
+        // someone enqueued a `gitlab` row but we're now configured for
+        // `github` (or vice versa), skip it — that's the user's mistake to
+        // fix via `.chronicle/config.toml`.
+        if entry.forge_backend != forge.kind().as_str() {
+            outcomes.push(RetryOutcome {
+                branch: entry.branch.clone(),
+                result: RetryResult::Failed(format!(
+                    "queued for `{}` backend but this repo is now configured for `{}`",
+                    entry.forge_backend,
+                    forge.kind().as_str()
+                )),
+            });
+            let _ = store.mark_pending_mr_failed_attempt(
+                entry.id,
+                "forge backend mismatch",
+            );
+            continue;
+        }
+
+        match retry_single_entry(&entry, forge).await {
+            Ok(result) => {
+                if matches!(result, RetryResult::Succeeded { .. }) {
+                    let _ = store.mark_pending_mr_succeeded(entry.id);
+                } else if matches!(result, RetryResult::StillNoMr) {
+                    let _ = store
+                        .mark_pending_mr_failed_attempt(entry.id, "still no MR for branch");
+                }
+                outcomes.push(RetryOutcome {
+                    branch: entry.branch.clone(),
+                    result,
+                });
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                let _ = store.mark_pending_mr_failed_attempt(entry.id, &msg);
+                outcomes.push(RetryOutcome {
+                    branch: entry.branch.clone(),
+                    result: RetryResult::Failed(msg),
+                });
+            }
+        }
+    }
+
+    Ok(RetryReport { outcomes })
+}
+
+async fn retry_single_entry(
+    entry: &chronicle_storage::PendingMrUpdate,
+    forge: &crate::forge::Forge,
+) -> Result<RetryResult, MrUpdateError> {
+    let mr = forge.locate_mr_by_branch(&entry.branch).await?;
+    let mr = match mr {
+        Some(m) => m,
+        None => return Ok(RetryResult::StillNoMr),
+    };
+    let existing = forge.fetch_description(mr.id).await?;
+    let merged = splice_into_markers(&existing.body, &entry.description)?;
+    forge
+        .patch_description(mr.id, &merged, existing.etag.as_deref())
+        .await?;
+    Ok(RetryResult::Succeeded {
+        id: mr.id,
+        web_url: mr.web_url,
+        forge: forge.kind(),
+    })
+}
+
+/// Enqueue a pending MR update unless one already exists for this
+/// (repo_root, branch) pair. Best-effort — errors are swallowed because
+/// queue persistence is a convenience, not a correctness boundary.
+fn enqueue_if_absent(
+    store: &chronicle_storage::LocalStore,
+    repo_path: &str,
+    branch: &str,
+    forge: crate::remote::RemoteBackend,
+    description: &str,
+) {
+    let existing = match store.list_pending_mr_updates(repo_path) {
+        Ok(v) => v,
+        Err(_) => return,
+    };
+    if existing.iter().any(|p| p.branch == branch) {
+        return;
+    }
+    let _ = store.enqueue_pending_mr_update(repo_path, branch, forge.as_str(), description);
 }
 
 #[cfg(test)]
@@ -287,6 +564,53 @@ mod tests {
         let first = splice_into_markers("Author intro.", block()).unwrap();
         let second = splice_into_markers(&first, block()).unwrap();
         assert_eq!(first, second);
+    }
+
+    // ─────────── MrUpdateOutcome::format_for_cli ───────────
+
+    #[test]
+    fn outcome_format_updated_github_says_pr_hash() {
+        let out = MrUpdateOutcome::Updated {
+            id: 17,
+            web_url: "https://github.com/h/c/pull/17".to_string(),
+            forge: crate::remote::RemoteBackend::GitHub,
+        };
+        let lines = out.format_for_cli();
+        assert_eq!(lines[0], "Updated PR #17");
+        assert!(lines[1].contains("github.com"));
+    }
+
+    #[test]
+    fn outcome_format_updated_gitlab_says_mr_bang() {
+        let out = MrUpdateOutcome::Updated {
+            id: 42,
+            web_url: "https://gitlab.example/g/r/-/merge_requests/42".to_string(),
+            forge: crate::remote::RemoteBackend::GitLab,
+        };
+        let lines = out.format_for_cli();
+        assert_eq!(lines[0], "Updated MR !42");
+        assert!(lines[1].contains("merge_requests/42"));
+    }
+
+    #[test]
+    fn outcome_format_no_mr_yet_is_friendly() {
+        let out = MrUpdateOutcome::NoMrYet {
+            branch: "feat/x".to_string(),
+        };
+        let lines = out.format_for_cli();
+        assert!(lines[0].contains("feat/x"));
+        // Should mention both forges' creation paths in the helpful prose.
+        let all = lines.join("\n");
+        assert!(all.contains("merge_request.create"));
+        assert!(all.contains("gh pr create"));
+    }
+
+    #[test]
+    fn outcome_format_nothing_to_update_points_at_chronicle_commit() {
+        let out = MrUpdateOutcome::NothingToUpdate;
+        let lines = out.format_for_cli();
+        let all = lines.join("\n");
+        assert!(all.contains("chronicle commit"));
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -528,12 +852,299 @@ mod tests {
             .expect("run_mr_update should succeed");
 
         match outcome {
-            MrUpdateOutcome::Updated { iid, web_url } => {
-                assert_eq!(iid, 7);
+            MrUpdateOutcome::Updated { id, web_url, forge } => {
+                assert_eq!(id, 7);
                 assert!(web_url.contains("merge_requests/7"));
+                assert_eq!(forge, crate::remote::RemoteBackend::GitLab);
             }
             other => panic!("expected Updated, got {:?}", other),
         }
+    }
+
+    // ─── Polish 5: format_pending_queue ──────────────────────
+
+    #[test]
+    fn format_pending_queue_empty_is_friendly() {
+        let s = format_pending_queue(&[]);
+        assert!(s.contains("No pending"));
+        assert!(s.contains("✓"));
+    }
+
+    #[test]
+    fn format_pending_queue_one_entry_shows_branch_and_label() {
+        let e = chronicle_storage::PendingMrUpdate {
+            id: 1,
+            repo_root: "/x".to_string(),
+            branch: "feat/y".to_string(),
+            forge_backend: "github".to_string(),
+            description: "body".to_string(),
+            created_at: "2026-05-11T10:00:00Z".to_string(),
+            last_attempt_at: None,
+            attempts: 0,
+            last_error: None,
+            status: "pending".to_string(),
+        };
+        let s = format_pending_queue(&[e]);
+        assert!(s.contains("1 pending"));
+        assert!(s.contains("PR on branch `feat/y`"));
+        assert!(s.contains("--retry"));
+    }
+
+    #[test]
+    fn format_pending_queue_with_failed_attempts_shows_count_and_truncated_error() {
+        let e = chronicle_storage::PendingMrUpdate {
+            id: 1,
+            repo_root: "/x".to_string(),
+            branch: "feat/y".to_string(),
+            forge_backend: "gitlab".to_string(),
+            description: "body".to_string(),
+            created_at: "2026-05-11T10:00:00Z".to_string(),
+            last_attempt_at: Some("2026-05-11T11:00:00Z".to_string()),
+            attempts: 3,
+            last_error: Some("x".repeat(200)),
+            status: "pending".to_string(),
+        };
+        let s = format_pending_queue(&[e]);
+        assert!(s.contains("attempt #3"));
+        assert!(s.contains("MR on branch `feat/y`"));
+        // Truncated to 120 chars + "..." (so 123 max in the error line).
+        let error_line = s.lines().find(|l| l.contains("last error:")).unwrap();
+        assert!(error_line.contains("..."));
+    }
+
+    // ─── Polish 6: retry_pending ──────────────────────────────
+
+    #[tokio::test]
+    async fn retry_pending_empty_queue_returns_empty_report() {
+        let repo = init_git_repo_with_branch("feat/no-queue");
+        let (_dir, store) = make_store();
+        let server = MockServer::start().await;
+        let forge = make_gitlab_forge(&server);
+        let report = retry_pending(repo.path().to_str().unwrap(), &forge, &store)
+            .await
+            .unwrap();
+        assert!(report.outcomes.is_empty());
+        let lines = report.format_for_cli();
+        assert!(lines[0].contains("No pending"));
+    }
+
+    #[tokio::test]
+    async fn retry_pending_drains_queue_on_success() {
+        let repo = init_git_repo_with_branch("feat/will-succeed");
+        let (_dir, store) = make_store();
+        let repo_path = repo.path().to_str().unwrap();
+
+        // Pre-enqueue a pending update as though a previous mr-update had
+        // hit NoMrYet.
+        store
+            .enqueue_pending_mr_update(
+                repo_path,
+                "feat/will-succeed",
+                "gitlab",
+                "queued chronicle block",
+            )
+            .unwrap();
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/api/v4/projects/42/merge_requests$"))
+            .and(query_param("source_branch", "feat/will-succeed"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"[{"iid":21,"title":"x","state":"opened","source_branch":"feat/will-succeed","target_branch":"main","web_url":"https://gitlab.example/-/merge_requests/21"}]"#,
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/api/v4/projects/42/merge_requests/21$"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"description":""}"#))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path_regex(r"^/api/v4/projects/42/merge_requests/21$"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"description":"ok"}"#))
+            .mount(&server)
+            .await;
+
+        let forge = make_gitlab_forge(&server);
+        let report = retry_pending(repo_path, &forge, &store).await.unwrap();
+        assert_eq!(report.outcomes.len(), 1);
+        match &report.outcomes[0].result {
+            RetryResult::Succeeded { id, .. } => assert_eq!(*id, 21),
+            other => panic!("expected Succeeded, got {:?}", other),
+        }
+        // Queue is now empty.
+        let pending = store.list_pending_mr_updates(repo_path).unwrap();
+        assert!(pending.is_empty());
+    }
+
+    #[tokio::test]
+    async fn retry_pending_still_no_mr_increments_attempts_keeps_pending() {
+        let repo = init_git_repo_with_branch("feat/still-no-mr");
+        let (_dir, store) = make_store();
+        let repo_path = repo.path().to_str().unwrap();
+
+        store
+            .enqueue_pending_mr_update(repo_path, "feat/still-no-mr", "gitlab", "body")
+            .unwrap();
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/api/v4/projects/42/merge_requests$"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+            .mount(&server)
+            .await;
+
+        let forge = make_gitlab_forge(&server);
+        let report = retry_pending(repo_path, &forge, &store).await.unwrap();
+        assert!(matches!(
+            report.outcomes[0].result,
+            RetryResult::StillNoMr
+        ));
+
+        // Entry still pending, attempt count incremented.
+        let pending = store.list_pending_mr_updates(repo_path).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].attempts, 1);
+        assert!(pending[0].last_error.is_some());
+    }
+
+    #[tokio::test]
+    async fn retry_pending_backend_mismatch_fails_loudly() {
+        let repo = init_git_repo_with_branch("feat/wrong-backend");
+        let (_dir, store) = make_store();
+        let repo_path = repo.path().to_str().unwrap();
+
+        // Queued for github but we're going to retry with a gitlab forge.
+        store
+            .enqueue_pending_mr_update(repo_path, "feat/wrong-backend", "github", "body")
+            .unwrap();
+
+        let server = MockServer::start().await;
+        let forge = make_gitlab_forge(&server);
+        let report = retry_pending(repo_path, &forge, &store).await.unwrap();
+        match &report.outcomes[0].result {
+            RetryResult::Failed(msg) => {
+                assert!(msg.contains("backend"));
+            }
+            other => panic!("expected Failed(backend), got {:?}", other),
+        }
+    }
+
+    // ─── Polish 4: auto-enqueue on failure ──────────────────
+
+    #[tokio::test]
+    async fn mr_update_no_mr_enqueues_pending_for_retry() {
+        let repo = init_git_repo_with_branch("feat/enqueue-test");
+        let (_store_dir, store) = make_store();
+
+        let prompt = make_prompt(repo.path().to_str().unwrap(), "implement thing");
+        let prompt_id = prompt.id;
+        store.save_prompt(&prompt).expect("save");
+        commit_with_chronicle_trailer(repo.path(), "feat: thing", prompt_id);
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/api/v4/projects/42/merge_requests$"))
+            .and(query_param("source_branch", "feat/enqueue-test"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+            .mount(&server)
+            .await;
+
+        let forge = make_gitlab_forge(&server);
+        let outcome = run_mr_update(repo.path().to_str().unwrap(), &forge, &store)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, MrUpdateOutcome::NoMrYet { .. }));
+
+        let pending = store
+            .list_pending_mr_updates(repo.path().to_str().unwrap())
+            .unwrap();
+        assert_eq!(pending.len(), 1, "NoMrYet must enqueue for later --retry");
+        assert_eq!(pending[0].branch, "feat/enqueue-test");
+        assert_eq!(pending[0].forge_backend, "gitlab");
+    }
+
+    #[tokio::test]
+    async fn mr_update_no_mr_twice_does_not_create_duplicate_pending_entries() {
+        // Running `chronicle mr-update` twice on a branch with no MR yet
+        // should leave exactly one pending entry, not two.
+        let repo = init_git_repo_with_branch("feat/dedupe-test");
+        let (_store_dir, store) = make_store();
+
+        let prompt = make_prompt(repo.path().to_str().unwrap(), "thing");
+        let prompt_id = prompt.id;
+        store.save_prompt(&prompt).unwrap();
+        commit_with_chronicle_trailer(repo.path(), "feat: thing", prompt_id);
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/api/v4/projects/42/merge_requests$"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+            .mount(&server)
+            .await;
+
+        let forge = make_gitlab_forge(&server);
+        let _ = run_mr_update(repo.path().to_str().unwrap(), &forge, &store)
+            .await
+            .unwrap();
+        let _ = run_mr_update(repo.path().to_str().unwrap(), &forge, &store)
+            .await
+            .unwrap();
+
+        let pending = store
+            .list_pending_mr_updates(repo.path().to_str().unwrap())
+            .unwrap();
+        assert_eq!(pending.len(), 1, "dedupe must skip second enqueue");
+    }
+
+    #[tokio::test]
+    async fn mr_update_marker_corrupted_does_not_enqueue() {
+        // Marker errors require user action (run `chronicle mr-init`),
+        // so they MUST NOT enqueue — that would create false positives in
+        // --status and trigger pointless retries.
+        let repo = init_git_repo_with_branch("feat/no-enqueue-on-corrupt");
+        let (_store_dir, store) = make_store();
+
+        let prompt = make_prompt(repo.path().to_str().unwrap(), "thing");
+        let prompt_id = prompt.id;
+        store.save_prompt(&prompt).unwrap();
+        commit_with_chronicle_trailer(repo.path(), "feat: thing", prompt_id);
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/api/v4/projects/42/merge_requests$"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"[{"iid":4,"title":"x","state":"opened","source_branch":"feat/no-enqueue-on-corrupt","target_branch":"main","web_url":"https://gitlab.example/-/merge_requests/4"}]"#,
+            ))
+            .mount(&server)
+            .await;
+        let corrupted = format!(
+            "intro\n\n{}\n\nstale (no end marker)",
+            super::MARKER_START
+        );
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/api/v4/projects/42/merge_requests/4$"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+                r#"{{"description":"{}"}}"#,
+                corrupted.replace('\n', "\\n").replace('"', "\\\"")
+            )))
+            .mount(&server)
+            .await;
+
+        let forge = make_gitlab_forge(&server);
+        let result = run_mr_update(repo.path().to_str().unwrap(), &forge, &store).await;
+        assert!(matches!(
+            result,
+            Err(MrUpdateError::Marker(MarkerError::Corrupted))
+        ));
+
+        let pending = store
+            .list_pending_mr_updates(repo.path().to_str().unwrap())
+            .unwrap();
+        assert!(
+            pending.is_empty(),
+            "Marker errors must NOT enqueue (user action required)"
+        );
     }
 
     #[tokio::test]
