@@ -5,8 +5,11 @@
 //! `chronicle commit` without spawning the full CLI process.
 
 pub mod commit;
+pub mod forge;
+pub mod github;
 pub mod gitlab;
 pub mod mr_update;
+pub mod remote;
 pub mod review;
 pub mod server;
 

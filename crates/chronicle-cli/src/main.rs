@@ -88,7 +88,7 @@ enum Commands {
         #[arg(long)]
         no_open: bool,
     },
-    /// Push the Chronicle-rendered MR description into the GitLab MR for the current branch
+    /// Push the Chronicle-rendered intent into the PR (GitHub) or MR (GitLab) description for the current branch
     MrUpdate,
     /// Print version info
     Version,
@@ -557,13 +557,39 @@ fn cmd_serve(port: u16, all: bool, no_open: bool) -> Result<(), Box<dyn std::err
 }
 
 fn cmd_mr_update() -> Result<(), Box<dyn std::error::Error>> {
+    use chronicle_cli::forge::Forge;
+    use chronicle_cli::remote::{
+        resolve_backend, write_repo_config, RemoteBackend, ResolveError,
+    };
+
     let store = open_store()?;
     let repo_path = cwd_project_path()?;
-    let client = chronicle_cli::gitlab::GitlabClient::from_env()?;
+
+    // 1. Figure out which forge backend to use.
+    let backend = match resolve_backend(&repo_path) {
+        Ok(b) => b,
+        Err(ResolveError::Ambiguous(reason)) => {
+            // Local-only repo OR unrecognized remote: prompt the user.
+            let chosen = prompt_user_for_backend(&reason)?;
+            write_repo_config(&repo_path, chosen)?;
+            println!(
+                "Saved backend choice to {}/.chronicle/config.toml",
+                &repo_path
+            );
+            chosen
+        }
+        Err(e) => return Err(format!("backend resolution failed: {}", e).into()),
+    };
+
+    // 2. Build the forge from env vars matching the chosen backend.
+    let forge = match backend {
+        RemoteBackend::GitHub => Forge::github_from_env()?,
+        RemoteBackend::GitLab => Forge::gitlab_from_env()?,
+    };
 
     let rt = tokio::runtime::Runtime::new()?;
     let outcome =
-        rt.block_on(chronicle_cli::mr_update::run_mr_update(&repo_path, &client, &store))?;
+        rt.block_on(chronicle_cli::mr_update::run_mr_update(&repo_path, &forge, &store))?;
 
     match outcome {
         chronicle_cli::mr_update::MrUpdateOutcome::Updated { iid, web_url } => {
@@ -620,6 +646,49 @@ fn cmd_review(port: u16, all: bool, no_open: bool) -> Result<(), Box<dyn std::er
 
         server::run_server(&addr, project_path).await
     })
+}
+
+/// Interactive prompt asking the user which forge to use for this repo.
+/// Called when `resolve_backend` can't decide automatically (local-only
+/// repo or unrecognized remote host).
+fn prompt_user_for_backend(
+    reason: &chronicle_cli::remote::AmbiguousReason,
+) -> Result<chronicle_cli::remote::RemoteBackend, Box<dyn std::error::Error>> {
+    use chronicle_cli::remote::{AmbiguousReason, RemoteBackend};
+    use std::io::{BufRead, Write};
+
+    match reason {
+        AmbiguousReason::NoRemote => {
+            eprintln!("This repo has no `origin` remote, so Chronicle can't auto-detect");
+            eprintln!("the forge backend. Which forge would you like Chronicle to target?");
+        }
+        AmbiguousReason::UnrecognizedRemote { url } => {
+            eprintln!(
+                "Chronicle didn't recognize the `origin` remote `{}` as GitHub or GitLab.",
+                url
+            );
+            eprintln!("Which forge would you like Chronicle to target?");
+        }
+    }
+
+    let stdin = std::io::stdin();
+    let mut lines = stdin.lock().lines();
+    loop {
+        eprint!("Type `github` or `gitlab`: ");
+        std::io::stderr().flush().ok();
+        let line = match lines.next() {
+            Some(Ok(l)) => l,
+            _ => return Err("aborted: could not read from stdin".into()),
+        };
+        match line.trim().to_ascii_lowercase().as_str() {
+            "github" | "gh" => return Ok(RemoteBackend::GitHub),
+            "gitlab" | "gl" => return Ok(RemoteBackend::GitLab),
+            other => eprintln!(
+                "Unrecognized choice `{}`. Type `github` or `gitlab`.",
+                other
+            ),
+        }
+    }
 }
 
 fn open_browser(url: &str) -> Result<(), Box<dyn std::error::Error>> {

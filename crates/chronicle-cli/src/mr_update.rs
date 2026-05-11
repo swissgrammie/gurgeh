@@ -107,8 +107,8 @@ pub enum MrUpdateError {
     #[error("storage error: {0}")]
     Storage(String),
 
-    #[error("GitLab API error: {0}")]
-    Gitlab(#[from] crate::gitlab::GitlabError),
+    #[error("forge API error: {0}")]
+    Forge(#[from] crate::forge::ForgeError),
 
     #[error("MR description marker error: {0}")]
     Marker(#[from] MarkerError),
@@ -141,7 +141,7 @@ pub enum MrUpdateError {
 ///    `If-Match` header to win the second round.
 pub async fn run_mr_update(
     repo_path: &str,
-    client: &crate::gitlab::GitlabClient,
+    forge: &crate::forge::Forge,
     store: &chronicle_storage::LocalStore,
 ) -> Result<MrUpdateOutcome, MrUpdateError> {
     use chronicle_reader::scope;
@@ -172,39 +172,37 @@ pub async fn run_mr_update(
     let chronicle_block =
         crate::review::render_mr_description(&review_prompts, chrono::Utc::now());
 
-    // 3. Locate the MR.
+    // 3. Locate the MR / PR via the forge.
     let branch = scope::current_branch(repo_path).ok_or(MrUpdateError::DetachedHead)?;
-    let mr = client.locate_mr_by_branch(&branch).await?;
+    let mr = forge.locate_mr_by_branch(&branch).await?;
     let mr = match mr {
         Some(mr) => mr,
         None => return Ok(MrUpdateOutcome::NoMrYet { branch }),
     };
 
     // 4. Fetch existing description, splice, patch.
-    let existing = client.fetch_mr_description(mr.iid).await?;
-    let merged = splice_into_markers(&existing.description, &chronicle_block)?;
+    let existing = forge.fetch_description(mr.id).await?;
+    let merged = splice_into_markers(&existing.body, &chronicle_block)?;
 
-    match client
-        .patch_mr_description(mr.iid, &merged, existing.etag.as_deref())
+    match forge
+        .patch_description(mr.id, &merged, existing.etag.as_deref())
         .await
     {
         Ok(()) => Ok(MrUpdateOutcome::Updated {
-            iid: mr.iid,
+            iid: mr.id,
             web_url: mr.web_url,
         }),
-        Err(crate::gitlab::GitlabError::ETagMismatch { latest_description }) => {
-            // 5. Concurrent edit: refetch happened inside the client, splice
-            //    into the latest, and patch again without an If-Match header.
-            let merged_again = splice_into_markers(&latest_description, &chronicle_block)?;
-            client
-                .patch_mr_description(mr.iid, &merged_again, None)
-                .await?;
+        Err(crate::forge::ForgeError::ETagMismatch { latest_body }) => {
+            // 5. Concurrent edit: refetch happened inside the forge client,
+            //    splice into the latest body, patch again without If-Match.
+            let merged_again = splice_into_markers(&latest_body, &chronicle_block)?;
+            forge.patch_description(mr.id, &merged_again, None).await?;
             Ok(MrUpdateOutcome::Updated {
-                iid: mr.iid,
+                iid: mr.id,
                 web_url: mr.web_url,
             })
         }
-        Err(e) => Err(MrUpdateError::Gitlab(e)),
+        Err(e) => Err(MrUpdateError::Forge(e)),
     }
 }
 
@@ -425,6 +423,10 @@ mod tests {
         GitlabClient::new(server.uri(), "test-token-glpat".to_string(), 42).expect("client")
     }
 
+    fn make_gitlab_forge(server: &MockServer) -> crate::forge::Forge {
+        crate::forge::Forge::GitLab(make_gitlab_client(server))
+    }
+
     // ─────────── tests ───────────
 
     #[tokio::test]
@@ -433,7 +435,7 @@ mod tests {
         let repo = init_git_repo_with_branch("feat/no-chronicle");
         let (_store_dir, store) = make_store();
         let server = MockServer::start().await;
-        let client = make_gitlab_client(&server);
+        let client = make_gitlab_forge(&server);
 
         let outcome = run_mr_update(repo.path().to_str().unwrap(), &client, &store)
             .await
@@ -466,7 +468,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let client = make_gitlab_client(&server);
+        let client = make_gitlab_forge(&server);
         let outcome = run_mr_update(repo.path().to_str().unwrap(), &client, &store)
             .await
             .expect("run_mr_update should succeed");
@@ -520,7 +522,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let client = make_gitlab_client(&server);
+        let client = make_gitlab_forge(&server);
         let outcome = run_mr_update(repo.path().to_str().unwrap(), &client, &store)
             .await
             .expect("run_mr_update should succeed");
@@ -569,7 +571,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let client = make_gitlab_client(&server);
+        let client = make_gitlab_forge(&server);
         let result = run_mr_update(repo.path().to_str().unwrap(), &client, &store).await;
 
         match result {
