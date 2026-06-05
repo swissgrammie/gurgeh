@@ -1,10 +1,10 @@
 # Session Schema
 
-> The canonical data format for Chronicle Sessions, Runs, Prompts, and Tasks.
+> The canonical data format for Gurgeh Sessions, Runs, Prompts, and Tasks.
 
 ## Overview
 
-Chronicle has four core units:
+Gurgeh has four core units:
 
 - **Session** — one Claude Code conversation (one JSONL file). The raw material.
 - **Run** — a group of related Sessions (v1, retained for backward compatibility).
@@ -23,7 +23,7 @@ None. This is the dependency root.
 
 ## Crate
 
-`crates/chronicle-schema`
+`crates/gurgeh-schema`
 
 ## Rust Structures
 
@@ -226,7 +226,7 @@ pub struct PromptStats {
     pub total_tokens_out: u64,
 }
 
-/// A reference to a git commit created by `chronicle commit`.
+/// A reference to a git commit created by `gurgeh commit`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GitCommitRef {
     pub sha: String,
@@ -260,7 +260,7 @@ pub enum TaskStatus {
 // SESSION — the raw material
 // ═══════════════════════════════════════════════════════════
 
-/// A Chronicle Session — one Claude Code conversation.
+/// A Gurgeh Session — one Claude Code conversation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
     pub id: Uuid,
@@ -544,13 +544,13 @@ uuid = { version = "1", features = ["v4", "serde"] }
 
 ## Prompt Detection Logic (v2)
 
-The reader groups Sessions into Prompts (see `crates/chronicle-reader/src/prompts.rs`):
+The reader groups Sessions into Prompts (see `crates/gurgeh-reader/src/prompts.rs`):
 
 1. **Ralph detection:** Sessions with `is_ralph_iteration=true`, same first user message, consecutive timestamps (gap < 10 min). → `PromptType::RalphLoop { iteration_count }`.
 2. **Agent Team detection:** Sessions with matching `AgentTeamInfo` (shared lead_session_id). → `PromptType::AgentTeam`.
 3. **Interactive (default):** Any session not grouped above. → `PromptType::Interactive`, one session per prompt.
 
-After grouping, the reader extracts Tasks from the conversation (see `crates/chronicle-reader/src/tasks.rs`):
+After grouping, the reader extracts Tasks from the conversation (see `crates/gurgeh-reader/src/tasks.rs`):
 
 1. **TodoWrite/TaskCreate tool calls** — Strongest signal. Each todo item = a Task.
 2. **Numbered plans** — "1. Do X\n2. Do Y" in assistant messages.

@@ -219,71 +219,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "613afe47fcd5fac7ccf1db93babcb082c5994d996f20b8b159f2ad1658eb5724"
 
 [[package]]
-name = "chronicle-app"
-version = "0.1.0"
-
-[[package]]
-name = "chronicle-cli"
-version = "0.1.0"
-dependencies = [
- "axum",
- "chronicle-app",
- "chronicle-reader",
- "chronicle-schema",
- "chronicle-storage",
- "chrono",
- "clap",
- "reqwest",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
- "toml",
- "tower-http",
- "uuid",
- "wiremock",
-]
-
-[[package]]
-name = "chronicle-reader"
-version = "0.1.0"
-dependencies = [
- "chronicle-schema",
- "chrono",
- "globset",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "uuid",
-]
-
-[[package]]
-name = "chronicle-schema"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "chronicle-storage"
-version = "0.1.0"
-dependencies = [
- "chronicle-schema",
- "chrono",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "uuid",
-]
-
-[[package]]
 name = "chrono"
 version = "0.4.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -578,6 +513,71 @@ dependencies = [
  "log",
  "regex-automata",
  "regex-syntax",
+]
+
+[[package]]
+name = "gurgeh-app"
+version = "0.1.0"
+
+[[package]]
+name = "gurgeh-cli"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "clap",
+ "gurgeh-app",
+ "gurgeh-reader",
+ "gurgeh-schema",
+ "gurgeh-storage",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml",
+ "tower-http",
+ "uuid",
+ "wiremock",
+]
+
+[[package]]
+name = "gurgeh-reader"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "globset",
+ "gurgeh-schema",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
+name = "gurgeh-schema"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "gurgeh-storage"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "gurgeh-schema",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]

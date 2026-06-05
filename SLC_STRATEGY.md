@@ -1,4 +1,4 @@
-# Chronicle — SLC Strategy
+# Gurgeh — SLC Strategy
 
 > Based on Jason Cohen's SLC model: https://longform.asmartbear.com/slc/
 >
@@ -13,16 +13,16 @@ The previous plan had 3 phases before a usable product existed:
 - Phase 2 (weeks 3-6): Review interface
 - Phase 3 (weeks 6-12): AI pipeline
 
-Nobody gets to use Chronicle until week 6 at the earliest, week 12 for the "full" product. That's MVP thinking — build all the infrastructure, then deliver value. It treats the AI pipeline as v1-critical, which means the product requires LLM API keys, has variable costs from day one, and can't work offline.
+Nobody gets to use Gurgeh until week 6 at the earliest, week 12 for the "full" product. That's MVP thinking — build all the infrastructure, then deliver value. It treats the AI pipeline as v1-critical, which means the product requires LLM API keys, has variable costs from day one, and can't work offline.
 
-The SLC reframe: **Chronicle v1 has zero AI, zero cloud, zero API keys. It reads your existing data and shows it beautifully. That's the complete product.**
+The SLC reframe: **Gurgeh v1 has zero AI, zero cloud, zero API keys. It reads your existing data and shows it beautifully. That's the complete product.**
 
-## Chronicle SLC: what it is
+## Gurgeh SLC: what it is
 
 Two commands:
 ```bash
-chronicle ingest    # reads ~/.claude/projects/ JSONL files + jj history
-chronicle serve     # opens the review interface in your browser
+gurgeh ingest    # reads ~/.claude/projects/ JSONL files + jj history
+gurgeh serve     # opens the review interface in your browser
 ```
 
 That's it. No API keys. No configuration file. No cloud account. No sign-up. Works offline. Reads data that already exists on your disk.
@@ -33,22 +33,22 @@ That's it. No API keys. No configuration file. No cloud account. No sign-up. Wor
 - Two commands to get started
 - Reads existing Claude Code JSONL sessions (no capture infrastructure to install)
 - Reads existing jj commit history (no hooks to configure — though your hooks make it better)
-- Local-only: JSON files + SQLite index in ~/.chronicle/
+- Local-only: JSON files + SQLite index in ~/.gurgeh/
 - No external dependencies at runtime
 
 ### Lovable
 
-The love comes from Chronicle's unique data, presented through a thoughtful interface:
+The love comes from Gurgeh's unique data, presented through a thoughtful interface:
 
 **The jj timeline view.** No other tool shows you the agent's work step-by-step through intermediate commits. You see what it did first, what it tried, where it fixed things. Each of your hook commits (on-stop.sh, on-test-pass.sh) becomes a card you can expand to see the conversation and diff for that step. This is the thing that makes a reviewer say "I can actually understand what happened."
 
-**The directory card grid.** At 100+ files, a flat file list is useless. Chronicle groups files by directory, shows heatbars for composition, and lets you scan a 147-file changeset in 2 seconds. This is the thing that makes a reviewer say "I'm not drowning."
+**The directory card grid.** At 100+ files, a flat file list is useless. Gurgeh groups files by directory, shows heatbars for composition, and lets you scan a 147-file changeset in 2 seconds. This is the thing that makes a reviewer say "I'm not drowning."
 
 **Unexplained changes detection.** Simple keyword matching — did the filename appear anywhere in the conversation? If not, it's flagged with an amber warning. No LLM needed. This is the thing that makes a reviewer say "I would have missed that."
 
-**The conversation alongside the code.** Every other review tool shows you the diff without knowing WHY. Chronicle shows you the developer's request, the agent's reasoning, and the resulting code together. This is the thing that makes the product fundamentally different.
+**The conversation alongside the code.** Every other review tool shows you the diff without knowing WHY. Gurgeh shows you the developer's request, the agent's reasoning, and the resulting code together. This is the thing that makes the product fundamentally different.
 
-**Retroactive ingestion.** The moment you install Chronicle, your entire history of Claude Code sessions is available. Not "start capturing now and wait" — everything you've already done is there. Instant value.
+**Retroactive ingestion.** The moment you install Gurgeh, your entire history of Claude Code sessions is available. Not "start capturing now and wait" — everything you've already done is there. Instant value.
 
 ### Complete
 
@@ -63,7 +63,7 @@ A sole developer can do a complete review workflow:
 - Filter to unreviewed sessions
 - Search across sessions
 
-This is v1.0 of a simple review tool, not v0.1 of a complex platform. If Chronicle never got another feature, this would still be useful.
+This is v1.0 of a simple review tool, not v0.1 of a complex platform. If Gurgeh never got another feature, this would still be useful.
 
 ## What is NOT in the SLC
 
@@ -78,9 +78,9 @@ These are all good features. They are v2+, not v1.
 | Cloud storage | Adds infrastructure complexity, account management | v3: when teams need shared access |
 | Team management / SSO | Multi-user feature for a sole-developer SLC | v3 |
 | Compliance reporting | Enterprise feature | v3+ |
-| Watch mode (real-time) | `chronicle ingest` is sufficient for SLC; run it when you want | v2: quality-of-life improvement |
-| Chronicle hooks install | Your existing jj hooks already work; Chronicle reads the data | v2: smoother onboarding |
-| Tauri native app | `chronicle serve` in a browser is sufficient | v2: polish |
+| Watch mode (real-time) | `gurgeh ingest` is sufficient for SLC; run it when you want | v2: quality-of-life improvement |
+| Gurgeh hooks install | Your existing jj hooks already work; Gurgeh reads the data | v2: smoother onboarding |
+| Tauri native app | `gurgeh serve` in a browser is sufficient | v2: polish |
 | Cursor/Windsurf support | Claude Code first; other tools when there's demand | v2+ |
 
 **The critical insight:** The SLC has ZERO variable cost per user. No LLM API calls. No cloud infrastructure. The only cost is the Rust binary download. This means the open source version is the FULL product, not a crippled version. The paid cloud tier (v3) adds team features, not core functionality.
@@ -132,12 +132,12 @@ The SLC is designed so that v2 features plug in without restructuring:
 
 Each version is independently complete. v1 doesn't feel broken without v2. v2 doesn't feel broken without v3. That's the SLC promise.
 
-## What makes Chronicle's SLC lovable (specifically)
+## What makes Gurgeh's SLC lovable (specifically)
 
 Jason Cohen's article lists ways to generate love beyond features:
 
-**Deep connection to the target user's psyche.** Chronicle's SLC should feel like it was built BY a developer who reviews AI agent output FOR developers who review AI agent output. The jj timeline, the directory cards, the unexplained changes — these aren't generic features. They're solutions to problems that only exist in the AI coding workflow. Like Heroku putting command-line examples on their homepage.
+**Deep connection to the target user's psyche.** Gurgeh's SLC should feel like it was built BY a developer who reviews AI agent output FOR developers who review AI agent output. The jj timeline, the directory cards, the unexplained changes — these aren't generic features. They're solutions to problems that only exist in the AI coding workflow. Like Heroku putting command-line examples on their homepage.
 
 **The product itself as content marketing.** "I built this tool to review the AI agents that built it" is a story that resonates. The founding essay writes itself. The dogfooding is the proof.
 
-**Simplicity as a permanent value.** WhatsApp, Twitter — some SLCs stay simple. Chronicle's SLC could stay simple. A sole developer who reviews their own agent sessions may never need AI triage or team features. The SLC is a complete product for that person, forever.
+**Simplicity as a permanent value.** WhatsApp, Twitter — some SLCs stay simple. Gurgeh's SLC could stay simple. A sole developer who reviews their own agent sessions may never need AI triage or team features. The SLC is a complete product for that person, forever.

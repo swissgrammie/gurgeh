@@ -4,7 +4,7 @@
 
 ## Crate
 
-`crates/chronicle-reader` (module: `jj`)
+`crates/gurgeh-reader` (module: `jj`)
 
 ## Dependencies
 
@@ -44,7 +44,7 @@ This is the "what actually changed from beginning to end" view, collapsing all i
 **Solution: use file ownership boundaries.**
 
 ```
-1. From each teammate's AgentTeamInfo, extract file_ownership (e.g., "crates/chronicle-reader/**")
+1. From each teammate's AgentTeamInfo, extract file_ownership (e.g., "crates/gurgeh-reader/**")
 2. For each jj commit in the team run's time range:
    a. Get the list of files changed in that commit
    b. Match against each teammate's ownership glob

@@ -4,8 +4,8 @@
 
 ## Crate
 
-`crates/chronicle-reader` (module: `unexplained`) — the SLC keyword version
-`crates/chronicle-ai` (module: `unexplained`) — the v2 semantic version
+`crates/gurgeh-reader` (module: `unexplained`) — the SLC keyword version
+`crates/gurgeh-ai` (module: `unexplained`) — the v2 semantic version
 
 ## SLC Version (keyword matching, no LLM)
 
@@ -13,7 +13,7 @@ Three-layer check for each file in files_changed:
 
 **Layer 1 — Conversation text.** Does the filename or parent directory appear in any conversation message? "Modified src/auth/jwt.rs" → search for "jwt.rs", "jwt", "auth/jwt", "src/auth".
 
-**Layer 2 — Referenced specs.** If this is a Ralph iteration, the first user message contains PROMPT.md, which references specs ("Read spec: /specs/capture-jsonl-reader.md"). Load that spec. Does it mention the file or its module? A spec that says "implement streaming JSONL parser in crates/chronicle-reader" explains changes to files in that directory.
+**Layer 2 — Referenced specs.** If this is a Ralph iteration, the first user message contains PROMPT.md, which references specs ("Read spec: /specs/capture-jsonl-reader.md"). Load that spec. Does it mention the file or its module? A spec that says "implement streaming JSONL parser in crates/gurgeh-reader" explains changes to files in that directory.
 
 **Layer 3 — Implementation plan.** Load IMPLEMENTATION_PLAN.md. Does the current task description mention the file or directory?
 

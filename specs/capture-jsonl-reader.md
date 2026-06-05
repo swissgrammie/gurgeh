@@ -4,7 +4,7 @@
 
 ## Crate
 
-`crates/chronicle-reader` (module: `jsonl`)
+`crates/gurgeh-reader` (module: `jsonl`)
 
 ## Dependencies
 
@@ -103,8 +103,8 @@ Build `AggregateFileChange` list:
 
 ## Operating Modes
 
-**Batch (`chronicle ingest`):** Parse all JSONL files → Sessions → group into Runs → store both.
-**Watch (`chronicle watch`, v2):** Monitor for new files, create/update Sessions and Runs.
+**Batch (`gurgeh ingest`):** Parse all JSONL files → Sessions → group into Runs → store both.
+**Watch (`gurgeh watch`, v2):** Monitor for new files, create/update Sessions and Runs.
 
 ## Acceptance Criteria
 

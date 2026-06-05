@@ -20,15 +20,15 @@ Read these files in order:
 Then execute tasks 1.1 (scaffolding) and 1.2 (schema) from the implementation plan.
 
 For scaffolding (1.1):
-- Create the Cargo workspace with crates: chronicle-schema, chronicle-reader,
-  chronicle-storage, chronicle-cli, chronicle-app
+- Create the Cargo workspace with crates: gurgeh-schema, gurgeh-reader,
+  gurgeh-storage, gurgeh-cli, gurgeh-app
 - Set up shared workspace dependencies in the root Cargo.toml
 - Add rustfmt.toml and a clippy config that denies warnings
 - The .claude/ directory, .gitignore, .mcp.json, and LICENSE are already in place
 - Verify `cargo build` compiles the empty workspace
 
 For schema (1.2):
-- Implement ALL structs from /specs/session-schema.md in chronicle-schema
+- Implement ALL structs from /specs/session-schema.md in gurgeh-schema
 - This includes: Session, Run, SessionOutcome, RunType, RunStats, RunOutcome,
   AggregateFileChange, RunTeamInfo, ConversationMessage, ToolCall, FileChange,
   DiffHunk, JjChange, CommandExecution, CompactionEvent, AgentTeamInfo,
@@ -38,7 +38,7 @@ For schema (1.2):
 - Write tests: minimal session, full session, minimal run, round-trip serde,
   all-Optional-None
 
-Run `cargo test -p chronicle-schema && cargo clippy --workspace -- -D warnings`
+Run `cargo test -p gurgeh-schema && cargo clippy --workspace -- -D warnings`
 after each task.
 
 IMPORTANT: Commit after each task:
@@ -46,7 +46,7 @@ IMPORTANT: Commit after each task:
   jj commit -m "1.2: session schema — all structs with serde derives and tests"
 ```
 
-**After this completes:** Verify with `cargo test -p chronicle-schema` and `jj log`.
+**After this completes:** Verify with `cargo test -p gurgeh-schema` and `jj log`.
 You should see 2 commits and all tests passing.
 
 ---
@@ -60,7 +60,7 @@ only share the schema types. Spawn them in parallel.
 Read /AGENTS.md and /IMPLEMENTATION_PLAN.md.
 
 You are the team lead for Wave 2. The schema crate is complete (verify with
-`cargo test -p chronicle-schema`).
+`cargo test -p gurgeh-schema`).
 
 Spawn two teammates:
 
@@ -73,13 +73,13 @@ Assign task 1.5 (session storage) from the implementation plan.
 Use these spawn prompts:
 
 ---READER SPAWN PROMPT---
-You are building Chronicle (Rust). Read /AGENTS.md for conventions.
+You are building Gurgeh (Rust). Read /AGENTS.md for conventions.
 
 CRITICAL: Hooks do NOT fire for teammates. You MUST explicitly commit before finishing.
 Run `jj diff --summary` before exiting. If changes exist, commit them.
 
 Your tasks: 1.3 (JSONL reader) and 1.4 (jj reader) from /IMPLEMENTATION_PLAN.md.
-Your file ownership: crates/chronicle-reader/** and test-data/**
+Your file ownership: crates/gurgeh-reader/** and test-data/**
 Do NOT modify files outside this boundary.
 
 Read these specs:
@@ -99,7 +99,7 @@ Key requirements:
   team attribution by file_ownership
 - Graceful degradation when jj not available
 
-Run: cargo test -p chronicle-reader && cargo clippy -p chronicle-reader -- -D warnings
+Run: cargo test -p gurgeh-reader && cargo clippy -p gurgeh-reader -- -D warnings
 
 Commit after each major milestone:
   jj commit -m "WIP 1.3: JSONL parser — streaming reader with record types"
@@ -113,13 +113,13 @@ Message the lead when done.
 ---END READER SPAWN PROMPT---
 
 ---STORAGE SPAWN PROMPT---
-You are building Chronicle (Rust). Read /AGENTS.md for conventions.
+You are building Gurgeh (Rust). Read /AGENTS.md for conventions.
 
 CRITICAL: Hooks do NOT fire for teammates. You MUST explicitly commit before finishing.
 Run `jj diff --summary` before exiting. If changes exist, commit them.
 
 Your task: 1.5 (session storage) from /IMPLEMENTATION_PLAN.md.
-Your file ownership: crates/chronicle-storage/**
+Your file ownership: crates/gurgeh-storage/**
 Do NOT modify files outside this boundary.
 
 Read these specs:
@@ -128,7 +128,7 @@ Read these specs:
 - /specs/review-workflow.md (review state machine)
 
 Key requirements:
-- Storage layout: ~/.chronicle/sessions/ and ~/.chronicle/runs/
+- Storage layout: ~/.gurgeh/sessions/ and ~/.gurgeh/runs/
 - SQLite index with rusqlite (bundled feature) — both sessions and runs tables
 - SessionStore trait: CRUD for sessions AND runs
 - SessionFilter and RunFilter with SQL query building
@@ -136,7 +136,7 @@ Key requirements:
 - Atomic writes (tmp file + rename)
 - rebuild_index from session files
 
-Run: cargo test -p chronicle-storage && cargo clippy -p chronicle-storage -- -D warnings
+Run: cargo test -p gurgeh-storage && cargo clippy -p gurgeh-storage -- -D warnings
 
 Commit after milestones:
   jj commit -m "WIP 1.5: storage layout and SQLite schema"
@@ -169,36 +169,36 @@ The schema, reader, and storage crates are complete. Verify:
 Execute tasks 2.1 (CLI) and 2.2 (HTTP server) from the implementation plan.
 
 For CLI (2.1):
-- clap-based CLI in chronicle-cli
+- clap-based CLI in gurgeh-cli
 - cwd project detection: encode cwd path (replace / with -) to find
   ~/.claude/projects/{encoded}/
-- `chronicle ingest` — parse JSONL files → Sessions → group into Runs → store
-- `chronicle ingest --all` — all projects
-- `chronicle list` — list Runs, scoped to cwd project
-- `chronicle show <run-id>` — run summary in terminal
-- `chronicle diff <run-id>` — aggregate diff
+- `gurgeh ingest` — parse JSONL files → Sessions → group into Runs → store
+- `gurgeh ingest --all` — all projects
+- `gurgeh list` — list Runs, scoped to cwd project
+- `gurgeh show <run-id>` — run summary in terminal
+- `gurgeh diff <run-id>` — aggregate diff
 - Progress output showing run grouping results
 
 For HTTP server (2.2):
-- axum server in chronicle-cli
+- axum server in gurgeh-cli
 - All /api/runs/* endpoints from the implementation plan
 - All /api/sessions/:id endpoint
-- Serve static files from crates/chronicle-app/ (embedded)
+- Serve static files from crates/gurgeh-app/ (embedded)
 - CORS for local dev
 - Auto-open browser
 
 Test the full flow manually:
-  cargo run -p chronicle-cli -- ingest --all
-  cargo run -p chronicle-cli -- list
-  cargo run -p chronicle-cli -- serve
+  cargo run -p gurgeh-cli -- ingest --all
+  cargo run -p gurgeh-cli -- list
+  cargo run -p gurgeh-cli -- serve
 
 Commit after each task:
   jj commit -m "2.1: CLI — ingest, list, show, diff with cwd scoping"
   jj commit -m "2.2: HTTP server — axum with all /api/runs endpoints"
 ```
 
-**After this completes:** Run `cargo run -p chronicle-cli -- ingest --all` and verify
-it finds your actual Claude Code sessions. Then `cargo run -p chronicle-cli -- serve`
+**After this completes:** Run `cargo run -p gurgeh-cli -- ingest --all` and verify
+it finds your actual Claude Code sessions. Then `cargo run -p gurgeh-cli -- serve`
 and verify the API responds at http://localhost:3000/api/runs.
 
 ---
@@ -215,9 +215,9 @@ Read the mockups:
 Read: /specs/review-interface.md
 
 The backend is running at http://localhost:3000 with real session data.
-Run `cargo run -p chronicle-cli -- serve` in a separate terminal if not already running.
+Run `cargo run -p gurgeh-cli -- serve` in a separate terminal if not already running.
 
-Build the frontend in crates/chronicle-app/. Tasks 2.3 through 2.10 from the plan.
+Build the frontend in crates/gurgeh-app/. Tasks 2.3 through 2.10 from the plan.
 
 Key design principles from the design rationale:
 - The Run is the unit of review, not the Session
@@ -261,7 +261,7 @@ Read /IMPLEMENTATION_PLAN.md tasks 3.1, 3.2, 3.3.
 
 The full app is built. Now polish it.
 
-Run `chronicle serve` and use Playwright MCP for the full flow test:
+Run `gurgeh serve` and use Playwright MCP for the full flow test:
 1. Open http://localhost:3000
 2. Verify the run list loads with real data
 3. Open a Ralph run

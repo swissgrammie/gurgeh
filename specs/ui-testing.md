@@ -4,7 +4,7 @@
 
 ## Overview
 
-Chronicle's frontend is tested using the Microsoft Playwright MCP server, which lets Claude Code drive a real browser. The MCP server is configured at the project level in `.mcp.json`. Tests are run by telling Claude Code to use Playwright MCP to interact with the running `chronicle serve` instance.
+Gurgeh's frontend is tested using the Microsoft Playwright MCP server, which lets Claude Code drive a real browser. The MCP server is configured at the project level in `.mcp.json`. Tests are run by telling Claude Code to use Playwright MCP to interact with the running `gurgeh serve` instance.
 
 This is not a separate test suite — it's part of the development flow. After building a frontend component, the agent uses Playwright MCP to verify it renders and behaves correctly.
 
@@ -12,7 +12,7 @@ This is not a separate test suite — it's part of the development flow. After b
 
 - Node.js 18+ installed (for npx to run the Playwright MCP server)
 - `.mcp.json` in project root (already present in the template)
-- `chronicle serve` running in a separate terminal or background process
+- `gurgeh serve` running in a separate terminal or background process
 - Browser binaries (auto-installed by Playwright on first use)
 
 ## How to run UI tests
@@ -20,7 +20,7 @@ This is not a separate test suite — it's part of the development flow. After b
 From within Claude Code:
 
 ```
-1. Start the server: cargo run -p chronicle-cli -- serve --port 3000
+1. Start the server: cargo run -p gurgeh-cli -- serve --port 3000
 2. Use Playwright MCP to verify: "Use Playwright MCP to open http://localhost:3000
    and verify the session list page loads with at least one session card"
 ```
@@ -31,7 +31,7 @@ Say "Playwright MCP" explicitly — Claude Code may otherwise try to run Playwri
 
 ### After 2.3 (Frontend Shell)
 - Open http://localhost:3000 — page loads without errors
-- Top bar renders with Chronicle branding
+- Top bar renders with Gurgeh branding
 - Tab navigation is visible
 
 ### After 2.4 (Session List)
@@ -86,5 +86,5 @@ Say "Playwright MCP" explicitly — Claude Code may otherwise try to run Playwri
 - Playwright MCP runs in headed mode by default (visible browser window).
 - Tests are manual — the agent runs them interactively after building each component.
 - For CI/CD (v2+), convert to scripted Playwright tests that run headless.
-- Keep `chronicle serve` running during the entire frontend development phase.
+- Keep `gurgeh serve` running during the entire frontend development phase.
 - If Playwright MCP can't connect, check that Node.js 18+ is installed and .mcp.json exists.

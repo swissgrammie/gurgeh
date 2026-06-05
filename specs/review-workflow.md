@@ -4,7 +4,7 @@
 
 ## Crate
 
-`crates/chronicle-storage` (module: `review`)
+`crates/gurgeh-storage` (module: `review`)
 
 ## Two Levels of Review
 

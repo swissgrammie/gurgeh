@@ -4,7 +4,7 @@
 
 ## Crate
 
-`crates/chronicle-ai` (module: `intent`)
+`crates/gurgeh-ai` (module: `intent`)
 
 ## Dependencies
 

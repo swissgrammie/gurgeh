@@ -1,10 +1,10 @@
 [workspace]
 members = [
-    "crates/chronicle-schema",
-    "crates/chronicle-reader",
-    "crates/chronicle-storage",
-    "crates/chronicle-cli",
-    "crates/chronicle-app",
+    "crates/gurgeh-schema",
+    "crates/gurgeh-reader",
+    "crates/gurgeh-storage",
+    "crates/gurgeh-cli",
+    "crates/gurgeh-app",
 ]
 resolver = "2"
 
@@ -12,7 +12,7 @@ resolver = "2"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/your-org/chronicle"
+repository = "https://github.com/your-org/gurgeh"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

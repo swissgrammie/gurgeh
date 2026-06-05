@@ -14,11 +14,11 @@ Drill-down to individual sessions is always available from the Timeline tab. But
 
 For Agent Teams: the Run shows all teammates' work together, with each teammate's contributions labeled by role and file ownership. The aggregate diff shows the team's combined output.
 
-## Core principle: Chronicle is not a PR review tool
+## Core principle: Gurgeh is not a PR review tool
 
-GitHub shows you the final diff. Chronicle knows the *story* — what was asked, what the agent tried, where it backtracked, what it changed that nobody asked for. The interface is built around that narrative.
+GitHub shows you the final diff. Gurgeh knows the *story* — what was asked, what the agent tried, where it backtracked, what it changed that nobody asked for. The interface is built around that narrative.
 
-The three things Chronicle has that no other tool does:
+The three things Gurgeh has that no other tool does:
 
 1. **The conversation** — the developer's intent, in their own words, and the agent's reasoning.
 2. **The jj hook commits** — a sequence of intermediate steps showing what the agent did first, what it tried, where it fixed things. Created by on-stop.sh and on-test-pass.sh hooks.

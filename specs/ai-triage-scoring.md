@@ -4,7 +4,7 @@
 
 ## Crate
 
-`crates/chronicle-ai` (module: `triage`)
+`crates/gurgeh-ai` (module: `triage`)
 
 ## Dependencies
 

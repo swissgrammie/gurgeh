@@ -28,7 +28,7 @@
 The commits endpoint is already called lazily by the Diff tab. We need it eagerly for sparkline (gap 1) and timeline commit descriptions (gap 2).
 
 **Files:**
-- Modify: `crates/chronicle-app/static/app.js` (route `/runs/:id`, ~line 697)
+- Modify: `crates/gurgeh-app/static/app.js` (route `/runs/:id`, ~line 697)
 
 **Step 1: Add commits to the parallel fetch**
 
@@ -52,8 +52,8 @@ jj new
 ### Task 2: jj activity sparkline on Overview (Gap 1)
 
 **Files:**
-- Modify: `crates/chronicle-app/static/app.js` — `renderRunOverview` function (~line 758)
-- Modify: `crates/chronicle-app/static/style.css` — add sparkline styles
+- Modify: `crates/gurgeh-app/static/app.js` — `renderRunOverview` function (~line 758)
+- Modify: `crates/gurgeh-app/static/style.css` — add sparkline styles
 
 **Step 1: Add CSS for sparkline**
 
@@ -93,7 +93,7 @@ jj new
 ### Task 3: Hook commit descriptions on Timeline cards (Gap 2)
 
 **Files:**
-- Modify: `crates/chronicle-app/static/app.js` — `renderTimeline` and `renderSessionTimelineCard`
+- Modify: `crates/gurgeh-app/static/app.js` — `renderTimeline` and `renderSessionTimelineCard`
 
 **Step 1: Build session→commits mapping in renderTimeline**
 
@@ -117,7 +117,7 @@ jj new
 ### Task 4: +/- line counts on Timeline cards (Gap 3)
 
 **Files:**
-- Modify: `crates/chronicle-app/static/app.js` — `renderSessionTimelineCard` and `renderTimeline`
+- Modify: `crates/gurgeh-app/static/app.js` — `renderSessionTimelineCard` and `renderTimeline`
 
 **Step 1: Compute per-session line totals from commits**
 
@@ -139,7 +139,7 @@ jj new
 ### Task 5: Inline expand on Timeline cards (Gap 4)
 
 **Files:**
-- Modify: `crates/chronicle-app/static/app.js` — `renderSessionTimelineCard`
+- Modify: `crates/gurgeh-app/static/app.js` — `renderSessionTimelineCard`
 
 **Step 1: Change click behavior from navigate to expand/collapse**
 
@@ -160,7 +160,7 @@ jj new
 ### Task 6: Unexplained file links to Diff tab (Gap 5)
 
 **Files:**
-- Modify: `crates/chronicle-app/static/app.js` — `renderRunOverview`, unexplained banner section (~line 812)
+- Modify: `crates/gurgeh-app/static/app.js` — `renderRunOverview`, unexplained banner section (~line 812)
 
 **Step 1: Make each unexplained file path clickable**
 
@@ -182,7 +182,7 @@ jj new
 ### Task 7: Outcome bar segments clickable to filter session list (Gap 6)
 
 **Files:**
-- Modify: `crates/chronicle-app/static/app.js` — `renderRunOverview`, outcome bar section (~line 776)
+- Modify: `crates/gurgeh-app/static/app.js` — `renderRunOverview`, outcome bar section (~line 776)
 
 **Step 1: Make outcome bar segments clickable**
 
@@ -207,7 +207,7 @@ jj new
 ### Task 8: Add frontend tests
 
 **Files:**
-- Create: `crates/chronicle-app/tests/frontend_render.rs`
+- Create: `crates/gurgeh-app/tests/frontend_render.rs`
 
 Add Rust integration tests that verify the API JSON structures contain the fields needed by the frontend. Since the frontend is vanilla JS (no test runner), we test the data contract:
 

@@ -1,6 +1,6 @@
-# Chronicle — Ralph Loop Prompt
+# Gurgeh — Ralph Loop Prompt
 
-You are building Chronicle, an intent-aware review tool for AI-generated code.
+You are building Gurgeh, an intent-aware review tool for AI-generated code.
 The core is Rust. The philosophy is SLC — Simple, Lovable, Complete.
 
 **Read /SLC_STRATEGY.md before your first task.** It defines what is and isn't in scope.
@@ -93,4 +93,4 @@ Check `jj diff --summary` before exiting — if changes exist, commit them.
 - jj is the VCS. **Always commit before exiting.**
 - **SLC scope check:** If a task isn't in the IMPLEMENTATION_PLAN.md, don't build it.
 - **UI testing:** Use Playwright MCP to verify the web frontend works. See /specs/ui-testing.md.
-- **Working directory scope:** Chronicle defaults to the current working directory. Sessions, ingestion, and the review interface all scope to the project in the cwd unless --all is passed.
+- **Working directory scope:** Gurgeh defaults to the current working directory. Sessions, ingestion, and the review interface all scope to the project in the cwd unless --all is passed.

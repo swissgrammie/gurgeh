@@ -15,8 +15,8 @@
 # macOS
 .DS_Store
 
-# Chronicle local data (don't commit user's session data)
-.chronicle/
+# Gurgeh local data (don't commit user's session data)
+.gurgeh/
 
 # Playwright
 playwright-profile/

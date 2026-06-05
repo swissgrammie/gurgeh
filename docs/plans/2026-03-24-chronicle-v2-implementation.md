@@ -1,10 +1,10 @@
-# Chronicle v2 Implementation Plan
+# Gurgeh v2 Implementation Plan
 
 > **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
-**Goal:** Rewrite Chronicle from Run-centric to Prompt-centric architecture with inline conversation/snapshot view, git integration, and refreshed UI.
+**Goal:** Rewrite Gurgeh from Run-centric to Prompt-centric architecture with inline conversation/snapshot view, git integration, and refreshed UI.
 
-**Architecture:** Replace `Run` with `Prompt` + `Task` as the primary data model. Parse task structure from conversations. Interleave jj snapshots into conversation timeline. Add `chronicle commit` for jj→git promotion. Full UI rewrite with "what happened" dashboard and conversation-first detail view.
+**Architecture:** Replace `Run` with `Prompt` + `Task` as the primary data model. Parse task structure from conversations. Interleave jj snapshots into conversation timeline. Add `gurgeh commit` for jj→git promotion. Full UI rewrite with "what happened" dashboard and conversation-first detail view.
 
 **Tech Stack:** Rust (existing workspace), axum, SQLite, vanilla JS (existing), chrono, uuid, serde, clap.
 
@@ -12,14 +12,14 @@
 
 ## Phase 1: Schema Changes
 
-### Task 1: Add Prompt and Task types to chronicle-schema
+### Task 1: Add Prompt and Task types to gurgeh-schema
 
 **Files:**
-- Modify: `crates/chronicle-schema/src/lib.rs`
+- Modify: `crates/gurgeh-schema/src/lib.rs`
 
 **Step 1: Write failing tests for Prompt and Task types**
 
-Add to the `#[cfg(test)] mod tests` block in `crates/chronicle-schema/src/lib.rs`:
+Add to the `#[cfg(test)] mod tests` block in `crates/gurgeh-schema/src/lib.rs`:
 
 ```rust
 #[test]
@@ -91,12 +91,12 @@ fn test_prompt_type_serde() {
 
 **Step 2: Run tests to verify they fail**
 
-Run: `cargo test --package chronicle-schema`
+Run: `cargo test --package gurgeh-schema`
 Expected: FAIL — `Prompt`, `Task`, `TaskStatus`, `PromptType` not defined
 
 **Step 3: Implement Prompt, Task, TaskStatus, PromptType types**
 
-Add these types to `crates/chronicle-schema/src/lib.rs` (above the Session section):
+Add these types to `crates/gurgeh-schema/src/lib.rs` (above the Session section):
 
 ```rust
 // ═══════════════════════════════════════════════════════════
@@ -194,7 +194,7 @@ pub struct PromptStats {
     pub total_tokens_out: u64,
 }
 
-/// A reference to a git commit created by `chronicle commit`
+/// A reference to a git commit created by `gurgeh commit`
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GitCommitRef {
     pub sha: String,
@@ -245,7 +245,7 @@ Add `task_id: Option<String>` field to `JjChange`:
 
 **Step 4: Run tests to verify they pass**
 
-Run: `cargo test --package chronicle-schema`
+Run: `cargo test --package gurgeh-schema`
 Expected: PASS
 
 **Step 5: Commit**
@@ -258,15 +258,15 @@ jj describe -m "feat: add Prompt, Task, PromptType schema types for v2 prompt-ce
 
 ## Phase 2: Task Extraction from Conversations
 
-### Task 2: Add task extraction logic to chronicle-reader
+### Task 2: Add task extraction logic to gurgeh-reader
 
 **Files:**
-- Create: `crates/chronicle-reader/src/tasks.rs`
-- Modify: `crates/chronicle-reader/src/lib.rs` (add `pub mod tasks;` and re-export)
+- Create: `crates/gurgeh-reader/src/tasks.rs`
+- Modify: `crates/gurgeh-reader/src/lib.rs` (add `pub mod tasks;` and re-export)
 
 **Step 1: Write failing tests for task extraction**
 
-Create `crates/chronicle-reader/src/tasks.rs` with tests first:
+Create `crates/gurgeh-reader/src/tasks.rs` with tests first:
 
 ```rust
 //! Task extraction: parse agent conversation to identify task boundaries.
@@ -280,7 +280,7 @@ Create `crates/chronicle-reader/src/tasks.rs` with tests first:
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use chronicle_schema::{ConversationMessage, MessageRole, Task, TaskStatus, ToolCall};
+use gurgeh_schema::{ConversationMessage, MessageRole, Task, TaskStatus, ToolCall};
 
 /// Extract tasks from a conversation.
 pub fn extract_tasks(conversation: &[ConversationMessage], prompt_id: Uuid) -> Vec<Task> {
@@ -687,7 +687,7 @@ mod tests {
 
 **Step 2: Add module declaration**
 
-In `crates/chronicle-reader/src/lib.rs`, add:
+In `crates/gurgeh-reader/src/lib.rs`, add:
 
 ```rust
 pub mod tasks;
@@ -701,7 +701,7 @@ pub use tasks::{extract_tasks, correlate_snapshots_to_tasks};
 
 **Step 3: Run tests to verify they pass**
 
-Run: `cargo test --package chronicle-reader -- tasks`
+Run: `cargo test --package gurgeh-reader -- tasks`
 Expected: PASS
 
 **Step 4: Commit**
@@ -715,12 +715,12 @@ jj describe -m "feat: add task extraction from conversations (TodoWrite, numbere
 ### Task 3: Add Prompt grouping logic (replaces run grouping)
 
 **Files:**
-- Create: `crates/chronicle-reader/src/prompts.rs`
-- Modify: `crates/chronicle-reader/src/lib.rs`
+- Create: `crates/gurgeh-reader/src/prompts.rs`
+- Modify: `crates/gurgeh-reader/src/lib.rs`
 
 **Step 1: Write failing tests**
 
-Create `crates/chronicle-reader/src/prompts.rs`. This module groups Sessions into Prompts (replacing the Run grouping in `runs.rs`). The key difference: a Prompt is identified by the first user message, and tasks are extracted from the conversation.
+Create `crates/gurgeh-reader/src/prompts.rs`. This module groups Sessions into Prompts (replacing the Run grouping in `runs.rs`). The key difference: a Prompt is identified by the first user message, and tasks are extracted from the conversation.
 
 ```rust
 //! Prompt grouping: group parsed Sessions into Prompts.
@@ -734,7 +734,7 @@ use std::collections::HashMap;
 use chrono::Duration;
 use uuid::Uuid;
 
-use chronicle_schema::{
+use gurgeh_schema::{
     AggregateFileChange, ChangeType, MessageRole, Prompt, PromptOutcome, PromptStats,
     PromptType, Session, SessionOutcome, Task,
 };
@@ -864,7 +864,7 @@ fn detect_team_prompts(
             continue;
         }
         if let Some(ref team) = session.team {
-            let lead_id = if team.role == chronicle_schema::TeamRole::Lead {
+            let lead_id = if team.role == gurgeh_schema::TeamRole::Lead {
                 session.id
             } else {
                 team.lead_session_id
@@ -964,11 +964,11 @@ fn compute_prompt_stats(sessions: &[&Session], tasks: &[Task]) -> PromptStats {
         task_count: tasks.len() as u32,
         tasks_completed: tasks
             .iter()
-            .filter(|t| t.status == chronicle_schema::TaskStatus::Completed)
+            .filter(|t| t.status == gurgeh_schema::TaskStatus::Completed)
             .count() as u32,
         tasks_failed: tasks
             .iter()
-            .filter(|t| t.status == chronicle_schema::TaskStatus::Failed)
+            .filter(|t| t.status == gurgeh_schema::TaskStatus::Failed)
             .count() as u32,
         ..Default::default()
     };
@@ -1055,7 +1055,7 @@ fn compute_aggregate_files(sessions: &[&Session]) -> Vec<AggregateFileChange> {
 mod tests {
     use super::*;
     use chrono::{Duration, Utc};
-    use chronicle_schema::{ConversationMessage, FileChange};
+    use gurgeh_schema::{ConversationMessage, FileChange};
 
     fn make_session_with_prompt(prompt_text: &str, started_at: chrono::DateTime<Utc>) -> Session {
         let mut s = Session::new(Uuid::new_v4().to_string(), "/project".to_string());
@@ -1131,7 +1131,7 @@ mod tests {
 
 **Step 2: Add module and re-exports**
 
-In `crates/chronicle-reader/src/lib.rs`, add:
+In `crates/gurgeh-reader/src/lib.rs`, add:
 
 ```rust
 pub mod prompts;
@@ -1140,7 +1140,7 @@ pub use prompts::group_sessions_into_prompts;
 
 **Step 3: Run tests**
 
-Run: `cargo test --package chronicle-reader -- prompts`
+Run: `cargo test --package gurgeh-reader -- prompts`
 Expected: PASS
 
 **Step 4: Commit**
@@ -1156,15 +1156,15 @@ jj describe -m "feat: add prompt grouping (Ralph, AgentTeam, Interactive) replac
 ### Task 4: Add Prompt storage and SQLite tables
 
 **Files:**
-- Modify: `crates/chronicle-storage/src/index.rs` — add `prompts` and `tasks` tables
-- Modify: `crates/chronicle-storage/src/store.rs` — add `save_prompt`, `get_prompt`, etc.
-- Modify: `crates/chronicle-storage/src/filter.rs` — add `PromptFilter`
-- Modify: `crates/chronicle-storage/src/layout.rs` — add `prompt_path` methods
-- Modify: `crates/chronicle-storage/src/lib.rs` — add re-exports
+- Modify: `crates/gurgeh-storage/src/index.rs` — add `prompts` and `tasks` tables
+- Modify: `crates/gurgeh-storage/src/store.rs` — add `save_prompt`, `get_prompt`, etc.
+- Modify: `crates/gurgeh-storage/src/filter.rs` — add `PromptFilter`
+- Modify: `crates/gurgeh-storage/src/layout.rs` — add `prompt_path` methods
+- Modify: `crates/gurgeh-storage/src/lib.rs` — add re-exports
 
 **Step 1: Write failing test for prompt storage**
 
-Add to `crates/chronicle-storage/src/lib.rs` tests:
+Add to `crates/gurgeh-storage/src/lib.rs` tests:
 
 ```rust
 #[test]
@@ -1172,7 +1172,7 @@ fn test_save_and_get_prompt() {
     let dir = tempfile::tempdir().unwrap();
     let store = LocalStore::open(dir.path()).unwrap();
 
-    let prompt = chronicle_schema::Prompt::new(
+    let prompt = gurgeh_schema::Prompt::new(
         "implement auth".to_string(),
         "/home/user/project".to_string(),
     );
@@ -1188,9 +1188,9 @@ fn test_list_prompts_by_project() {
     let dir = tempfile::tempdir().unwrap();
     let store = LocalStore::open(dir.path()).unwrap();
 
-    let p1 = chronicle_schema::Prompt::new("task 1".to_string(), "/project/a".to_string());
-    let p2 = chronicle_schema::Prompt::new("task 2".to_string(), "/project/a".to_string());
-    let p3 = chronicle_schema::Prompt::new("task 3".to_string(), "/project/b".to_string());
+    let p1 = gurgeh_schema::Prompt::new("task 1".to_string(), "/project/a".to_string());
+    let p2 = gurgeh_schema::Prompt::new("task 2".to_string(), "/project/a".to_string());
+    let p3 = gurgeh_schema::Prompt::new("task 3".to_string(), "/project/b".to_string());
     store.save_prompt(&p1).unwrap();
     store.save_prompt(&p2).unwrap();
     store.save_prompt(&p3).unwrap();
@@ -1206,7 +1206,7 @@ fn test_list_prompts_by_project() {
 
 **Step 2: Run tests to verify they fail**
 
-Run: `cargo test --package chronicle-storage`
+Run: `cargo test --package gurgeh-storage`
 Expected: FAIL — `save_prompt`, `get_prompt`, `list_prompts`, `PromptFilter` not defined
 
 **Step 3: Implement storage changes**
@@ -1221,7 +1221,7 @@ This involves:
 pub struct PromptFilter {
     pub project_path: Option<String>,
     pub prompt_type: Option<String>,
-    pub review_status: Option<chronicle_schema::ReviewStatus>,
+    pub review_status: Option<gurgeh_schema::ReviewStatus>,
     pub outcome: Option<String>,
     pub sort_by: Option<PromptSortField>,
     pub sort_order: Option<SortOrder>,
@@ -1291,7 +1291,7 @@ Add `PromptIndexEntry` struct, `upsert_prompt()`, `list_prompts()`, `get_prompt_
 
 **Step 4: Run tests**
 
-Run: `cargo test --package chronicle-storage`
+Run: `cargo test --package gurgeh-storage`
 Expected: PASS
 
 **Step 5: Commit**
@@ -1304,22 +1304,22 @@ jj describe -m "feat: add prompt storage, SQLite index, and filter support"
 
 ## Phase 4: Git Integration
 
-### Task 5: Add git log reading to chronicle-reader
+### Task 5: Add git log reading to gurgeh-reader
 
 **Files:**
-- Create: `crates/chronicle-reader/src/git.rs`
-- Modify: `crates/chronicle-reader/src/lib.rs`
+- Create: `crates/gurgeh-reader/src/git.rs`
+- Modify: `crates/gurgeh-reader/src/lib.rs`
 
 **Step 1: Write tests and implement git reader**
 
-Create `crates/chronicle-reader/src/git.rs`:
+Create `crates/gurgeh-reader/src/git.rs`:
 
 ```rust
-//! Git integration: read git log, parse Chronicle trailers, correlate to conversations.
+//! Git integration: read git log, parse Gurgeh trailers, correlate to conversations.
 
 use std::process::Command;
 use chrono::{DateTime, Utc};
-use chronicle_schema::GitCommitRef;
+use gurgeh_schema::GitCommitRef;
 
 pub fn is_git_available(repo_path: &str) -> bool {
     Command::new("git")
@@ -1330,17 +1330,17 @@ pub fn is_git_available(repo_path: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Parse Chronicle trailers from a git commit message.
+/// Parse Gurgeh trailers from a git commit message.
 /// Returns (prompt_id, session_id) if found.
-pub fn parse_chronicle_trailers(message: &str) -> (Option<String>, Option<String>) {
+pub fn parse_gurgeh_trailers(message: &str) -> (Option<String>, Option<String>) {
     let mut prompt_id = None;
     let mut session_id = None;
 
     for line in message.lines() {
         let trimmed = line.trim();
-        if let Some(value) = trimmed.strip_prefix("Chronicle-Prompt:") {
+        if let Some(value) = trimmed.strip_prefix("Gurgeh-Prompt:") {
             prompt_id = Some(value.trim().to_string());
-        } else if let Some(value) = trimmed.strip_prefix("Chronicle-Session:") {
+        } else if let Some(value) = trimmed.strip_prefix("Gurgeh-Session:") {
             session_id = Some(value.trim().to_string());
         }
     }
@@ -1348,7 +1348,7 @@ pub fn parse_chronicle_trailers(message: &str) -> (Option<String>, Option<String
     (prompt_id, session_id)
 }
 
-/// Build a structured commit message for chronicle commit.
+/// Build a structured commit message for gurgeh commit.
 pub fn build_commit_message(
     summary: &str,
     tasks: &[(String, bool)], // (name, completed)
@@ -1361,8 +1361,8 @@ pub fn build_commit_message(
         let check = if *completed { "x" } else { " " };
         msg.push_str(&format!("- [{}] {}\n", check, name));
     }
-    msg.push_str(&format!("\nChronicle-Prompt: {}", prompt_id));
-    msg.push_str(&format!("\nChronicle-Session: {}", session_id));
+    msg.push_str(&format!("\nGurgeh-Prompt: {}", prompt_id));
+    msg.push_str(&format!("\nGurgeh-Session: {}", session_id));
     msg
 }
 
@@ -1371,9 +1371,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_parse_chronicle_trailers() {
-        let msg = "feat: implement auth\n\nTasks:\n- [x] add middleware\n\nChronicle-Prompt: abc123\nChronicle-Session: def456";
-        let (prompt_id, session_id) = parse_chronicle_trailers(msg);
+    fn test_parse_gurgeh_trailers() {
+        let msg = "feat: implement auth\n\nTasks:\n- [x] add middleware\n\nGurgeh-Prompt: abc123\nGurgeh-Session: def456";
+        let (prompt_id, session_id) = parse_gurgeh_trailers(msg);
         assert_eq!(prompt_id.as_deref(), Some("abc123"));
         assert_eq!(session_id.as_deref(), Some("def456"));
     }
@@ -1381,7 +1381,7 @@ mod tests {
     #[test]
     fn test_parse_no_trailers() {
         let msg = "fix: some bug\n\nJust a regular commit.";
-        let (prompt_id, session_id) = parse_chronicle_trailers(msg);
+        let (prompt_id, session_id) = parse_gurgeh_trailers(msg);
         assert!(prompt_id.is_none());
         assert!(session_id.is_none());
     }
@@ -1400,23 +1400,23 @@ mod tests {
         assert!(msg.contains("feat: implement auth"));
         assert!(msg.contains("- [x] add middleware"));
         assert!(msg.contains("- [ ] write tests"));
-        assert!(msg.contains("Chronicle-Prompt: abc123"));
-        assert!(msg.contains("Chronicle-Session: def456"));
+        assert!(msg.contains("Gurgeh-Prompt: abc123"));
+        assert!(msg.contains("Gurgeh-Session: def456"));
     }
 }
 ```
 
 **Step 2: Add module**
 
-In `crates/chronicle-reader/src/lib.rs`:
+In `crates/gurgeh-reader/src/lib.rs`:
 ```rust
 pub mod git;
-pub use git::{is_git_available, parse_chronicle_trailers, build_commit_message};
+pub use git::{is_git_available, parse_gurgeh_trailers, build_commit_message};
 ```
 
 **Step 3: Run tests**
 
-Run: `cargo test --package chronicle-reader -- git`
+Run: `cargo test --package gurgeh-reader -- git`
 Expected: PASS
 
 **Step 4: Commit**
@@ -1427,15 +1427,15 @@ jj describe -m "feat: add git integration (trailer parsing, commit message build
 
 ---
 
-### Task 6: Add `chronicle commit` CLI command
+### Task 6: Add `gurgeh commit` CLI command
 
 **Files:**
-- Modify: `crates/chronicle-cli/src/main.rs` — add Commit subcommand
-- Create: `crates/chronicle-cli/src/commit.rs` — implementation
+- Modify: `crates/gurgeh-cli/src/main.rs` — add Commit subcommand
+- Create: `crates/gurgeh-cli/src/commit.rs` — implementation
 
 **Step 1: Add Commit variant to Commands enum**
 
-In `crates/chronicle-cli/src/main.rs`, add to `Commands`:
+In `crates/gurgeh-cli/src/main.rs`, add to `Commands`:
 
 ```rust
 /// Promote jj snapshots to a git commit
@@ -1454,7 +1454,7 @@ Commit {
 
 **Step 2: Implement commit logic**
 
-Create `crates/chronicle-cli/src/commit.rs` that:
+Create `crates/gurgeh-cli/src/commit.rs` that:
 1. Loads the prompt from storage
 2. Collects all jj change_ids from the prompt's snapshots
 3. Runs `jj squash` or `jj fold` to combine changes (or per-task if `--per-task`)
@@ -1471,7 +1471,7 @@ Expected: PASS
 **Step 4: Commit**
 
 ```bash
-jj describe -m "feat: add chronicle commit command for jj→git promotion"
+jj describe -m "feat: add gurgeh commit command for jj→git promotion"
 ```
 
 ---
@@ -1481,7 +1481,7 @@ jj describe -m "feat: add chronicle commit command for jj→git promotion"
 ### Task 7: Update ingest to produce Prompts alongside Runs
 
 **Files:**
-- Modify: `crates/chronicle-cli/src/ingest.rs`
+- Modify: `crates/gurgeh-cli/src/ingest.rs`
 
 **Step 1: Update `ingest_project` to also create Prompts**
 
@@ -1492,7 +1492,7 @@ Keep the existing Run creation for backward compatibility, but also generate Pro
 let runs = group_sessions_into_runs(&mut sessions, project_path);
 
 // Also create prompts (v2)
-let prompts = chronicle_reader::group_sessions_into_prompts(&mut sessions, project_path);
+let prompts = gurgeh_reader::group_sessions_into_prompts(&mut sessions, project_path);
 
 // Store prompts
 for prompt in &prompts {
@@ -1520,7 +1520,7 @@ jj describe -m "feat: ingest now produces both Runs (v1 compat) and Prompts (v2)
 ### Task 8: Add Prompt API endpoints
 
 **Files:**
-- Modify: `crates/chronicle-cli/src/server.rs`
+- Modify: `crates/gurgeh-cli/src/server.rs`
 
 **Step 1: Add prompt endpoints alongside existing run endpoints**
 
@@ -1586,9 +1586,9 @@ jj describe -m "feat: add /api/prompts endpoints with interleaved conversation t
 ### Task 9: Dashboard landing page ("What happened")
 
 **Files:**
-- Modify: `crates/chronicle-app/static/app.js`
-- Modify: `crates/chronicle-app/static/style.css`
-- Modify: `crates/chronicle-app/static/index.html`
+- Modify: `crates/gurgeh-app/static/app.js`
+- Modify: `crates/gurgeh-app/static/style.css`
+- Modify: `crates/gurgeh-app/static/index.html`
 
 **Step 1: Replace run list page with dashboard**
 
@@ -1610,7 +1610,7 @@ Keep keyboard navigation (j/k, Enter, Escape).
 
 **Step 2: Test manually**
 
-Run: `cargo run --package chronicle-cli -- serve --no-open`
+Run: `cargo run --package gurgeh-cli -- serve --no-open`
 Open: http://localhost:3000
 Verify: Dashboard shows prompts grouped by project
 
@@ -1625,8 +1625,8 @@ jj describe -m "ui: replace run list with prompt-centric dashboard"
 ### Task 10: Conversation view with inline snapshots
 
 **Files:**
-- Modify: `crates/chronicle-app/static/app.js`
-- Modify: `crates/chronicle-app/static/style.css`
+- Modify: `crates/gurgeh-app/static/app.js`
+- Modify: `crates/gurgeh-app/static/style.css`
 
 **Step 1: Implement conversation detail page**
 
@@ -1683,8 +1683,8 @@ jj describe -m "ui: conversation view with inline jj snapshots and git commits"
 ### Task 11: Visual design refresh
 
 **Files:**
-- Modify: `crates/chronicle-app/static/style.css`
-- Modify: `crates/chronicle-app/static/index.html`
+- Modify: `crates/gurgeh-app/static/style.css`
+- Modify: `crates/gurgeh-app/static/index.html`
 
 **Step 1: Refresh the visual design**
 
@@ -1712,7 +1712,7 @@ jj describe -m "ui: visual design refresh with improved typography, spacing, and
 ### Task 12: Update CLI help and README
 
 **Files:**
-- Modify: `crates/chronicle-cli/src/main.rs` — update command descriptions
+- Modify: `crates/gurgeh-cli/src/main.rs` — update command descriptions
 - Modify: `CLAUDE.md` — update project structure notes
 
 **Step 1: Update descriptions to reflect prompt-centric model**
@@ -1756,7 +1756,7 @@ jj describe -m "chore: fix clippy warnings and ensure full test suite passes"
 | 3 | Reader: Prompt grouping | 1, 2 |
 | 4 | Storage: Prompt tables + CRUD | 1 |
 | 5 | Reader: Git integration | 1 |
-| 6 | CLI: `chronicle commit` | 4, 5 |
+| 6 | CLI: `gurgeh commit` | 4, 5 |
 | 7 | Ingest: Produce Prompts | 3, 4 |
 | 8 | API: Prompt endpoints | 4, 7 |
 | 9 | UI: Dashboard | 8 |

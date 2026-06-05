@@ -4,9 +4,9 @@ Items deferred from the engineering review of Approach B (`/plan-eng-review` on 
 
 ## T1 — Approach C: read-receipt attestation
 
-**What:** Per-section "Mark understood" attestations committed as Chronicle trailers (`Chronicle-Reviewed-By`, `Chronicle-Reviewed-At`, `Chronicle-Sections-Marked`). Reviewer sees in commit/MR which sections the author actually engaged with. Behavioral accountability layer on top of Approach B.
+**What:** Per-section "Mark understood" attestations committed as Gurgeh trailers (`Gurgeh-Reviewed-By`, `Gurgeh-Reviewed-At`, `Gurgeh-Sections-Marked`). Reviewer sees in commit/MR which sections the author actually engaged with. Behavioral accountability layer on top of Approach B.
 
-**Why:** If cold-watch on Approach B reveals rubber-stamp behavior persists despite richer MR descriptions, attestation becomes the next intervention. Adds a behavioral accountability mechanism: "no Chronicle-Reviewed trailer" can become a soft block.
+**Why:** If cold-watch on Approach B reveals rubber-stamp behavior persists despite richer MR descriptions, attestation becomes the next intervention. Adds a behavioral accountability mechanism: "no Gurgeh-Reviewed trailer" can become a soft block.
 
 **Pros:** Compounds with team culture work. Distinguishes engagement from rubber-stamp without surveillance theater. Reuses existing trailer infrastructure.
 
@@ -16,11 +16,11 @@ Items deferred from the engineering review of Approach B (`/plan-eng-review` on 
 
 **Depends on / blocked by:** Cold-watch results from Approach B. Decide based on whether reviewer behavior actually changes after intent is surfaced.
 
-## T2 — Post-push hook for auto-triggering `chronicle mr-update`
+## T2 — Post-push hook for auto-triggering `gurgeh mr-update`
 
-**What:** Replace the explicit `chronicle mr-update` step with a `post-push` git hook (or jj equivalent) that invokes mr-update automatically after every push. Engineer doesn't have to remember the second command.
+**What:** Replace the explicit `gurgeh mr-update` step with a `post-push` git hook (or jj equivalent) that invokes mr-update automatically after every push. Engineer doesn't have to remember the second command.
 
-**Why:** Codex's outside-voice finding #5: "explicit `chronicle mr-update` creates a dead step in the critical path. The cold-watch volunteer will push, forget the extra command, open GitLab, and the 'full flow' will visibly fail." Risk is real but mitigated for the wedge by clear UI instructions.
+**Why:** Codex's outside-voice finding #5: "explicit `gurgeh mr-update` creates a dead step in the critical path. The cold-watch volunteer will push, forget the extra command, open GitLab, and the 'full flow' will visibly fail." Risk is real but mitigated for the wedge by clear UI instructions.
 
 **Pros:** Removes a forgettable step. Cold-watch survives an engineer who isn't yet trained on the workflow. Closes the loop seamlessly.
 
@@ -30,23 +30,23 @@ Items deferred from the engineering review of Approach B (`/plan-eng-review` on 
 
 **Depends on / blocked by:** Approach B shipping with explicit `mr-update`. Cold-watch evidence on whether forgetting is a real failure mode.
 
-## T3 — Per-repo `.chronicle/config.toml` for multi-GitLab support
+## T3 — Per-repo `.gurgeh/config.toml` for multi-GitLab support
 
-**What:** Per-repo configuration file checked into version control with the GitLab base URL + project ID + upstream ref. Token still via env var (`CHRONICLE_GITLAB_TOKEN`).
+**What:** Per-repo configuration file checked into version control with the GitLab base URL + project ID + upstream ref. Token still via env var (`GURGEH_GITLAB_TOKEN`).
 
 **Why:** Engineers working across multiple GitLab instances (e.g., Heirloom + a personal project on gitlab.com) need different config per repo. Env-var-only requires direnv or shell-rc tricks. Per-repo config is cleaner.
 
-**Pros:** Multi-GitLab case clean. New engineer cloning a Chronicle-enabled repo gets the integration config for free.
+**Pros:** Multi-GitLab case clean. New engineer cloning a Gurgeh-enabled repo gets the integration config for free.
 
 **Cons:** Repo-level config in version control. Adds a per-repo onboarding step (someone authors the config once).
 
-**Context:** Approach B chose env vars only (Q4=B). This TODO is the multi-GitLab upgrade for when Chronicle gets used outside Heirloom.
+**Context:** Approach B chose env vars only (Q4=B). This TODO is the multi-GitLab upgrade for when Gurgeh gets used outside Heirloom.
 
-**Depends on / blocked by:** Heirloom adopting Chronicle. External users requesting multi-GitLab support.
+**Depends on / blocked by:** Heirloom adopting Gurgeh. External users requesting multi-GitLab support.
 
 ## T4 — Auto-create MR if doesn't exist on first push
 
-**What:** If `chronicle mr-update` runs and no MR exists for the branch yet, create one via the GitLab API (`POST /projects/:id/merge_requests`) instead of queuing.
+**What:** If `gurgeh mr-update` runs and no MR exists for the branch yet, create one via the GitLab API (`POST /projects/:id/merge_requests`) instead of queuing.
 
 **Why:** Removes the "queued, waiting for manual MR creation" intermediate state. Engineer pushes, MR appears with description populated, reviewer is assigned automatically.
 
@@ -60,7 +60,7 @@ Items deferred from the engineering review of Approach B (`/plan-eng-review` on 
 
 ## T5 — IDE extension surface
 
-**What:** Cursor or VS Code extension that surfaces Chronicle review at the moment the engineer is reviewing a diff, without a context switch to a browser.
+**What:** Cursor or VS Code extension that surfaces Gurgeh review at the moment the engineer is reviewing a diff, without a context switch to a browser.
 
 **Why:** Some engineers will prefer an in-editor surface to an `http://localhost:<port>` browser tab. Closes the "no context switch" gap that the web UI doesn't fully solve.
 
@@ -76,9 +76,9 @@ Items deferred from the engineering review of Approach B (`/plan-eng-review` on 
 
 **What:** A maintenance task or scheduled command that cleans up `pending_mr_updates` rows scoped to repos that no longer exist (engineer deleted the repo, moved it, etc.).
 
-**Why:** Eng review chose B (extend chronicle-storage SQLite) for queue persistence. The trade-off was: queue rows persist across repo deletes. Without cleanup, the queue grows indefinitely.
+**Why:** Eng review chose B (extend gurgeh-storage SQLite) for queue persistence. The trade-off was: queue rows persist across repo deletes. Without cleanup, the queue grows indefinitely.
 
-**Pros:** Keeps the SQLite store clean over time. Avoids a future "why is my .chronicle/index.db 500MB" issue.
+**Pros:** Keeps the SQLite store clean over time. Avoids a future "why is my .gurgeh/index.db 500MB" issue.
 
 **Cons:** Trivial in scope; just hasn't been written yet.
 

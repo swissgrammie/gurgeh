@@ -1,0 +1,1028 @@
+use std::sync::{Arc, Mutex};
+
+use axum::{
+    extract::{Path, Query, State},
+    http::{header, StatusCode},
+    response::{Html, IntoResponse, Json},
+    routing::{get, patch},
+    Router,
+};
+use serde::{Deserialize, Serialize};
+use tower_http::cors::{Any, CorsLayer};
+use uuid::Uuid;
+
+use gurgeh_schema::{ReviewCurrentResponse, ReviewScope, ReviewStatus, RunOutcome, RunType};
+use gurgeh_storage::{
+    LocalStore, PromptFilter, PromptSortField, RunFilter, RunSortField, SessionFilter,
+    SessionStore, SortOrder, StorageLayout,
+};
+
+pub(crate) struct AppState {
+    store: Mutex<LocalStore>,
+    project_scope: Option<String>,
+}
+
+impl AppState {
+    fn with_store<T>(
+        &self,
+        f: impl FnOnce(&LocalStore) -> gurgeh_storage::Result<T>,
+    ) -> Result<T, (StatusCode, String)> {
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Lock poisoned".to_string()))?;
+        f(&store).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+    }
+}
+
+pub async fn run_server(
+    addr: &str,
+    project_scope: Option<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let layout =
+        StorageLayout::default_location().ok_or("Could not determine home directory")?;
+    let store = LocalStore::open(layout.root())?;
+
+    let state = Arc::new(AppState {
+        store: Mutex::new(store),
+        project_scope,
+    });
+
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    let app = Router::new()
+        .route("/api/runs", get(list_runs))
+        .route("/api/runs/{id}", get(get_run))
+        .route("/api/runs/{id}/sessions", get(get_run_sessions))
+        .route("/api/runs/{id}/diff", get(get_run_diff))
+        .route("/api/runs/{id}/commits", get(get_run_commits))
+        .route("/api/runs/{id}/directory-tree", get(get_run_directory_tree))
+        .route("/api/runs/{id}/unexplained", get(get_run_unexplained))
+        .route("/api/runs/{id}/hot-files", get(get_run_hot_files))
+        .route("/api/runs/{id}/failing", get(get_run_failing))
+        .route("/api/runs/{id}/review", patch(patch_run_review))
+        .route(
+            "/api/runs/{id}/approve-passing",
+            patch(patch_approve_passing),
+        )
+        .route("/api/prompts", get(list_prompts))
+        .route("/api/prompts/{id}", get(get_prompt))
+        .route("/api/prompts/{id}/sessions", get(get_prompt_sessions))
+        .route("/api/prompts/{id}/conversation", get(get_prompt_conversation))
+        .route("/api/prompts/{id}/review", patch(patch_prompt_review))
+        .route("/api/sessions/{id}", get(get_session))
+        .route("/api/review/current", get(get_review_current))
+        .route("/static/style.css", get(serve_css))
+        .route("/static/app.js", get(serve_js))
+        .fallback(get(serve_frontend))
+        .layer(cors)
+        .with_state(state);
+
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    println!("Listening on {}", addr);
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+// ─── Query params ───────────────────────────────────────────
+
+#[derive(Deserialize, Default)]
+struct RunQueryParams {
+    project_path: Option<String>,
+    run_type: Option<String>,
+    review_status: Option<String>,
+    outcome: Option<String>,
+    sort_by: Option<String>,
+    sort_order: Option<String>,
+    limit: Option<u32>,
+}
+
+// ─── Response types ─────────────────────────────────────────
+
+#[derive(Serialize)]
+struct RunListEntry {
+    id: String,
+    run_type: String,
+    project_path: String,
+    started_at: String,
+    ended_at: String,
+    duration_seconds: i64,
+    session_count: i64,
+    total_files_changed: i64,
+    sessions_passed: i64,
+    sessions_failed: i64,
+    sessions_incomplete: i64,
+    outcome: String,
+    unexplained_count: i64,
+    review_status: String,
+}
+
+#[derive(Serialize)]
+struct SessionListEntry {
+    id: String,
+    run_id: Option<String>,
+    source_session_id: String,
+    slug: Option<String>,
+    started_at: String,
+    ended_at: String,
+    duration_seconds: i64,
+    message_count: i64,
+    files_changed_count: i64,
+    outcome: String,
+    review_status: String,
+    is_ralph_iteration: bool,
+    ralph_iteration_index: Option<i64>,
+    team_role: Option<String>,
+}
+
+#[derive(Serialize)]
+struct DirectoryEntry {
+    directory: String,
+    files: Vec<FileEntry>,
+    total_lines_added: u32,
+    total_lines_removed: u32,
+}
+
+#[derive(Serialize)]
+struct FileEntry {
+    path: String,
+    change_type: String,
+    touch_count: u32,
+    lines_added: u32,
+    lines_removed: u32,
+    discussed: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct DiffEntry {
+    path: String,
+    diff: String,
+    source: String,
+}
+
+#[derive(Deserialize)]
+struct ReviewPatch {
+    action: String,
+    reviewer: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ReviewResult {
+    status: String,
+    count: Option<u32>,
+}
+
+#[derive(Deserialize, Default)]
+struct PromptQueryParams {
+    project_path: Option<String>,
+    prompt_type: Option<String>,
+    review_status: Option<String>,
+    outcome: Option<String>,
+    sort_by: Option<String>,
+    sort_order: Option<String>,
+    limit: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct PromptListEntry {
+    id: String,
+    prompt_type: String,
+    user_message: String,
+    project_path: String,
+    started_at: String,
+    ended_at: String,
+    duration_seconds: i64,
+    session_count: i64,
+    task_count: i64,
+    tasks_completed: i64,
+    tasks_failed: i64,
+    total_files_changed: i64,
+    outcome: String,
+    unexplained_count: i64,
+    review_status: String,
+    has_git_commit: bool,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type")]
+enum TimelineEntry {
+    #[serde(rename = "message")]
+    Message {
+        role: String,
+        text: String,
+        timestamp: String,
+        tool_calls: Vec<serde_json::Value>,
+        is_compact_summary: bool,
+    },
+    #[serde(rename = "snapshot")]
+    Snapshot {
+        change_id: String,
+        description: String,
+        files: Vec<String>,
+        lines_added: u32,
+        lines_removed: u32,
+        timestamp: String,
+        task_name: Option<String>,
+    },
+    #[serde(rename = "git_commit")]
+    GitCommit {
+        sha: String,
+        message: String,
+        timestamp: String,
+    },
+}
+
+type ApiResult<T> = Result<Json<T>, (StatusCode, String)>;
+
+fn bad_uuid() -> (StatusCode, String) {
+    (StatusCode::BAD_REQUEST, "Invalid UUID".to_string())
+}
+
+fn not_found(what: &str) -> (StatusCode, String) {
+    (StatusCode::NOT_FOUND, format!("{} not found", what))
+}
+
+fn to_session_list_entry(e: gurgeh_storage::SessionIndexEntry) -> SessionListEntry {
+    SessionListEntry {
+        id: e.id.to_string(),
+        run_id: e.run_id.map(|id| id.to_string()),
+        source_session_id: e.source_session_id,
+        slug: e.slug,
+        started_at: e.started_at,
+        ended_at: e.ended_at,
+        duration_seconds: e.duration_seconds,
+        message_count: e.message_count,
+        files_changed_count: e.files_changed_count,
+        outcome: e.outcome,
+        review_status: e.review_status,
+        is_ralph_iteration: e.is_ralph_iteration,
+        ralph_iteration_index: e.ralph_iteration_index,
+        team_role: e.team_role,
+    }
+}
+
+fn to_file_entry(f: &gurgeh_schema::AggregateFileChange) -> FileEntry {
+    FileEntry {
+        path: f.path.clone(),
+        change_type: format!("{:?}", f.change_type).to_lowercase(),
+        touch_count: f.touch_count,
+        lines_added: f.total_lines_added,
+        lines_removed: f.total_lines_removed,
+        discussed: f.discussed_in_conversation,
+    }
+}
+
+// ─── Handlers ───────────────────────────────────────────────
+
+async fn list_runs(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<RunQueryParams>,
+) -> ApiResult<Vec<RunListEntry>> {
+    let project_path = params
+        .project_path
+        .or_else(|| state.project_scope.clone());
+
+    let filter = RunFilter {
+        project_path,
+        run_type: params.run_type.and_then(|s| parse_run_type(&s)),
+        review_status: params.review_status.and_then(|s| parse_review_status(&s)),
+        outcome: params.outcome.and_then(|s| parse_run_outcome(&s)),
+        sort_by: params.sort_by.as_deref().map(parse_sort_field),
+        sort_order: params.sort_order.as_deref().map(parse_sort_order),
+        limit: params.limit,
+        ..Default::default()
+    };
+
+    let entries = state.with_store(|s| s.list_runs(filter))?;
+
+    let result: Vec<RunListEntry> = entries
+        .into_iter()
+        .map(|e| RunListEntry {
+            id: e.id.to_string(),
+            run_type: e.run_type,
+            project_path: e.project_path,
+            started_at: e.started_at,
+            ended_at: e.ended_at,
+            duration_seconds: e.duration_seconds,
+            session_count: e.session_count,
+            total_files_changed: e.total_files_changed,
+            sessions_passed: e.sessions_passed,
+            sessions_failed: e.sessions_failed,
+            sessions_incomplete: e.sessions_incomplete,
+            outcome: e.outcome,
+            unexplained_count: e.unexplained_count,
+            review_status: e.review_status,
+        })
+        .collect();
+
+    Ok(Json(result))
+}
+
+async fn get_run(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<serde_json::Value> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let run = state
+        .with_store(|s| s.get_run(uuid))?
+        .ok_or_else(|| not_found("Run"))?;
+    let json =
+        serde_json::to_value(&run).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json))
+}
+
+async fn get_run_sessions(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<SessionListEntry>> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let filter = SessionFilter {
+        run_id: Some(uuid),
+        ..Default::default()
+    };
+    let entries = state.with_store(|s| s.list_sessions(filter))?;
+    Ok(Json(entries.into_iter().map(to_session_list_entry).collect()))
+}
+
+async fn get_run_diff(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<DiffEntry>> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let run = state
+        .with_store(|s| s.get_run(uuid))?
+        .ok_or_else(|| not_found("Run"))?;
+
+    // Collect all jj changes from sessions in this run
+    let sessions = state.with_store(|s| s.get_run_sessions(run.id))?;
+    let all_changes: Vec<gurgeh_schema::JjChange> = sessions
+        .iter()
+        .flat_map(|s| s.jj_changes.iter().cloned())
+        .collect();
+
+    let repo_path = run.repo_root.as_deref().unwrap_or(&run.project_path);
+    let hunks = if gurgeh_reader::is_jj_available(repo_path) {
+        gurgeh_reader::aggregate_run_diff(repo_path, &all_changes).unwrap_or_default()
+    } else {
+        vec![]
+    };
+
+    let result: Vec<DiffEntry> = hunks
+        .into_iter()
+        .map(|h| DiffEntry {
+            path: h.path,
+            diff: h.diff,
+            source: format!("{:?}", h.source).to_lowercase(),
+        })
+        .collect();
+
+    Ok(Json(result))
+}
+
+async fn get_run_commits(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<serde_json::Value>> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let run = state
+        .with_store(|s| s.get_run(uuid))?
+        .ok_or_else(|| not_found("Run"))?;
+
+    let sessions = state.with_store(|s| s.get_run_sessions(run.id))?;
+    let all_changes: Vec<gurgeh_schema::JjChange> = sessions
+        .iter()
+        .flat_map(|s| s.jj_changes.iter().cloned())
+        .collect();
+
+    let repo_path = run.repo_root.as_deref().unwrap_or(&run.project_path);
+    let commits = if gurgeh_reader::is_jj_available(repo_path) {
+        gurgeh_reader::per_commit_diffs(repo_path, &all_changes).unwrap_or_default()
+    } else {
+        vec![]
+    };
+
+    let result: Vec<serde_json::Value> = commits
+        .into_iter()
+        .map(|c| {
+            let hunks: Vec<serde_json::Value> = c
+                .hunks
+                .into_iter()
+                .map(|h| {
+                    serde_json::json!({
+                        "path": h.path,
+                        "diff": h.diff,
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "change_id": c.change_id,
+                "commit_id": c.commit_id,
+                "description": c.description,
+                "timestamp": c.timestamp.to_rfc3339(),
+                "files": c.files,
+                "lines_added": c.lines_added,
+                "lines_removed": c.lines_removed,
+                "hunks": hunks,
+            })
+        })
+        .collect();
+
+    Ok(Json(result))
+}
+
+async fn get_run_directory_tree(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<DirectoryEntry>> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let run = state
+        .with_store(|s| s.get_run(uuid))?
+        .ok_or_else(|| not_found("Run"))?;
+
+    let mut dirs: std::collections::BTreeMap<String, Vec<FileEntry>> =
+        std::collections::BTreeMap::new();
+
+    for f in &run.files_changed {
+        let dir = std::path::Path::new(&f.path)
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| ".".to_string());
+        dirs.entry(dir).or_default().push(to_file_entry(f));
+    }
+
+    let result: Vec<DirectoryEntry> = dirs
+        .into_iter()
+        .map(|(dir, files)| {
+            let total_added: u32 = files.iter().map(|f| f.lines_added).sum();
+            let total_removed: u32 = files.iter().map(|f| f.lines_removed).sum();
+            DirectoryEntry {
+                directory: dir,
+                files,
+                total_lines_added: total_added,
+                total_lines_removed: total_removed,
+            }
+        })
+        .collect();
+
+    Ok(Json(result))
+}
+
+async fn get_run_unexplained(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<FileEntry>> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let run = state
+        .with_store(|s| s.get_run(uuid))?
+        .ok_or_else(|| not_found("Run"))?;
+
+    let unexplained: Vec<FileEntry> = run
+        .files_changed
+        .iter()
+        .filter(|f| f.discussed_in_conversation == Some(false))
+        .map(to_file_entry)
+        .collect();
+
+    Ok(Json(unexplained))
+}
+
+async fn get_run_hot_files(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<FileEntry>> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let run = state
+        .with_store(|s| s.get_run(uuid))?
+        .ok_or_else(|| not_found("Run"))?;
+
+    let hot: Vec<FileEntry> = run
+        .files_changed
+        .iter()
+        .filter(|f| f.touch_count >= 3)
+        .map(to_file_entry)
+        .collect();
+
+    Ok(Json(hot))
+}
+
+async fn get_run_failing(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<SessionListEntry>> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let filter = SessionFilter {
+        run_id: Some(uuid),
+        ..Default::default()
+    };
+    let entries = state.with_store(|s| s.list_sessions(filter))?;
+
+    let failing: Vec<SessionListEntry> = entries
+        .into_iter()
+        .filter(|e| e.outcome == "test_failure" || e.outcome == "build_failure")
+        .map(to_session_list_entry)
+        .collect();
+
+    Ok(Json(failing))
+}
+
+async fn patch_run_review(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(body): Json<ReviewPatch>,
+) -> ApiResult<ReviewResult> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let reviewer = body.reviewer.as_deref().unwrap_or("anonymous");
+
+    match body.action.as_str() {
+        "approve" => {
+            state.with_store(|s| s.approve_run(uuid, reviewer))?;
+            Ok(Json(ReviewResult {
+                status: "approved".to_string(),
+                count: None,
+            }))
+        }
+        "skip" => {
+            state.with_store(|s| s.skip_run(uuid, reviewer))?;
+            Ok(Json(ReviewResult {
+                status: "skipped".to_string(),
+                count: None,
+            }))
+        }
+        "flag" => {
+            let count = state.with_store(|s| s.flag_failing_sessions(uuid, reviewer))?;
+            Ok(Json(ReviewResult {
+                status: "changes_requested".to_string(),
+                count: Some(count),
+            }))
+        }
+        _ => Err((
+            StatusCode::BAD_REQUEST,
+            format!("Unknown action: {}. Use approve, skip, or flag.", body.action),
+        )),
+    }
+}
+
+async fn patch_approve_passing(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(body): Json<ReviewPatch>,
+) -> ApiResult<ReviewResult> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let reviewer = body.reviewer.as_deref().unwrap_or("anonymous");
+
+    let count = state.with_store(|s| s.approve_passing_sessions(uuid, reviewer))?;
+
+    Ok(Json(ReviewResult {
+        status: "approved_passing".to_string(),
+        count: Some(count),
+    }))
+}
+
+// ─── Prompt Handlers ────────────────────────────────────────
+
+async fn list_prompts(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<PromptQueryParams>,
+) -> ApiResult<Vec<PromptListEntry>> {
+    let project_path = params
+        .project_path
+        .or_else(|| state.project_scope.clone());
+
+    let filter = PromptFilter {
+        project_path,
+        prompt_type: params.prompt_type,
+        review_status: params.review_status.and_then(|s| parse_review_status(&s)),
+        outcome: params.outcome,
+        sort_by: params.sort_by.as_deref().map(parse_prompt_sort_field),
+        sort_order: params.sort_order.as_deref().map(parse_sort_order),
+        limit: params.limit,
+    };
+
+    let entries = state.with_store(|s| s.list_prompts(filter))?;
+
+    let result: Vec<PromptListEntry> = entries
+        .into_iter()
+        .map(|e| PromptListEntry {
+            id: e.id.to_string(),
+            prompt_type: e.prompt_type,
+            user_message: e.user_message,
+            project_path: e.project_path,
+            started_at: e.started_at,
+            ended_at: e.ended_at,
+            duration_seconds: e.duration_seconds,
+            session_count: e.session_count,
+            task_count: e.task_count,
+            tasks_completed: e.tasks_completed,
+            tasks_failed: e.tasks_failed,
+            total_files_changed: e.total_files_changed,
+            outcome: e.outcome,
+            unexplained_count: e.unexplained_count,
+            review_status: e.review_status,
+            has_git_commit: e.has_git_commit,
+        })
+        .collect();
+
+    Ok(Json(result))
+}
+
+async fn get_prompt(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<serde_json::Value> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let prompt = state
+        .with_store(|s| s.get_prompt(uuid))?
+        .ok_or_else(|| not_found("Prompt"))?;
+    let json = serde_json::to_value(&prompt)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json))
+}
+
+async fn get_prompt_sessions(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<serde_json::Value>> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let sessions = state.with_store(|s| s.get_prompt_sessions(uuid))?;
+    let entries: Vec<serde_json::Value> = sessions
+        .iter()
+        .map(|s| {
+            serde_json::json!({
+                "id": s.id.to_string(),
+                "source_session_id": s.source_session_id,
+                "slug": s.slug,
+                "started_at": s.started_at.to_rfc3339(),
+                "ended_at": s.ended_at.to_rfc3339(),
+                "duration_seconds": s.duration_seconds,
+                "message_count": s.conversation.len(),
+                "files_changed_count": s.files_changed.len(),
+                "outcome": format!("{:?}", s.outcome).to_lowercase(),
+                "review_status": format!("{:?}", s.review.status).to_lowercase(),
+            })
+        })
+        .collect();
+    Ok(Json(entries))
+}
+
+async fn get_prompt_conversation(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<TimelineEntry>> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let prompt = state
+        .with_store(|s| s.get_prompt(uuid))?
+        .ok_or_else(|| not_found("Prompt"))?;
+
+    // Load all sessions for this prompt
+    let sessions = state.with_store(|s| s.get_prompt_sessions(uuid))?;
+
+    // Collect all conversation messages from all sessions with timestamps
+    let mut timeline: Vec<(chrono::DateTime<chrono::Utc>, TimelineEntry)> = Vec::new();
+
+    for session in &sessions {
+        for msg in &session.conversation {
+            let tool_calls: Vec<serde_json::Value> = msg
+                .tool_calls
+                .iter()
+                .map(|tc| {
+                    serde_json::to_value(tc).unwrap_or(serde_json::Value::Null)
+                })
+                .collect();
+
+            timeline.push((
+                msg.timestamp,
+                TimelineEntry::Message {
+                    role: format!("{:?}", msg.role).to_lowercase(),
+                    text: msg.text.clone(),
+                    timestamp: msg.timestamp.to_rfc3339(),
+                    tool_calls,
+                    is_compact_summary: msg.is_compact_summary,
+                },
+            ));
+        }
+    }
+
+    // Collect all jj_snapshots from the prompt
+    for snapshot in &prompt.jj_snapshots {
+        // Find matching task name by checking task.snapshot_ids
+        let task_name = prompt
+            .tasks
+            .iter()
+            .find(|t| t.snapshot_ids.contains(&snapshot.change_id))
+            .map(|t| t.name.clone());
+
+        timeline.push((
+            snapshot.timestamp,
+            TimelineEntry::Snapshot {
+                change_id: snapshot.change_id.clone(),
+                description: snapshot.description.clone(),
+                files: snapshot.files.clone(),
+                lines_added: snapshot.lines_added,
+                lines_removed: snapshot.lines_removed,
+                timestamp: snapshot.timestamp.to_rfc3339(),
+                task_name,
+            },
+        ));
+    }
+
+    // If prompt has a git_commit, add it as a GitCommit entry
+    if let Some(ref gc) = prompt.git_commit {
+        timeline.push((
+            gc.created_at,
+            TimelineEntry::GitCommit {
+                sha: gc.sha.clone(),
+                message: gc.message.clone(),
+                timestamp: gc.created_at.to_rfc3339(),
+            },
+        ));
+    }
+
+    // Sort everything by timestamp
+    timeline.sort_by_key(|(ts, _)| *ts);
+
+    let result: Vec<TimelineEntry> = timeline.into_iter().map(|(_, entry)| entry).collect();
+    Ok(Json(result))
+}
+
+async fn patch_prompt_review(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(body): Json<ReviewPatch>,
+) -> ApiResult<ReviewResult> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let reviewer = body.reviewer.as_deref().unwrap_or("anonymous");
+
+    match body.action.as_str() {
+        "approve" => {
+            state.with_store(|s| s.approve_prompt(uuid, reviewer))?;
+            Ok(Json(ReviewResult {
+                status: "approved".to_string(),
+                count: None,
+            }))
+        }
+        "skip" => {
+            state.with_store(|s| s.skip_prompt(uuid, reviewer))?;
+            Ok(Json(ReviewResult {
+                status: "skipped".to_string(),
+                count: None,
+            }))
+        }
+        _ => Err((
+            StatusCode::BAD_REQUEST,
+            format!(
+                "Unknown action: {}. Use approve or skip.",
+                body.action
+            ),
+        )),
+    }
+}
+
+async fn get_session(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<serde_json::Value> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let session = state
+        .with_store(|s| s.get_session(uuid))?
+        .ok_or_else(|| not_found("Session"))?;
+    let json = serde_json::to_value(&session)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json))
+}
+
+async fn serve_frontend() -> impl IntoResponse {
+    Html(gurgeh_app::INDEX_HTML)
+}
+
+/// `GET /api/review/current` — real implementation backed by
+/// `crate::review::build_review_current_response`.
+///
+/// Behaviour:
+///   * Resolves the repo path from the project scope passed to the server.
+///     If unset (the `--all` case), falls back to the cwd.
+///   * On success: returns the populated `ReviewCurrentResponse`.
+///   * On any error during scope detection (no upstream baseline, git not
+///     installed, storage failure, etc.) the error is logged to stderr and
+///     a placeholder empty response is returned so the UI can render an
+///     empty state instead of breaking. A future iteration may swap this
+///     for a 5xx with structured error payload — for the wedge the empty
+///     response is the friendlier failure mode.
+pub(crate) async fn get_review_current(
+    State(state): State<Arc<AppState>>,
+) -> Json<ReviewCurrentResponse> {
+    Json(build_review_current_or_placeholder(&state))
+}
+
+fn build_review_current_or_placeholder(state: &AppState) -> ReviewCurrentResponse {
+    let repo_path = match resolve_review_repo_path(state) {
+        Some(p) => p,
+        None => {
+            eprintln!(
+                "gurgeh review: could not determine repo path (no project scope, cwd unavailable)"
+            );
+            return placeholder_review_response();
+        }
+    };
+
+    let store = match state.store.lock() {
+        Ok(s) => s,
+        Err(_) => {
+            eprintln!("gurgeh review: store mutex poisoned; returning placeholder");
+            return placeholder_review_response();
+        }
+    };
+
+    match crate::review::build_review_current_response(&repo_path, &store) {
+        Ok(resp) => resp,
+        Err(e) => {
+            // Log and degrade gracefully. The frontend (Lane A) will render
+            // a friendly empty state when prompts is empty.
+            eprintln!("gurgeh review: build_review_current_response failed: {e}");
+            placeholder_review_response()
+        }
+    }
+}
+
+/// Determine the repo path to scope review against. Prefers the explicit
+/// `project_scope` set when the server was started by `gurgeh review`;
+/// otherwise falls back to the process cwd.
+fn resolve_review_repo_path(state: &AppState) -> Option<String> {
+    if let Some(p) = state.project_scope.as_ref() {
+        return Some(p.clone());
+    }
+    std::env::current_dir()
+        .ok()
+        .map(|p| p.to_string_lossy().to_string())
+}
+
+fn placeholder_review_response() -> ReviewCurrentResponse {
+    ReviewCurrentResponse {
+        scope: default_empty_review_scope(),
+        prompts: vec![],
+        proposed_mr_description: String::new(),
+    }
+}
+
+/// Sensible defaults for `ReviewScope` when there is no real scope to report
+/// (placeholder + empty cases). Pulled out so test assertions can pin the
+/// defaults exactly once.
+pub fn default_empty_review_scope() -> ReviewScope {
+    ReviewScope {
+        repo_root: String::new(),
+        current_branch: None,
+        upstream_ref: "origin/main".to_string(),
+        unpushed_commits: 0,
+        generated_at: chrono::Utc::now(),
+    }
+}
+
+async fn serve_css() -> impl IntoResponse {
+    ([
+        (header::CONTENT_TYPE, "text/css"),
+        (header::CACHE_CONTROL, "no-cache"),
+    ], gurgeh_app::STYLE_CSS)
+}
+
+async fn serve_js() -> impl IntoResponse {
+    ([
+        (header::CONTENT_TYPE, "application/javascript"),
+        (header::CACHE_CONTROL, "no-cache"),
+    ], gurgeh_app::APP_JS)
+}
+
+// ─── Parse helpers ──────────────────────────────────────────
+
+fn parse_run_type(s: &str) -> Option<RunType> {
+    match s {
+        "interactive" => Some(RunType::Interactive),
+        "ralph_loop" => Some(RunType::RalphLoop),
+        "agent_team" => Some(RunType::AgentTeam),
+        "manual" => Some(RunType::Manual),
+        _ => None,
+    }
+}
+
+fn parse_review_status(s: &str) -> Option<ReviewStatus> {
+    match s {
+        "pending" => Some(ReviewStatus::Pending),
+        "in_review" => Some(ReviewStatus::InReview),
+        "approved" => Some(ReviewStatus::Approved),
+        "changes_requested" => Some(ReviewStatus::ChangesRequested),
+        "skipped" => Some(ReviewStatus::Skipped),
+        _ => None,
+    }
+}
+
+fn parse_run_outcome(s: &str) -> Option<RunOutcome> {
+    match s {
+        "all_passed" => Some(RunOutcome::AllPassed),
+        "all_failed" => Some(RunOutcome::AllFailed),
+        "partial_failure" => Some(RunOutcome::PartialFailure {
+            passed: 0,
+            failed: 0,
+        }),
+        "unknown" => Some(RunOutcome::Unknown),
+        _ => None,
+    }
+}
+
+fn parse_sort_field(s: &str) -> RunSortField {
+    match s {
+        "session_count" | "sessions" => RunSortField::SessionCount,
+        "files_changed" | "files" => RunSortField::FilesChanged,
+        "duration" => RunSortField::Duration,
+        _ => RunSortField::StartedAt,
+    }
+}
+
+fn parse_sort_order(s: &str) -> SortOrder {
+    match s {
+        "asc" => SortOrder::Asc,
+        _ => SortOrder::Desc,
+    }
+}
+
+fn parse_prompt_sort_field(s: &str) -> PromptSortField {
+    match s {
+        "task_count" | "tasks" => PromptSortField::TaskCount,
+        "files_changed" | "files" => PromptSortField::FilesChanged,
+        "duration" => PromptSortField::Duration,
+        _ => PromptSortField::StartedAt,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gurgeh_schema::ReviewCurrentResponse;
+
+    fn make_test_state(project_scope: Option<String>) -> Arc<AppState> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store =
+            LocalStore::open_with_memory_index(dir.path()).expect("open store");
+        // Leak the tempdir to keep its files alive for the duration of the test;
+        // tests are short-lived and the OS reclaims on process exit.
+        let _ = Box::leak(Box::new(dir));
+        Arc::new(AppState {
+            store: Mutex::new(store),
+            project_scope,
+        })
+    }
+
+    /// Driving the handler against a non-git project_scope must NOT panic;
+    /// the error path falls back to the empty-placeholder response so the
+    /// UI can render a friendly state.
+    #[tokio::test]
+    async fn get_review_current_falls_back_to_placeholder_on_error() {
+        // Point project_scope at a guaranteed-non-git path.
+        let state = make_test_state(Some("/__gurgeh_does_not_exist__".to_string()));
+        let Json(resp): Json<ReviewCurrentResponse> = get_review_current(State(state)).await;
+
+        assert!(resp.prompts.is_empty(), "fallback must have empty prompts");
+        assert!(
+            resp.proposed_mr_description.is_empty(),
+            "fallback must have empty MR description"
+        );
+        assert_eq!(resp.scope.upstream_ref, "origin/main");
+        assert_eq!(resp.scope.unpushed_commits, 0);
+    }
+
+    #[tokio::test]
+    async fn get_review_current_response_serializes_to_json() {
+        // Round-trip through serde to confirm the response is valid JSON
+        // matching the contract, even on the fallback path.
+        let state = make_test_state(Some("/__gurgeh_does_not_exist__".to_string()));
+        let Json(resp): Json<ReviewCurrentResponse> = get_review_current(State(state)).await;
+        let json = serde_json::to_string(&resp).expect("serialize");
+        let parsed: ReviewCurrentResponse =
+            serde_json::from_str(&json).expect("round-trip parse");
+        assert_eq!(parsed, resp);
+
+        // Verify the JSON object has the contract's top-level keys.
+        let value: serde_json::Value =
+            serde_json::from_str(&json).expect("parse as Value");
+        assert!(value.get("scope").is_some());
+        assert!(value.get("prompts").is_some());
+        assert!(value.get("proposed_mr_description").is_some());
+    }
+
+    #[test]
+    fn review_scope_default_helper_returns_sensible_defaults() {
+        let scope = default_empty_review_scope();
+        assert_eq!(scope.upstream_ref, "origin/main");
+        assert_eq!(scope.unpushed_commits, 0);
+        assert!(scope.repo_root.is_empty());
+        assert!(scope.current_branch.is_none());
+    }
+
+    #[test]
+    fn placeholder_response_matches_contract_defaults() {
+        let resp = placeholder_review_response();
+        assert!(resp.prompts.is_empty());
+        assert!(resp.proposed_mr_description.is_empty());
+        assert_eq!(resp.scope.upstream_ref, "origin/main");
+    }
+}

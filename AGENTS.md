@@ -1,4 +1,4 @@
-# Chronicle — Operational Learnings
+# Gurgeh — Operational Learnings
 
 > Updated as Ralph encounters patterns. Read this every iteration.
 
@@ -28,28 +28,28 @@ The reviewer works with Runs. The UI shows Runs in the list. The review actions 
 
 **SLC: Simple, Lovable, Complete.** Read /SLC_STRATEGY.md.
 
-Chronicle v1 has NO AI pipeline, NO cloud, NO API keys. It reads existing Claude Code
+Gurgeh v1 has NO AI pipeline, NO cloud, NO API keys. It reads existing Claude Code
 JSONL sessions and jj history, and shows them in a lovable review interface.
 
 If you're about to build something that requires an LLM API call, STOP. That's v2.
 
 ## Working Directory Scope
 
-Chronicle defaults to the **current working directory**. All commands operate on the
+Gurgeh defaults to the **current working directory**. All commands operate on the
 project in the cwd unless explicitly overridden.
 
-- `chronicle ingest` → ingests sessions for the cwd's project from ~/.claude/projects/
-- `chronicle serve` → shows sessions for the cwd's project
-- `chronicle list` → lists sessions for the cwd's project
-- `chronicle ingest --all` → ingests ALL projects (explicit opt-in)
-- `chronicle serve --all` → shows all projects (explicit opt-in)
+- `gurgeh ingest` → ingests sessions for the cwd's project from ~/.claude/projects/
+- `gurgeh serve` → shows sessions for the cwd's project
+- `gurgeh list` → lists sessions for the cwd's project
+- `gurgeh ingest --all` → ingests ALL projects (explicit opt-in)
+- `gurgeh serve --all` → shows all projects (explicit opt-in)
 
 **How cwd maps to Claude Code sessions:**
 Claude Code stores sessions in `~/.claude/projects/{encoded-path}/` where the path
-is the project directory with `/` replaced by `-`. Chronicle computes this encoding
+is the project directory with `/` replaced by `-`. Gurgeh computes this encoding
 from the cwd to find the right session directory.
 
-**Why this matters:** A developer working on chronicle doesn't want to see sessions
+**Why this matters:** A developer working on gurgeh doesn't want to see sessions
 from every project they've ever used Claude Code on. They want their current project's
 sessions. The --all flag is there when you need the global view.
 
@@ -57,11 +57,11 @@ sessions. The --all flag is there when you need the global view.
 
 ```
 crates/
-  chronicle-schema/    — Rust structs (serde), the canonical Session type
-  chronicle-reader/    — JSONL parser, jj reader, session assembly, keyword unexplained detection
-  chronicle-storage/   — Local storage (JSON files + SQLite index)
-  chronicle-cli/       — CLI commands (clap), local HTTP server (axum)
-  chronicle-app/       — Web frontend (HTML/CSS/JS, served by chronicle-cli)
+  gurgeh-schema/    — Rust structs (serde), the canonical Session type
+  gurgeh-reader/    — JSONL parser, jj reader, session assembly, keyword unexplained detection
+  gurgeh-storage/   — Local storage (JSON files + SQLite index)
+  gurgeh-cli/       — CLI commands (clap), local HTTP server (axum)
+  gurgeh-app/       — Web frontend (HTML/CSS/JS, served by gurgeh-cli)
 
 specs/                 — Specifications with citations between them
 design/                — UI mockups (HTML) and design rationale
@@ -73,14 +73,14 @@ test-data/
     on-stop.sh         — jj commit on agent pause (lead/solo only — does NOT fire for teammates)
     on-test-pass.sh    — jj commit after Bash commands (lead/solo only)
 .mcp.json              — Project-level MCP: Playwright for UI testing
-.gitignore             — Rust + Node + Chronicle ignores
+.gitignore             — Rust + Node + Gurgeh ignores
 ```
 
 ## Build & Test
 
 ```bash
 cargo test                                    # all crates
-cargo test -p chronicle-schema                # single crate
+cargo test -p gurgeh-schema                # single crate
 cargo clippy -- -D warnings                   # lint
 cargo clippy --workspace -- -D warnings       # lint all
 cargo fmt --check                             # format check
@@ -103,7 +103,7 @@ frontend works after building UI components.
 - To verify dark mode works
 - To verify keyboard navigation works
 
-**Run `chronicle serve` in a separate terminal first**, then use Playwright MCP to
+**Run `gurgeh serve` in a separate terminal first**, then use Playwright MCP to
 interact with the running server.
 
 ## VCS
@@ -116,7 +116,7 @@ jj diff                   # current changes
 jj diff --summary         # files changed (CHECK THIS BEFORE EXITING)
 jj commit -m "message"    # commit (DO THIS BEFORE EXITING)
 jj diff -r {change}       # diff for specific change
-jj op log                 # operation log (Chronicle reads this)
+jj op log                 # operation log (Gurgeh reads this)
 jj undo                   # undo last operation (safety net)
 ```
 

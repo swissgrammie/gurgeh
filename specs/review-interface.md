@@ -1,11 +1,11 @@
 # Review Interface
 
-> Web UI for reviewing Chronicle Prompts and Conversations.
-> See /docs/plans/2026-03-24-chronicle-v2-design.md for the v2 design rationale.
+> Web UI for reviewing Gurgeh Prompts and Conversations.
+> See /docs/plans/2026-03-24-gurgeh-v2-design.md for the v2 design rationale.
 
 ## Crate
 
-`crates/chronicle-app` (web frontend, served by `chronicle serve`)
+`crates/gurgeh-app` (web frontend, served by `gurgeh serve`)
 
 ## Dependencies
 
@@ -16,16 +16,16 @@
 ## Technology Stack
 
 - Frontend: HTML/CSS/JS (vanilla JS SPA, hash-based routing, no framework)
-- Served by: `chronicle serve` (axum, see /specs/session-storage.md for API)
+- Served by: `gurgeh serve` (axum, see /specs/session-storage.md for API)
 - Dark mode only, keyboard-first navigation
-- Local-first: reads from chronicle-storage via HTTP API. No external server.
+- Local-first: reads from gurgeh-storage via HTTP API. No external server.
 
 ## Core Principle (v2)
 
 **The Prompt is the unit of review, not the Run or Session.**
 
 The Dashboard is the primary view. A developer's workflow returning to their machine:
-1. Open Chronicle → see "What happened while you were away?" dashboard
+1. Open Gurgeh → see "What happened while you were away?" dashboard
 2. Prompts grouped by project, showing task counts, outcomes, review status
 3. Click a prompt → Conversation view with inline jj snapshots and git commits
 4. Read the conversation, expand snapshots of interest, approve or skip.

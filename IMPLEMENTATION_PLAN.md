@@ -1,4 +1,4 @@
-# Chronicle Implementation Plan
+# Gurgeh Implementation Plan
 
 > **SLC: Simple, Lovable, Complete.**
 > **The Run is the unit of review.**
@@ -15,11 +15,11 @@
 
 | Lane | Crate / Scope | File Ownership |
 |------|--------------|----------------|
-| **A** | `crates/chronicle-schema` | `crates/chronicle-schema/**` |
-| **B** | `crates/chronicle-reader` | `crates/chronicle-reader/**`, `test-data/**` |
-| **C** | `crates/chronicle-storage` | `crates/chronicle-storage/**` |
-| **D** | `crates/chronicle-cli` | `crates/chronicle-cli/**` |
-| **F** | `crates/chronicle-app` | `crates/chronicle-app/**` |
+| **A** | `crates/gurgeh-schema` | `crates/gurgeh-schema/**` |
+| **B** | `crates/gurgeh-reader` | `crates/gurgeh-reader/**`, `test-data/**` |
+| **C** | `crates/gurgeh-storage` | `crates/gurgeh-storage/**` |
+| **D** | `crates/gurgeh-cli` | `crates/gurgeh-cli/**` |
+| **F** | `crates/gurgeh-app` | `crates/gurgeh-app/**` |
 
 **Waves:**
 
@@ -30,7 +30,7 @@ Wave 1: 1.2 [A] (schema incl Run + Outcome)   — single agent
 Wave 2: 1.3+1.4 [B] + 1.5 [C]                — 2 teammates parallel
   ↓ reader + storage compile — gate
 Wave 3: 2.1+2.2 [D] (CLI + server)            — single agent
-  ↓ chronicle ingest && chronicle serve works — gate
+  ↓ gurgeh ingest && gurgeh serve works — gate
 Wave 4: 2.3-2.12 [F] (frontend)               — can split by tab
   ↓ SLC ships
 ```
@@ -40,7 +40,7 @@ Wave 4: 2.3-2.12 [F] (frontend)               — can split by tab
 ## Week 1: The plumbing
 
 ### 1.1 Project Scaffolding — `[LEAD]`
-- [ ] Cargo workspace: chronicle-schema, chronicle-reader, chronicle-storage, chronicle-cli, chronicle-app
+- [ ] Cargo workspace: gurgeh-schema, gurgeh-reader, gurgeh-storage, gurgeh-cli, gurgeh-app
 - [ ] Shared deps (serde, chrono, uuid, thiserror)
 - [ ] rustfmt.toml, clippy.toml (deny warnings)
 - [ ] jj git init --colocate
@@ -57,7 +57,7 @@ Spec: /specs/session-schema.md
 - [ ] Defaults: ReviewState (Pending), SessionOutcome (Unknown)
 - [ ] Session::new(), Run::new() constructors
 - [ ] Tests: minimal session, full session, minimal run, ralph run with 10 sessions, team run, round-trips, all-Optional-None
-- [ ] Verify: `cargo test -p chronicle-schema`
+- [ ] Verify: `cargo test -p gurgeh-schema`
 
 ### 1.3 JSONL Reader + Run Grouping — `[Lane B]`
 Spec: /specs/capture-jsonl-reader.md
@@ -82,7 +82,7 @@ Spec: /specs/capture-jsonl-reader.md
 - [ ] **Run outcome derivation:** AllPassed / PartialFailure / AllFailed
 - [ ] **ralph_iteration_index** assignment within each Ralph run
 - [ ] Tests for ALL scenarios in spec
-- [ ] Verify: `cargo test -p chronicle-reader`
+- [ ] Verify: `cargo test -p gurgeh-reader`
 
 ### 1.4 jj Reader — `[Lane B]`
 Spec: /specs/capture-jj-reader.md
@@ -95,7 +95,7 @@ Spec: /specs/capture-jj-reader.md
 - [ ] Merge with JSONL data
 - [ ] Graceful degradation
 - [ ] Tests including team attribution
-- [ ] Verify: `cargo test -p chronicle-reader`
+- [ ] Verify: `cargo test -p gurgeh-reader`
 
 ### 1.5 Storage — `[Lane C]`
 Spec: /specs/session-storage.md
@@ -108,7 +108,7 @@ Spec: /specs/session-storage.md
 - [ ] rebuild_index
 - [ ] Atomic writes
 - [ ] Tests
-- [ ] Verify: `cargo test -p chronicle-storage`
+- [ ] Verify: `cargo test -p gurgeh-storage`
 
 ---
 
@@ -117,18 +117,18 @@ Spec: /specs/session-storage.md
 ### 2.1 CLI — `[Lane D]`
 - [ ] clap CLI
 - [ ] cwd project detection (encoded path → ~/.claude/projects/)
-- [ ] `chronicle ingest` — parse JSONL → Sessions → Runs, scoped to cwd
-- [ ] `chronicle ingest --all`
-- [ ] `chronicle list` — list **Runs** (not sessions), scoped to cwd
-- [ ] `chronicle list --sessions` — list individual sessions
-- [ ] `chronicle show <run-id>` — run summary: type, sessions, pass/fail, files, unexplained
-- [ ] `chronicle show <session-id>` — session summary
-- [ ] `chronicle diff <run-id>` — aggregate diff for the run
-- [ ] `chronicle version`
+- [ ] `gurgeh ingest` — parse JSONL → Sessions → Runs, scoped to cwd
+- [ ] `gurgeh ingest --all`
+- [ ] `gurgeh list` — list **Runs** (not sessions), scoped to cwd
+- [ ] `gurgeh list --sessions` — list individual sessions
+- [ ] `gurgeh show <run-id>` — run summary: type, sessions, pass/fail, files, unexplained
+- [ ] `gurgeh show <session-id>` — session summary
+- [ ] `gurgeh diff <run-id>` — aggregate diff for the run
+- [ ] `gurgeh version`
 - [ ] Progress: "Ingested 47 sessions → 3 Ralph runs, 2 interactive. 4 unexplained files."
 
 ### 2.2 HTTP Server — `[Lane D]`
-- [ ] `chronicle serve [--port 3000]` scoped to cwd
+- [ ] `gurgeh serve [--port 3000]` scoped to cwd
 - [ ] `GET /api/runs` — list with filters
 - [ ] `GET /api/runs/:id` — full Run JSON
 - [ ] `GET /api/runs/:id/sessions` — sessions in this run
@@ -240,11 +240,11 @@ Spec: /specs/review-interface.md. Mockups: /design/mockups/.
 - [ ] **Playwright MCP full flow:** ingest → run list → open Ralph run → Overview → approve passing → verify
 
 ### 3.2 First-run Experience
-- [ ] `chronicle` no args → usage with cwd defaults
-- [ ] `chronicle ingest` → "Ingested 47 sessions → 3 runs. 4 unexplained files."
+- [ ] `gurgeh` no args → usage with cwd defaults
+- [ ] `gurgeh ingest` → "Ingested 47 sessions → 3 runs. 4 unexplained files."
 - [ ] No sessions → helpful message
 - [ ] No jj → graceful degradation
-- [ ] `chronicle serve` → print URL, open browser
+- [ ] `gurgeh serve` → print URL, open browser
 
 ### 3.3 README and Ship
 - [ ] README: what, install, quickstart, screenshots
@@ -258,15 +258,15 @@ Spec: /specs/review-interface.md. Mockups: /design/mockups/.
 ## After SLC (v2+)
 
 ### v2: AI Layer
-- [ ] chronicle-ai crate
+- [ ] gurgeh-ai crate
 - [ ] Intent extraction, triage, compliance, summaries
 - [ ] Semantic unexplained changes (supplement keyword matching)
-- [ ] `chronicle analyze` command
+- [ ] `gurgeh analyze` command
 - [ ] UI: populate "—" placeholders
 
 ### v2: Quality of Life
-- [ ] `chronicle watch`
-- [ ] `chronicle hooks install`
+- [ ] `gurgeh watch`
+- [ ] `gurgeh hooks install`
 - [ ] Tauri native macOS app
 - [ ] Inline diff commenting
 

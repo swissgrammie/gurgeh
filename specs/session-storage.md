@@ -4,7 +4,7 @@
 
 ## Crate
 
-`crates/chronicle-storage`
+`crates/gurgeh-storage`
 
 ## Dependencies
 
@@ -13,7 +13,7 @@
 ## Storage Layout
 
 ```
-~/.chronicle/
+~/.gurgeh/
   sessions/
     {project-hash}/
       {session-id}.json

@@ -1,8 +1,8 @@
-# Chronicle v2 — Prompt-Centric Conversation Review
+# Gurgeh v2 — Prompt-Centric Conversation Review
 
 ## Problem
 
-Chronicle v1 is built around Runs as the unit of review. This misses Ralph loops,
+Gurgeh v1 is built around Runs as the unit of review. This misses Ralph loops,
 feels disconnected from the actual conversation, and doesn't clearly show when
 commits were made relative to what the agent was doing. The UI is generic and
 overly tabbed.
@@ -50,7 +50,7 @@ Gains `task_id` (nullable) for best-effort correlation by timestamp.
 
 ### Git Commit
 
-The final team-facing artifact. Created via `chronicle commit` which folds jj
+The final team-facing artifact. Created via `gurgeh commit` which folds jj
 snapshots into a structured git commit with trailers linking back to the
 prompt/session.
 
@@ -60,16 +60,16 @@ Dual VCS strategy: jj for granular snapshots, git for team-facing commits.
 
 ### User Profiles
 
-- **jj+git user** — jj for intermediate snapshots, Chronicle promotes to git
-- **git-only user** — Chronicle reads git commits directly, correlates by timestamp
+- **jj+git user** — jj for intermediate snapshots, Gurgeh promotes to git
+- **git-only user** — Gurgeh reads git commits directly, correlates by timestamp
 - **observer** — Team member who only uses the UI to review
 
-### The `chronicle commit` Command
+### The `gurgeh commit` Command
 
 ```bash
-chronicle commit --prompt <prompt-id>
+gurgeh commit --prompt <prompt-id>
 # or per-task commits:
-chronicle commit --prompt <prompt-id> --per-task
+gurgeh commit --prompt <prompt-id> --per-task
 ```
 
 Steps:
@@ -86,19 +86,19 @@ Tasks:
 - [x] add login/logout endpoints
 - [x] write integration tests
 
-Chronicle-Prompt: abc123
-Chronicle-Session: def456
+Gurgeh-Prompt: abc123
+Gurgeh-Session: def456
 ```
 
-4. Trailers let Chronicle link git commits back to conversations
+4. Trailers let Gurgeh link git commits back to conversations
 
 ### Passive Git Reading
 
-For repos without jj, Chronicle reads `git log` and correlates commits to
+For repos without jj, Gurgeh reads `git log` and correlates commits to
 conversations by timestamp range. Less granular but still links commits to the
 conversation that produced them.
 
-No git notes, no special branches. Everything in commit messages and Chronicle's
+No git notes, no special branches. Everything in commit messages and Gurgeh's
 local index.
 
 ## Conversation Parsing — Task Extraction
@@ -146,7 +146,7 @@ heirloom/tree-sitter-jcl
   ✓ "implement feature 1" — 10 tasks, all passed     [review]
   ✗ "fix parser edge cases" — 3 tasks, 1 failing     [review]
 
-chronicle
+gurgeh
   ⟳ "refactor storage layer" — in progress (6/8 tasks done)
 ```
 
@@ -201,28 +201,28 @@ of contents — click a task to jump to that conversation point.
 
 ## Architecture Changes from v1
 
-### Schema (`chronicle-schema`)
+### Schema (`gurgeh-schema`)
 - `Prompt` replaces `Run`
 - New `Task` type
 - `Session` gains `prompt_id`
 - `JjChange` gains `task_id` (nullable)
 
-### Reader (`chronicle-reader`)
+### Reader (`gurgeh-reader`)
 - `jsonl.rs` — Add task extraction logic
 - `runs.rs` → `prompts.rs` — Grouping around Prompts, Ralph detection stays
 - `jj.rs` — Snapshot-to-task timestamp correlation
 - New `git.rs` — Read git log, parse trailers, correlate to conversations
 
-### Storage (`chronicle-storage`)
+### Storage (`gurgeh-storage`)
 - SQLite: `runs` → `prompts` table, new `tasks` table
 - Filesystem: `runs/` → `prompts/`
 
-### CLI (`chronicle-cli`)
-- New: `chronicle commit` — jj→git promotion
-- Updated: `chronicle ingest` — produces Prompts
-- Updated: `chronicle serve` — new API endpoints
+### CLI (`gurgeh-cli`)
+- New: `gurgeh commit` — jj→git promotion
+- Updated: `gurgeh ingest` — produces Prompts
+- Updated: `gurgeh serve` — new API endpoints
 
-### App (`chronicle-app`)
+### App (`gurgeh-app`)
 - Full UI rewrite — dashboard, conversation-first view, inline snapshots
 - Visual design refresh
 
