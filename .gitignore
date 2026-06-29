@@ -33,3 +33,4 @@ node_modules/
 
 # Claude Code worktrees (created by Agent tool with isolation: "worktree")
 .claude/worktrees/
+.gstack/
