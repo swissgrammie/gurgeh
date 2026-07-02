@@ -746,4 +746,27 @@ mod tests {
             "-Users-example-Downloads-gurgeh-4"
         );
     }
+
+    #[test]
+    fn test_claude_project_dir_name_encodes_all_non_alphanumerics() {
+        // Claude Code replaces EVERY non-alphanumeric character with `-`,
+        // not just `/` and space. Empirical evidence:
+        //   - CI canary (ubuntu, Claude Code 2.1.198):
+        //     /home/runner/work/_temp/gurgeh-canary/project
+        //       -> -home-runner-work--temp-gurgeh-canary-project
+        //     (the old /-and-space-only encoder kept `_` and looked up a
+        //     directory that doesn't exist -> `gurgeh ingest` silently
+        //     found zero sessions)
+        //   - local ~/.claude/projects: .../agentic/heirloom_src/vscode
+        //       -> ...-agentic-heirloom-src-vscode
+        assert_eq!(
+            claude_project_dir_name("/home/runner/work/_temp/gurgeh-canary/project"),
+            "-home-runner-work--temp-gurgeh-canary-project"
+        );
+        assert_eq!(
+            claude_project_dir_name("/Users/example/proj"),
+            "-Users-example-cunningham-proj"
+        );
+        assert_eq!(claude_project_dir_name("/srv/a_b.c d/e"), "-srv-a-b-c-d-e");
+    }
 }

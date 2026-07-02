@@ -104,16 +104,24 @@ pub fn project_hash(project_path: &str) -> String {
 }
 
 /// Compute the project directory name Claude Code uses under
-/// `~/.claude/projects/`. Same `/`-and-space-to-`-` substitution as
-/// [`project_hash`], but PRESERVES the leading hyphen because that's
-/// how Claude Code names its directories (e.g.,
-/// `/Users/x/repo` → `-Users-x-repo`, not `Users-x-repo`).
+/// `~/.claude/projects/`: EVERY non-alphanumeric character becomes `-`
+/// (so `_`, `.`, and spaces all encode as `-`), and the leading hyphen
+/// from the root `/` is PRESERVED (e.g., `/Users/x/repo` →
+/// `-Users-x-repo`, not `Users-x-repo`).
+///
+/// Empirically verified against Claude Code 2.1.198: the CI canary's
+/// `/home/runner/work/_temp/gurgeh-canary/project` lives at
+/// `-home-runner-work--temp-gurgeh-canary-project` — a `/`-and-space-only
+/// encoder kept the `_` and looked up a directory that doesn't exist.
 ///
 /// This is the encoder to use when looking up Claude Code's data;
-/// `project_hash` is the wrong one and silently returns a path that
-/// doesn't exist.
+/// `project_hash` (Gurgeh's own storage key) is the wrong one and
+/// silently returns a path that doesn't exist.
 pub fn claude_project_dir_name(project_path: &str) -> String {
-    project_path.replace(['/', ' '], "-")
+    project_path
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
 }
 
 fn dirs_home() -> Option<PathBuf> {

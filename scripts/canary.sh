@@ -168,8 +168,18 @@ printf 'found:\n%s\n' "$TRANSCRIPTS"
 # (The Stop hook already ingested synchronously; batch ingest over the same
 # session must also succeed and is the canary for the batch path.)
 
-say "assert: gurgeh ingest succeeds (from $SCRATCH)"
-(cd "$SCRATCH" && "$GURGEH_BIN" ingest) || fail 11 "gurgeh ingest failed"
+say "assert: gurgeh ingest succeeds AND finds the session (from $SCRATCH)"
+INGEST_LOG="$CANARY_HOME/ingest-output.txt"
+(cd "$SCRATCH" && "$GURGEH_BIN" ingest) >"$INGEST_LOG" 2>&1 ||
+  { cat "$INGEST_LOG" >&2; fail 11 "gurgeh ingest failed"; }
+cat "$INGEST_LOG"
+# Exit 0 with zero sessions is a vacuous pass (first canary run: the project
+# dir encoder disagreed with Claude Code's about `_`, ingest looked in a
+# nonexistent dir, and only the Stop hook's single-session ingest saved us).
+# Batch ingest must actually locate the transcript's project dir.
+if grep -q "No Claude Code sessions found" "$INGEST_LOG"; then
+  fail 11 "gurgeh ingest exited 0 but found no sessions — project-dir encoding mismatch with Claude Code?"
+fi
 
 # ── Assertion 3: at least one prompt extracted ───────────────────────────
 
