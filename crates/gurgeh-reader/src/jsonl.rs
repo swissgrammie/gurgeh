@@ -14,8 +14,8 @@ use uuid::Uuid;
 
 use gurgeh_schema::{
     AgentTeamInfo, ChangeType, CommandExecution, CompactionEvent, CompactionTrigger,
-    ConversationMessage, FileAccess, FileChange, MessageRole, Session, SessionOutcome,
-    SessionSource, SourceTool, TeamRole, ToolCall,
+    ConversationMessage, ExitCodeSource, FileAccess, FileChange, MessageRole, Session,
+    SessionOutcome, SessionSource, SourceTool, TeamRole, ToolCall,
 };
 
 use crate::error::{ReaderError, Result};
@@ -312,43 +312,40 @@ fn assemble_session(
                 // Process tool calls
                 let mut paired_tool_calls = Vec::new();
                 for tc in &tool_calls_in_msg {
-                    let tool_id = tc
-                        .input
-                        .get("__tool_use_id__")
-                        .and_then(|id| id.as_str())
-                        .unwrap_or("")
-                        .to_string();
-
-                    let result = tool_results.get(&tool_id).cloned();
-
-                    let mut clean_input = tc.input.clone();
-                    if let Some(obj) = clean_input.as_object_mut() {
-                        obj.remove("__tool_use_id__");
-                    }
+                    let result = tc
+                        .tool_use_id
+                        .as_ref()
+                        .and_then(|id| tool_results.get(id))
+                        .cloned();
 
                     let paired = ToolCall {
                         tool_name: tc.tool_name.clone(),
-                        input: clean_input.clone(),
+                        input: tc.input.clone(),
                         result: result.clone(),
                         duration_ms: tc.duration_ms,
                         failed: tc.failed,
+                        tool_use_id: tc.tool_use_id.clone(),
                     };
 
                     // Extract file accesses
                     extract_file_access(
                         &paired.tool_name,
-                        &clean_input,
+                        &paired.input,
                         rec.timestamp,
                         &mut files_read_map,
                     );
 
                     // Extract file changes
-                    extract_file_change(&paired.tool_name, &clean_input, &mut files_changed_map);
+                    extract_file_change(&paired.tool_name, &paired.input, &mut files_changed_map);
 
                     // Extract commands
-                    if let Some(cmd) =
-                        extract_command(&paired.tool_name, &clean_input, &result, rec.timestamp)
-                    {
+                    if let Some(cmd) = extract_command(
+                        &paired.tool_name,
+                        &paired.input,
+                        &result,
+                        rec.timestamp,
+                        paired.tool_use_id.clone(),
+                    ) {
                         commands.push(cmd);
                     }
 
@@ -463,20 +460,18 @@ fn extract_message_content(message: Option<&Value>, _record_type: &str) -> (Stri
                             .and_then(|n| n.as_str())
                             .unwrap_or("unknown")
                             .to_string();
-                        let mut input = block
+                        let input = block
                             .get("input")
                             .cloned()
                             .unwrap_or(Value::Object(Default::default()));
 
-                        // Store the tool_use_id for pairing
-                        let tool_id = block
+                        // Keep the tool_use id: it pairs results here and
+                        // correlates hook-event spool entries at merge time.
+                        let tool_use_id = block
                             .get("id")
                             .and_then(|id| id.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        if let Some(obj) = input.as_object_mut() {
-                            obj.insert("__tool_use_id__".to_string(), Value::String(tool_id));
-                        }
+                            .filter(|id| !id.is_empty())
+                            .map(str::to_string);
 
                         tool_calls.push(ToolCall {
                             tool_name,
@@ -484,6 +479,7 @@ fn extract_message_content(message: Option<&Value>, _record_type: &str) -> (Stri
                             result: None,
                             duration_ms: None,
                             failed: None,
+                            tool_use_id,
                         });
                     }
                     Some("tool_result") => {
@@ -704,6 +700,7 @@ fn extract_command(
     input: &Value,
     result: &Option<String>,
     timestamp: DateTime<Utc>,
+    tool_use_id: Option<String>,
 ) -> Option<CommandExecution> {
     if tool_name != "Bash" && tool_name != "bash" {
         return None;
@@ -721,7 +718,8 @@ fn extract_command(
         stderr: None,
         timestamp,
         duration_ms: None,
-        exit_code_source: None,
+        exit_code_source: exit_code.map(|_| ExitCodeSource::Inferred),
+        tool_use_id,
     })
 }
 
@@ -1240,6 +1238,42 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_retains_tool_use_ids_for_hook_correlation() {
+        let path = test_data_path("sample-session-basic.jsonl");
+        let session = parse_jsonl_file(&path, "/home/user/project").unwrap();
+
+        // Every tool call keeps its transcript tool_use id...
+        let bash_call = session
+            .conversation
+            .iter()
+            .flat_map(|m| m.tool_calls.iter())
+            .find(|tc| tc.tool_name == "Bash")
+            .expect("fixture has a Bash tool call");
+        assert_eq!(bash_call.tool_use_id.as_deref(), Some("toolu_bash_001"));
+
+        // ...WITHOUT leaking the internal pairing marker into the input.
+        for tc in session
+            .conversation
+            .iter()
+            .flat_map(|m| m.tool_calls.iter())
+        {
+            assert!(
+                tc.input.get("__tool_use_id__").is_none(),
+                "internal pairing marker must not appear in stored input: {:?}",
+                tc.input
+            );
+        }
+
+        // CommandExecutions carry the id of the Bash call they came from.
+        let cmd = session
+            .commands
+            .iter()
+            .find(|c| c.command.contains("cargo test"))
+            .expect("fixture has a cargo test command");
+        assert_eq!(cmd.tool_use_id.as_deref(), Some("toolu_bash_001"));
+    }
+
+    #[test]
     fn test_parse_file_changes() {
         let path = test_data_path("sample-session-basic.jsonl");
         let session = parse_jsonl_file(&path, "/home/user/project").unwrap();
@@ -1331,6 +1365,7 @@ mod tests {
             timestamp: Utc::now(),
             duration_ms: None,
             exit_code_source: None,
+            tool_use_id: None,
         }];
         assert_eq!(derive_session_outcome(&commands), SessionOutcome::Success);
 
@@ -1343,6 +1378,7 @@ mod tests {
             timestamp: Utc::now(),
             duration_ms: None,
             exit_code_source: None,
+            tool_use_id: None,
         }];
         assert_eq!(
             derive_session_outcome(&commands),
@@ -1358,6 +1394,7 @@ mod tests {
             timestamp: Utc::now(),
             duration_ms: None,
             exit_code_source: None,
+            tool_use_id: None,
         }];
         assert_eq!(
             derive_session_outcome(&commands),
@@ -1376,6 +1413,7 @@ mod tests {
             timestamp: Utc::now(),
             duration_ms: None,
             exit_code_source: None,
+            tool_use_id: None,
         }];
         assert_eq!(
             derive_session_outcome(&commands),
@@ -1585,6 +1623,7 @@ THIS IS NOT JSON
             result: Some("File .env updated successfully".to_string()),
             duration_ms: None,
             failed: None,
+            tool_use_id: None,
         };
         let mut s = session_with_change("Refactor auth to JWT, use RS256", vec![edit_call], ".env");
         mark_discussed_files(&mut s);
@@ -1611,6 +1650,7 @@ THIS IS NOT JSON
             result: Some("(file contents)".to_string()),
             duration_ms: None,
             failed: None,
+            tool_use_id: None,
         };
         let mut s = session_with_change("Fix startup", vec![read_call], "src/config.rs");
         mark_discussed_files(&mut s);

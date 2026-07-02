@@ -5,6 +5,7 @@
 
 pub mod error;
 pub mod git;
+pub mod hook_events;
 pub mod jj;
 pub mod jsonl;
 pub mod prompts;
@@ -17,6 +18,7 @@ pub use error::{ReaderError, Result};
 pub use git::{
     build_commit_message, build_per_task_commit_message, is_git_available, parse_gurgeh_trailers,
 };
+pub use hook_events::{merge_hook_events, read_spool, HookEvent, MergeReport, SpoolRead};
 pub use jj::{
     aggregate_run_diff, attribute_team_changes, extract_session_changes, is_jj_available,
     merge_jj_into_sessions, per_commit_diffs, CommitDiff,

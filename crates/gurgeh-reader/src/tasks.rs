@@ -442,6 +442,7 @@ mod tests {
             result: None,
             duration_ms: None,
             failed: None,
+            tool_use_id: None,
         };
 
         let conversation = vec![make_msg_with_tool_calls(ts(1000), vec![tool_call])];
@@ -544,6 +545,7 @@ mod tests {
             result: None,
             duration_ms: None,
             failed: None,
+            tool_use_id: None,
         };
 
         let conversation = vec![
@@ -659,6 +661,7 @@ mod tests {
             result: None,
             duration_ms: None,
             failed: None,
+            tool_use_id: None,
         };
 
         let conversation = vec![make_msg_with_tool_calls(ts(1000), vec![tool_call])];

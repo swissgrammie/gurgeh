@@ -392,6 +392,7 @@ mod tests {
             timestamp: started_at + Duration::minutes(2),
             duration_ms: None,
             exit_code_source: None,
+            tool_use_id: None,
         });
         s.outcome = SessionOutcome::Success;
         s
@@ -595,6 +596,7 @@ mod tests {
             timestamp: Utc::now(),
             duration_ms: None,
             exit_code_source: None,
+            tool_use_id: None,
         });
         s2.commands.push(CommandExecution {
             command: "cargo test".to_string(),
@@ -604,6 +606,7 @@ mod tests {
             timestamp: Utc::now(),
             duration_ms: None,
             exit_code_source: None,
+            tool_use_id: None,
         });
 
         let refs: Vec<&Session> = vec![&s1, &s2];
