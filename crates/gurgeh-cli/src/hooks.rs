@@ -241,31 +241,34 @@ fn session_file_name(payload: &Value) -> Option<String> {
     Some(format!("{id}.jsonl"))
 }
 
-/// Cap `tool_output.stdout` / `tool_output.stderr` at [`MAX_OUTPUT_BYTES`]
-/// each, truncating on a char boundary and setting a `<key>_truncated: true`
+/// Cap the tool output's `stdout` / `stderr` at [`MAX_OUTPUT_BYTES`] each,
+/// truncating on a char boundary and setting a `<key>_truncated: true`
 /// sibling. Full text lives in the transcript; the spool's job is exit codes
 /// and timing (also the capture-time-redaction posture).
+///
+/// Real Claude Code payloads (2.1.198, Task-7 spike) carry the output under
+/// `tool_response`; the design doc's original name was `tool_output`. Both
+/// are covered.
 fn truncate_tool_output(payload: &mut Value) {
-    let Some(tool_output) = payload
-        .get_mut("tool_output")
-        .and_then(Value::as_object_mut)
-    else {
-        return;
-    };
-    for key in ["stdout", "stderr"] {
-        let truncated = match tool_output.get_mut(key) {
-            Some(Value::String(s)) if s.len() > MAX_OUTPUT_BYTES => {
-                let mut end = MAX_OUTPUT_BYTES;
-                while !s.is_char_boundary(end) {
-                    end -= 1;
-                }
-                s.truncate(end);
-                true
-            }
-            _ => false,
+    for output_key in ["tool_output", "tool_response"] {
+        let Some(tool_output) = payload.get_mut(output_key).and_then(Value::as_object_mut) else {
+            continue;
         };
-        if truncated {
-            tool_output.insert(format!("{key}_truncated"), Value::Bool(true));
+        for key in ["stdout", "stderr"] {
+            let truncated = match tool_output.get_mut(key) {
+                Some(Value::String(s)) if s.len() > MAX_OUTPUT_BYTES => {
+                    let mut end = MAX_OUTPUT_BYTES;
+                    while !s.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    s.truncate(end);
+                    true
+                }
+                _ => false,
+            };
+            if truncated {
+                tool_output.insert(format!("{key}_truncated"), Value::Bool(true));
+            }
         }
     }
 }
@@ -393,6 +396,33 @@ mod tests {
         assert!(stored.chars().all(|c| c == '€'), "no mangled tail char");
         assert_eq!(out["stdout_truncated"], true);
         assert_eq!(out["exit_code"], 0, "siblings untouched");
+    }
+
+    #[test]
+    fn truncates_large_stdout_under_tool_response_key() {
+        // Real Claude Code payloads (2.1.198, Task-7 spike) use
+        // `tool_response`, not the design doc's `tool_output` — truncation
+        // must cover the key that actually arrives.
+        let (_tmp, w) = writer();
+        let big = "x".repeat(100 * 1024);
+        let payload = serde_json::json!({
+            "session_id": "abc",
+            "cwd": "/p",
+            "tool_response": { "stdout": big, "stderr": "small", "interrupted": false }
+        })
+        .to_string();
+
+        let path = w.append_event("post-tool-use", &payload).unwrap();
+
+        let envelope: Value = serde_json::from_str(read_lines(&path)[0].as_str()).unwrap();
+        let out = &envelope["payload"]["tool_response"];
+        assert!(
+            out["stdout"].as_str().unwrap().len() <= MAX_OUTPUT_BYTES,
+            "tool_response.stdout capped at 64KiB"
+        );
+        assert_eq!(out["stdout_truncated"], true);
+        assert_eq!(out["stderr"], "small", "small sibling untouched");
+        assert_eq!(out["interrupted"], false);
     }
 
     #[test]

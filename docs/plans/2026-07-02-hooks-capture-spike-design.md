@@ -109,3 +109,98 @@ Integration: synthetic transcript + synthetic spool → merged session snapshot.
 3. Canary green in CI.
 4. Capture overhead per tool call measured and stated.
 5. Honest statement of what the spike does NOT deliver: full event-capture subsystem (Phase 1), user-scope install, subagent/compaction events.
+
+## Addendum — Task 7 empirical findings (2026-07-02, Claude Code 2.1.198, macOS/darwin)
+
+Method: `gurgeh hooks install --create` in a scratch git project, then one real headless
+session (`claude -p`, `--allowedTools "Bash,Write,Edit"`) scripted to run
+`echo hello && exit 0`, `false`, an Edit on a nonexistent file, and a Write. Transcript
+confirmed all four tool calls executed. Spool: 7 lines, no `errors.log` created.
+
+### 1. `tool_use_id`: YES — snake_case `tool_use_id`
+
+Both `PostToolUse` and `PostToolUseFailure` payloads carry `tool_use_id` (e.g.
+`"toolu_01VDoV5tDXan7odYrvTuaFXD"`), matching the transcript's tool-use ids exactly.
+The merge correlated 3/3 events by id (pass 1); the positional fallback (pass 2) was
+never needed. The parser's acceptance of both `tool_use_id` and `toolUseId` stands.
+
+### 2. `PostToolUseFailure`: EXISTS and FIRES — but not the way the docs implied
+
+Verdict on the verifier's question: the event is real. Empirically:
+
+- **Bash nonzero exit fires `PostToolUseFailure`, not `PostToolUse`.** Payload has
+  `error: "Exit code 1"` (a STRING — the only place the code appears), `is_interrupt:
+  false`, top-level `duration_ms`, `tool_input`, `tool_use_id` — and NO `tool_response`.
+- **A non-Bash tool-use error fired NEITHER event.** The Edit on a nonexistent file
+  produced `is_error: true` + `<tool_use_error>` in the transcript but no PostToolUse
+  and no PostToolUseFailure line in the spool. Input-validation failures are invisible
+  to post-tool hooks in 2.1.198; `ToolCall.failed` for those still depends on the
+  transcript's `is_error`.
+
+### 3. Payload shapes — corrections to this design's "research facts"
+
+The research fact "`PostToolUse` for Bash carries `tool_output: {exit_code, stdout,
+stderr}`" is **wrong for 2.1.198**:
+
+- The output object key is **`tool_response`**, not `tool_output`.
+- **No numeric exit code exists anywhere.** Successful Bash `tool_response` =
+  `{interrupted, isImage, noOutputExpected, stderr, stdout}`. The exit code is
+  channel-encoded: PostToolUse ⇒ 0; PostToolUseFailure ⇒ parse `error: "Exit code N"`.
+- `duration_ms` sits at the payload **top level** (not inside the output object).
+- Extra fields observed: `permission_mode`, `prompt_id`, `effort: {level}` on most
+  events; `stop` additionally carries `last_assistant_message`, `background_tasks`,
+  `session_crons`, `stop_hook_active`; `session-start` has `source: "startup"`;
+  `session-end` has `reason: "other"`. Every payload carries `session_id`,
+  `transcript_path`, `cwd` as documented.
+- Spool line sizes for this session: 612–1324 bytes per event (truncation nowhere near
+  triggered).
+
+### 4. Code fixes landed because of these findings
+
+- **Reader merge (`gurgeh-reader/src/hook_events.rs`, `apply_observed_output`)** — the
+  parser looked only for a numeric `exit_code`, which never arrives; without the fix NO
+  observed exit code would ever have been applied. New extraction ladder: explicit
+  `exit_code`/`exitCode` in `tool_output`/`tool_response` (future-proofing, still wins
+  if a version ships it) → failure event: parse `error: "Exit code N"`, skipped when
+  `is_interrupt: true` → success event: `tool_response` present and `interrupted !=
+  true` ⇒ observed 0. `duration_ms` accepted at payload top level. Tests:
+  `real_success_payload_without_exit_code_observes_zero`,
+  `real_failure_payload_parses_exit_code_from_error_string`,
+  `interrupted_success_payload_does_not_claim_exit_zero`,
+  `failure_error_without_exit_code_pattern_sets_no_code`,
+  `interrupt_failure_sets_no_exit_code`,
+  `explicit_exit_code_still_beats_success_channel_inference`.
+- **Capture truncation (`gurgeh-cli/src/hooks.rs`)** — truncated only
+  `tool_output.stdout/stderr`; real payloads use `tool_response`, so a megabyte stdout
+  would have been spooled untruncated. Now covers both keys. Test:
+  `truncates_large_stdout_under_tool_response_key`.
+
+### 5. End-to-end evidence (founder's machine)
+
+All six installed events fired headlessly. The Stop hook ingested synchronously
+(store populated the moment the session ended, `stop_hook_active: false` honored).
+Stored session after merge:
+
+- `echo hello && exit 0` → `exit_code: 0, exit_code_source: observed, duration_ms: 919`
+- `false` → `exit_code: 1, exit_code_source: observed, duration_ms: 36`; its
+  `ToolCall.failed: true`
+- `hook_events_summary`: matched 3, unmatched 0, corrupt_lines 0.
+
+### 6. Capture overhead
+
+Mean **5.0 ms** per `gurgeh hook-handler` invocation (n=20, median 4.8 ms, min 4.4,
+max 6.5; release binary, representative 886-byte PostToolUse payload, isolated HOME).
+Process spawn dominates; negligible against tool-call latency.
+
+### 7. Notes for the canary and Phase 1
+
+- The canary must assert the failing command's exit code arrives via
+  **PostToolUseFailure's error string** — and must NOT expect a PostToolUse event for
+  the failing command.
+- `gurgeh ingest` (batch) scans `~/.claude/projects` only; this machine wraps `claude`
+  with `CLAUDE_CONFIG_DIR=~/.claude-personal` for personal dirs, so batch ingest misses
+  those transcripts. Stop-hook ingest is unaffected (absolute `transcript_path` from
+  the payload). Phase 1: consider honoring `CLAUDE_CONFIG_DIR`.
+- Non-Bash tool failures produce no hook event in 2.1.198 — if a later version starts
+  firing PostToolUseFailure for them, the merge already handles it (marks
+  `ToolCall.failed`, no exit-code claim without a parseable error string).

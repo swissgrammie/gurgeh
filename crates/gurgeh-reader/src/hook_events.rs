@@ -83,10 +83,11 @@ pub fn read_spool(path: &Path) -> SpoolRead {
 /// 2. Fallback: `(tool_name, tool_input.command, occurrence-order)` — the Nth
 ///    spool event with a given key matches the Nth transcript entry with it.
 ///
-/// On a PostToolUse match for Bash the observed `tool_output.exit_code`
-/// OVERWRITES any inferred exit code (even on disagreement — the hook saw the
-/// real code); `stderr`/`duration_ms` only fill in blanks. PostToolUseFailure
-/// marks the matching `ToolCall.failed`. Everything else is counted only.
+/// On a match for Bash the observed exit code (see [`apply_observed_output`]
+/// for how it is extracted from real payloads) OVERWRITES any inferred exit
+/// code (even on disagreement — the hook saw the real execution);
+/// `stderr`/`duration_ms` only fill in blanks. PostToolUseFailure marks the
+/// matching `ToolCall.failed`. Everything else is counted only.
 pub fn merge_hook_events(session: &mut Session, spool: &SpoolRead) -> MergeReport {
     let mut counts: HashMap<String, u64> = HashMap::new();
     let mut matched = 0usize;
@@ -116,8 +117,11 @@ pub fn merge_hook_events(session: &mut Session, spool: &SpoolRead) -> MergeRepor
                 // Either event type may carry observed execution facts for a
                 // Bash command (a failed command still has a real exit code).
                 if let Some(cmd_idx) = hit.command_idx {
-                    observed_applied |=
-                        apply_observed_output(&mut session.commands[cmd_idx], &event.payload);
+                    observed_applied |= apply_observed_output(
+                        &mut session.commands[cmd_idx],
+                        &event.payload,
+                        kind == "posttoolusefailure",
+                    );
                 }
                 matched += 1;
             }
@@ -194,14 +198,49 @@ fn payload_tool_output(payload: &Value) -> Option<&Value> {
 /// transcript may legitimately hold richer text). Returns whether an
 /// observed exit code was applied (the caller re-derives the session
 /// outcome when any was).
-fn apply_observed_output(cmd: &mut gurgeh_schema::CommandExecution, payload: &Value) -> bool {
-    let Some(output) = payload_tool_output(payload) else {
-        return false;
-    };
-    let exit_code = output
-        .get("exit_code")
-        .or_else(|| output.get("exitCode"))
-        .and_then(Value::as_i64);
+///
+/// Exit-code extraction, in order (real shapes per the Task-7 empirical
+/// addendum in the design doc — Claude Code 2.1.198 never sends a numeric
+/// exit_code field):
+/// 1. Explicit `exit_code`/`exitCode` inside `tool_output`/`tool_response`
+///    (the shape the docs described; kept in case a version ships it).
+/// 2. Failure event: parse `error: "Exit code N"` — nonzero Bash exits fire
+///    PostToolUseFailure with the code embedded in that string. Skipped when
+///    `is_interrupt` is true (a user interrupt is not a command exit).
+/// 3. Success event: a `tool_response` object with `interrupted != true` on
+///    the PostToolUse channel IS the observation of exit 0.
+fn apply_observed_output(
+    cmd: &mut gurgeh_schema::CommandExecution,
+    payload: &Value,
+    is_failure_event: bool,
+) -> bool {
+    let output = payload_tool_output(payload);
+
+    let explicit = output.and_then(|o| {
+        o.get("exit_code")
+            .or_else(|| o.get("exitCode"))
+            .and_then(Value::as_i64)
+    });
+    let exit_code = explicit.or_else(|| {
+        if is_failure_event {
+            if payload.get("is_interrupt").and_then(Value::as_bool) == Some(true) {
+                return None;
+            }
+            payload
+                .get("error")
+                .and_then(Value::as_str)
+                .and_then(parse_exit_code_error)
+        } else {
+            // A tool_response on the success channel that wasn't interrupted
+            // means the command completed with exit 0.
+            let interrupted = output
+                .and_then(|o| o.get("interrupted"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            (output.is_some() && !interrupted).then_some(0)
+        }
+    });
+
     let applied = if let Some(code) = exit_code {
         cmd.exit_code = Some(i32::try_from(code).unwrap_or(i32::MAX));
         cmd.exit_code_source = Some(ExitCodeSource::Observed);
@@ -210,17 +249,36 @@ fn apply_observed_output(cmd: &mut gurgeh_schema::CommandExecution, payload: &Va
         false
     };
     if cmd.stderr.is_none() {
-        if let Some(stderr) = output.get("stderr").and_then(Value::as_str) {
+        if let Some(stderr) = output.and_then(|o| o.get("stderr")).and_then(Value::as_str) {
             cmd.stderr = Some(stderr.to_string());
         }
     }
     if cmd.duration_ms.is_none() {
+        // Real payloads carry duration_ms at the top level; the documented
+        // shape had it inside the output object. Accept both.
         cmd.duration_ms = output
-            .get("duration_ms")
-            .or_else(|| output.get("durationMs"))
+            .and_then(|o| o.get("duration_ms").or_else(|| o.get("durationMs")))
+            .or_else(|| {
+                payload
+                    .get("duration_ms")
+                    .or_else(|| payload.get("durationMs"))
+            })
             .and_then(Value::as_u64);
     }
     applied
+}
+
+/// Parse Claude Code's PostToolUseFailure `error` string for a Bash exit
+/// code. Observed shape (2.1.198): exactly `"Exit code 1"`. Tolerates
+/// trailing text after the number, nothing before the prefix.
+fn parse_exit_code_error(error: &str) -> Option<i64> {
+    let rest = error.strip_prefix("Exit code ")?;
+    let digits: &str = rest
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(|c: char| !c.is_ascii_digit());
+    digits.parse::<i64>().ok()
 }
 
 // ── correlation ─────────────────────────────────────────────────────
@@ -1114,5 +1172,199 @@ mod tests {
         assert_eq!(cmd.exit_code, Some(2));
         assert_eq!(cmd.exit_code_source, Some(ExitCodeSource::Observed));
         assert_eq!(cmd.stderr.as_deref(), Some("error: linker failed"));
+    }
+
+    // ── real payload shapes (empirical spike, Claude Code 2.1.198) ──
+    //
+    // The Task-7 spike found the real payloads differ from the docs the
+    // design was written against:
+    // - Successful Bash PostToolUse carries `tool_response` with NO
+    //   exit_code at all ({interrupted, isImage, noOutputExpected, stdout,
+    //   stderr}) — success on the PostToolUse channel IS the observation
+    //   of exit 0.
+    // - A nonzero Bash exit fires PostToolUseFailure instead, with the code
+    //   embedded in an `error` STRING ("Exit code 1") and no tool_response.
+    // - `duration_ms` lives at the payload top level, not inside the output.
+
+    #[test]
+    fn real_success_payload_without_exit_code_observes_zero() {
+        let mut session = session_with(
+            vec![bash_command(
+                "echo hello && exit 0",
+                None,
+                Some("toolu_real_ok"),
+            )],
+            vec![bash_call("echo hello && exit 0", Some("toolu_real_ok"))],
+        );
+        let spool = spool_of(vec![post_tool_use(serde_json::json!({
+            "session_id": "586597ea",
+            "cwd": "/scratch",
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Bash",
+            "tool_use_id": "toolu_real_ok",
+            "tool_input": {"command": "echo hello && exit 0", "description": "Echo"},
+            "tool_response": {
+                "interrupted": false,
+                "isImage": false,
+                "noOutputExpected": false,
+                "stderr": "",
+                "stdout": "hello"
+            },
+            "duration_ms": 21,
+            "permission_mode": "default"
+        }))]);
+
+        let report = merge_hook_events(&mut session, &spool);
+
+        assert_eq!(report.matched, 1);
+        let cmd = &session.commands[0];
+        assert_eq!(
+            cmd.exit_code,
+            Some(0),
+            "PostToolUse success channel = observed exit 0"
+        );
+        assert_eq!(cmd.exit_code_source, Some(ExitCodeSource::Observed));
+        assert_eq!(cmd.duration_ms, Some(21), "top-level duration_ms merged");
+    }
+
+    #[test]
+    fn real_failure_payload_parses_exit_code_from_error_string() {
+        let mut session = session_with(
+            vec![bash_command("false", Some(0), Some("toolu_real_fail"))],
+            vec![bash_call("false", Some("toolu_real_fail"))],
+        );
+        let spool = spool_of(vec![HookEvent {
+            received_at: Utc::now(),
+            hook_event: "post-tool-use-failure".to_string(),
+            payload: serde_json::json!({
+                "session_id": "586597ea",
+                "cwd": "/scratch",
+                "hook_event_name": "PostToolUseFailure",
+                "tool_name": "Bash",
+                "tool_use_id": "toolu_real_fail",
+                "tool_input": {"command": "false", "description": "Run false"},
+                "error": "Exit code 1",
+                "is_interrupt": false,
+                "duration_ms": 36
+            }),
+        }]);
+
+        let report = merge_hook_events(&mut session, &spool);
+
+        assert_eq!(report.matched, 1);
+        let cmd = &session.commands[0];
+        assert_eq!(
+            cmd.exit_code,
+            Some(1),
+            "exit code parsed out of the error string, overwriting inferred 0"
+        );
+        assert_eq!(cmd.exit_code_source, Some(ExitCodeSource::Observed));
+        assert_eq!(cmd.duration_ms, Some(36));
+        assert_eq!(
+            session.conversation[0].tool_calls[0].failed,
+            Some(true),
+            "failure event still marks the tool call failed"
+        );
+    }
+
+    #[test]
+    fn interrupted_success_payload_does_not_claim_exit_zero() {
+        let mut session = session_with(
+            vec![bash_command("sleep 999", None, Some("toolu_intr"))],
+            vec![bash_call("sleep 999", Some("toolu_intr"))],
+        );
+        let spool = spool_of(vec![post_tool_use(serde_json::json!({
+            "tool_name": "Bash",
+            "tool_use_id": "toolu_intr",
+            "tool_input": {"command": "sleep 999"},
+            "tool_response": {"interrupted": true, "stdout": "", "stderr": ""}
+        }))]);
+
+        merge_hook_events(&mut session, &spool);
+
+        assert_eq!(
+            session.commands[0].exit_code, None,
+            "an interrupted call has no known exit code"
+        );
+        assert_eq!(session.commands[0].exit_code_source, None);
+    }
+
+    #[test]
+    fn failure_error_without_exit_code_pattern_sets_no_code() {
+        let mut session = session_with(
+            vec![bash_command("weird", None, Some("toolu_weird"))],
+            vec![bash_call("weird", Some("toolu_weird"))],
+        );
+        let spool = spool_of(vec![HookEvent {
+            received_at: Utc::now(),
+            hook_event: "post-tool-use-failure".to_string(),
+            payload: serde_json::json!({
+                "tool_name": "Bash",
+                "tool_use_id": "toolu_weird",
+                "tool_input": {"command": "weird"},
+                "error": "Command timed out",
+                "is_interrupt": false
+            }),
+        }]);
+
+        merge_hook_events(&mut session, &spool);
+
+        assert_eq!(session.commands[0].exit_code, None);
+        assert_eq!(session.commands[0].exit_code_source, None);
+        assert_eq!(
+            session.conversation[0].tool_calls[0].failed,
+            Some(true),
+            "still marked failed even without a parseable code"
+        );
+    }
+
+    #[test]
+    fn interrupt_failure_sets_no_exit_code() {
+        let mut session = session_with(
+            vec![bash_command("sleep 999", None, Some("toolu_kill"))],
+            vec![bash_call("sleep 999", Some("toolu_kill"))],
+        );
+        let spool = spool_of(vec![HookEvent {
+            received_at: Utc::now(),
+            hook_event: "post-tool-use-failure".to_string(),
+            payload: serde_json::json!({
+                "tool_name": "Bash",
+                "tool_use_id": "toolu_kill",
+                "tool_input": {"command": "sleep 999"},
+                "error": "Exit code 130",
+                "is_interrupt": true
+            }),
+        }]);
+
+        merge_hook_events(&mut session, &spool);
+
+        assert_eq!(
+            session.commands[0].exit_code, None,
+            "user interrupt is not an observed command exit"
+        );
+    }
+
+    #[test]
+    fn explicit_exit_code_still_beats_success_channel_inference() {
+        // If a future Claude Code version puts exit_code back into the
+        // output object, the explicit value must win over channel inference.
+        let mut session = session_with(
+            vec![bash_command("mystery", None, Some("toolu_exp"))],
+            vec![bash_call("mystery", Some("toolu_exp"))],
+        );
+        let spool = spool_of(vec![post_tool_use(serde_json::json!({
+            "tool_name": "Bash",
+            "tool_use_id": "toolu_exp",
+            "tool_input": {"command": "mystery"},
+            "tool_response": {"exit_code": 7, "interrupted": false, "stdout": "", "stderr": ""}
+        }))]);
+
+        merge_hook_events(&mut session, &spool);
+
+        assert_eq!(session.commands[0].exit_code, Some(7));
+        assert_eq!(
+            session.commands[0].exit_code_source,
+            Some(ExitCodeSource::Observed)
+        );
     }
 }
