@@ -8,13 +8,31 @@ Get Gurgeh installed and configured on a developer workstation in about 10 minut
 |---|---|---|
 | Rust 1.70+ (only for Option B, build from source) | Gurgeh is a Cargo workspace; skip this if you use the prebuilt-binary installer | `rustc --version` |
 | `git` 2.30+ | Gurgeh reads git history and parses commit trailers | `git --version` |
-| `jj` (optional but recommended) | jj snapshot history is the per-task substrate Gurgeh correlates | `jj --version` |
+| `jj` (optional but recommended) | jj snapshot history is the per-turn diff substrate Gurgeh correlates — see [No jj? Here's exactly what you get](#no-jj-heres-exactly-what-you-get) | `jj --version` |
 | Claude Code or another agent that writes JSONL session logs | The data Gurgeh ingests | Check that `~/.claude/projects/` exists |
 | GitHub OR GitLab access (only for `gurgeh mr-update`) | The MR/PR auto-populate step calls the forge's REST API | Open your repo's web UI and confirm you can read PRs/MRs |
 
 Gurgeh supports **both GitHub (Pull Requests) and GitLab (Merge Requests).** The backend is chosen per-repo: Gurgeh parses the `origin` remote URL automatically, and you can override it in `<repo>/.gurgeh/config.toml`. For local-only repos with no remote, the CLI prompts you once and persists the choice. Configure the env vars for whichever forges you target — you can have both sets active at once and Gurgeh picks the right one per repo.
 
-If `jj` isn't installed, Gurgeh still works — it just won't have snapshot-level detail in the conversation view. Snapshots come from jj hooks (`on-stop.sh`, `on-test-pass.sh`); without them, you only see git commits.
+## No jj? Here's exactly what you get
+
+Gurgeh's core loop works on a git-only machine. The table below is the exact contract — every row is verified against the code, not aspiration. When jj is unavailable, `gurgeh ingest` tells you so with a single `note:` line on stderr (once per invocation) naming what's lost and how to get it.
+
+| Capability | With jj | Git-only (no jj) |
+|---|---|---|
+| Prompt extraction (sessions grouped into prompts/runs, tasks extracted) | Yes | **Identical** — all derived from the Claude Code transcript |
+| Hook capture with observed exit codes (`gurgeh hooks install`) | Yes | **Identical** — observed events come from Claude Code hooks, not jj |
+| Review states (approve/reject, preserved across re-ingest) | Yes | **Identical** |
+| Unexplained-change detection | Yes | **Identical** — computed from the transcript itself (files the agent changed vs. files it discussed), so it needs neither jj nor git |
+| Pre-push review (`gurgeh review`): scope, prompt list, prompt-level file list, MR description | Yes | **Identical** — scope comes from git; file lists come from the transcript |
+| `gurgeh commit` (promote a prompt to one git commit with Gurgeh trailers) | Yes | **Identical** — it's a plain `git add -A` + `git commit` |
+| `gurgeh mr-update` / `mr-init` | Yes | **Identical** |
+| Per-turn snapshot detail (jj change list per session/prompt) | Yes | **Lost** — no snapshots are recorded |
+| Dashboard Diff and Commits panels | Populated from jj history | **Empty** — there is currently no git fallback for these panels |
+| Per-task file attribution in the review UI | Files matched via task ↔ snapshot correlation | **Empty per-task file lists** (the prompt-level file list still works) |
+| `gurgeh commit --per-task` (split a prompt into one commit per task) | Yes | **Fails with an error** — task splitting needs the jj snapshot ↔ task correlation |
+
+To get the full column: install jj (<https://jj-vcs.github.io/jj/latest/install-and-setup/>), then run `jj git init --colocate` inside your existing git repo. Colocation is non-destructive — git keeps working exactly as before, and the next `gurgeh ingest` picks up snapshot detail automatically.
 
 ## Step 1 — Install Gurgeh
 

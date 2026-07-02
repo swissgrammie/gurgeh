@@ -21,7 +21,7 @@ pub use git::{
 pub use hook_events::{merge_hook_events, read_spool, HookEvent, MergeReport, SpoolRead};
 pub use jj::{
     aggregate_run_diff, attribute_team_changes, extract_session_changes, is_jj_available,
-    merge_jj_into_sessions, per_commit_diffs, CommitDiff,
+    jj_status, merge_jj_into_sessions, per_commit_diffs, CommitDiff, JjStatus,
 };
 pub use jsonl::{
     check_specs_for_files, extract_spec_references, parse_jsonl_file, parse_jsonl_reader,

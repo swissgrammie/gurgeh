@@ -387,6 +387,9 @@ fn cmd_ingest(all: bool) -> Result<(), Box<dyn std::error::Error>> {
     let mut total_runs = 0u32;
     let mut total_prompts = 0u32;
     let mut total_unexplained = 0u32;
+    // jj probe results for projects that actually had sessions; feeds the
+    // one-per-invocation jj-less nudge after the loop.
+    let mut jj_statuses: Vec<gurgeh_reader::JjStatus> = Vec::new();
 
     // Hook-event spool location — same derivation as the hook handler, so
     // batch ingest merges the observed execution facts the hooks captured.
@@ -404,6 +407,7 @@ fn cmd_ingest(all: bool) -> Result<(), Box<dyn std::error::Error>> {
         total_unexplained += result.unexplained;
 
         if result.sessions > 0 {
+            jj_statuses.push(result.jj_status);
             println!(
                 "  {} — {} sessions → {} runs, {} prompts{}",
                 project_path,
@@ -417,6 +421,13 @@ fn cmd_ingest(all: bool) -> Result<(), Box<dyn std::error::Error>> {
                 }
             );
         }
+    }
+
+    // jj-less golden path: name the degradation ONCE per invocation, on
+    // stderr, with the fix. Interactive command only — the Stop-hook ingest
+    // path never prints (hooks are silent by contract).
+    if let Some(nudge) = ingest::jj_degradation_notice(&jj_statuses) {
+        eprintln!("{nudge}");
     }
 
     println!(

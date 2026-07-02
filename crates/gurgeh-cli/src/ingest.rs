@@ -1,7 +1,8 @@
 use std::path::Path;
 
 use gurgeh_reader::{
-    group_sessions_into_prompts, group_sessions_into_runs, merge_jj_into_sessions, parse_jsonl_file,
+    group_sessions_into_prompts, group_sessions_into_runs, merge_jj_into_sessions,
+    parse_jsonl_file, JjStatus,
 };
 use gurgeh_storage::{LocalStore, SessionStore};
 
@@ -10,6 +11,10 @@ pub struct IngestResult {
     pub runs: u32,
     pub prompts: u32,
     pub unexplained: u32,
+    /// What the jj probe found for this project — the honest name for the
+    /// snapshot-detail degradation (jj-less golden path). Not available ⇒
+    /// sessions carry no per-turn jj snapshots.
+    pub jj_status: JjStatus,
 }
 
 /// What single-session ingest did (the Stop-hook path).
@@ -25,6 +30,37 @@ pub struct IngestOutcome {
     pub hook_events_matched: usize,
     /// Correlation-eligible spool events that matched nothing.
     pub hook_events_unmatched: usize,
+    /// What the jj probe found (see [`IngestResult::jj_status`]). The hook
+    /// handler stays silent about it — hooks never print — but the fact is
+    /// carried so callers can surface it.
+    pub jj_status: JjStatus,
+}
+
+/// The one-line jj-less nudge for an interactive ingest invocation, or
+/// `None` when every probed project had jj. Rate limit: this is called once
+/// per invocation with ALL probed statuses, so the nudge is printed at most
+/// once — never once per session or per project. A missing binary
+/// (installable) outranks a repo that merely lacks a jj workspace.
+///
+/// Callers must print this to STDERR and only from interactive commands —
+/// the Stop-hook ingest path is silent by contract.
+pub fn jj_degradation_notice(statuses: &[JjStatus]) -> Option<String> {
+    const LOST_AND_KEPT: &str = "snapshot-level detail (per-turn diffs in the dashboard, \
+         per-task commit splitting) is unavailable; you still get prompts, observed outcomes, \
+         review states, and unexplained-change detection from the transcript";
+    if statuses.contains(&JjStatus::BinaryMissing) {
+        Some(format!(
+            "note: jj not found — {LOST_AND_KEPT}. Install jj: \
+             https://jj-vcs.github.io/jj/latest/install-and-setup/"
+        ))
+    } else if statuses.contains(&JjStatus::NotAJjRepo) {
+        Some(format!(
+            "note: no jj workspace in this repo — {LOST_AND_KEPT}. Enable it: \
+             run `jj git init --colocate` in the repo."
+        ))
+    } else {
+        None
+    }
 }
 
 /// Ingest ONE transcript file — the synchronous Stop-hook path (design
@@ -59,8 +95,9 @@ pub fn ingest_session_file(
         .into());
     }
 
-    // Merge jj changes (graceful no-op when jj isn't available).
-    merge_jj_into_sessions(std::slice::from_mut(&mut session), &project_path);
+    // Merge jj changes (graceful no-op when jj isn't available; the status
+    // is carried in the outcome so the degradation is named, not silent).
+    let jj_status = merge_jj_into_sessions(std::slice::from_mut(&mut session), &project_path);
 
     // Merge the hook-event spool. A missing spool file means hooks never fired
     // for this session — skip the merge entirely so the result is
@@ -155,6 +192,7 @@ pub fn ingest_session_file(
         prompts: prompts.len() as u32,
         hook_events_matched,
         hook_events_unmatched,
+        jj_status,
     })
 }
 
@@ -259,6 +297,7 @@ pub fn ingest_project(
             runs: 0,
             prompts: 0,
             unexplained: 0,
+            jj_status: gurgeh_reader::jj_status(project_path),
         });
     }
 
@@ -288,14 +327,17 @@ pub fn ingest_project(
             runs: 0,
             prompts: 0,
             unexplained: 0,
+            jj_status: gurgeh_reader::jj_status(project_path),
         });
     }
 
     // Sort by start time
     sessions.sort_by_key(|s| s.started_at);
 
-    // Merge jj changes into sessions (extracts commits from jj history)
-    merge_jj_into_sessions(&mut sessions, project_path);
+    // Merge jj changes into sessions (extracts commits from jj history).
+    // The probe status is carried in the result: the jj-less degradation
+    // must be nameable by the caller, never silent.
+    let jj_status = merge_jj_into_sessions(&mut sessions, project_path);
 
     // Group into runs
     let runs = group_sessions_into_runs(&mut sessions, project_path);
@@ -326,6 +368,7 @@ pub fn ingest_project(
         runs: run_count,
         prompts: prompt_count,
         unexplained: unexplained_count,
+        jj_status,
     })
 }
 
@@ -855,6 +898,115 @@ mod tests {
     }
 
     // ── error shapes ────────────────────────────────────────────────
+
+    // ── jj-less golden path: degradation is named, never silent ──────
+    // The fixture project path (/home/user/gurgeh) does not exist on the
+    // machine running the tests, so the jj probe must report NotAJjRepo —
+    // and ingest must carry that fact instead of dropping it.
+
+    #[test]
+    fn single_session_ingest_reports_jj_unavailable_for_jj_less_project() {
+        let h = harness();
+
+        let outcome = ingest_session_file(&h.store, &fixture_transcript(), &h.events).unwrap();
+
+        assert_eq!(outcome.jj_status, gurgeh_reader::JjStatus::NotAJjRepo);
+        assert!(!outcome.jj_status.is_available());
+    }
+
+    #[test]
+    fn batch_ingest_reports_jj_unavailable_for_jj_less_project() {
+        let h = harness();
+        let project_dir = TempDir::new().unwrap();
+        std::fs::copy(
+            fixture_transcript(),
+            project_dir.path().join("session.jsonl"),
+        )
+        .unwrap();
+
+        let result =
+            ingest_project(&h.store, FIXTURE_PROJECT, project_dir.path(), &h.events).unwrap();
+
+        assert_eq!(result.jj_status, gurgeh_reader::JjStatus::NotAJjRepo);
+    }
+
+    #[test]
+    fn batch_ingest_reports_jj_available_in_a_jj_workspace() {
+        // Skip (not fail) on machines without the jj binary.
+        let probe = std::process::Command::new("jj").arg("--version").output();
+        if !probe.map(|o| o.status.success()).unwrap_or(false) {
+            eprintln!("skipping: jj binary not installed");
+            return;
+        }
+        let h = harness();
+        let repo = TempDir::new().unwrap();
+        let init = std::process::Command::new("jj")
+            .args(["git", "init"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert!(init.status.success(), "jj git init failed");
+        let project_dir = TempDir::new().unwrap();
+        write_ralph_transcript(project_dir.path(), "jjrepo-aaaa", (10, 0));
+
+        let result = ingest_project(
+            &h.store,
+            repo.path().to_str().unwrap(),
+            project_dir.path(),
+            &h.events,
+        )
+        .unwrap();
+
+        assert_eq!(result.jj_status, gurgeh_reader::JjStatus::Available);
+    }
+
+    // ── the nudge line: once per invocation, names the loss + the fix ─
+
+    #[test]
+    fn nudge_is_none_when_every_project_has_jj() {
+        use gurgeh_reader::JjStatus::*;
+        assert_eq!(jj_degradation_notice(&[]), None);
+        assert_eq!(jj_degradation_notice(&[Available, Available]), None);
+    }
+
+    #[test]
+    fn nudge_for_missing_binary_names_the_loss_and_the_install_url() {
+        use gurgeh_reader::JjStatus::*;
+        let line = jj_degradation_notice(&[BinaryMissing]).expect("nudge expected");
+        assert!(line.starts_with("note: jj not found"), "got: {line}");
+        assert!(
+            line.contains("per-turn diffs"),
+            "names what is lost: {line}"
+        );
+        assert!(
+            line.contains("https://jj-vcs.github.io/jj/latest/install-and-setup/"),
+            "names how to get it: {line}"
+        );
+        assert!(!line.contains('\n'), "one line, exactly: {line:?}");
+    }
+
+    #[test]
+    fn nudge_for_non_jj_repo_names_the_colocate_fix() {
+        use gurgeh_reader::JjStatus::*;
+        let line = jj_degradation_notice(&[NotAJjRepo]).expect("nudge expected");
+        assert!(
+            line.contains("jj git init --colocate"),
+            "names the fix: {line}"
+        );
+        assert!(!line.contains('\n'), "one line, exactly: {line:?}");
+    }
+
+    #[test]
+    fn nudge_is_one_line_even_across_many_jj_less_projects() {
+        use gurgeh_reader::JjStatus::*;
+        // `gurgeh ingest --all` over many projects: the nudge is rate-limited
+        // to one line per invocation, and BinaryMissing (installable) wins
+        // over NotAJjRepo when both appear.
+        let line =
+            jj_degradation_notice(&[NotAJjRepo, BinaryMissing, NotAJjRepo, Available]).unwrap();
+        assert!(!line.contains('\n'), "one line, exactly: {line:?}");
+        assert!(line.starts_with("note: jj not found"), "got: {line}");
+    }
 
     #[test]
     fn transcript_without_cwd_is_an_error() {

@@ -19,14 +19,54 @@ use crate::error::{ReaderError, Result};
 // jj availability check
 // ─────────────────────────────────────────────────────────────
 
-/// Check if jj is available and the cwd is a jj repo.
-pub fn is_jj_available(repo_path: &str) -> bool {
-    Command::new("jj")
+/// Outcome of probing jj for a project directory.
+///
+/// Carried through ingest results so the CLI (and later the dashboard/API)
+/// can name the degradation instead of silently dropping snapshot detail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JjStatus {
+    /// The jj binary runs and `repo_path` is inside a jj workspace.
+    Available,
+    /// The jj binary could not be spawned (not installed / not on PATH).
+    BinaryMissing,
+    /// jj runs, but `repo_path` is not inside a jj workspace (e.g. a
+    /// git-only repo without `jj git init --colocate`).
+    NotAJjRepo,
+}
+
+impl JjStatus {
+    /// True only when snapshot-level jj detail can be extracted.
+    pub fn is_available(self) -> bool {
+        self == JjStatus::Available
+    }
+}
+
+/// Probe jj for `repo_path`, distinguishing a missing binary from a
+/// directory that simply isn't a jj workspace.
+pub fn jj_status(repo_path: &str) -> JjStatus {
+    // A nonexistent dir makes `Command::current_dir` fail with NotFound —
+    // indistinguishable from a missing binary — so rule it out first.
+    if !std::path::Path::new(repo_path).is_dir() {
+        return JjStatus::NotAJjRepo;
+    }
+    match Command::new("jj")
         .args(["log", "--no-graph", "-r", "@", "--limit", "1"])
         .current_dir(repo_path)
         .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    {
+        Ok(o) if o.status.success() => JjStatus::Available,
+        // jj ran but errored: it exists, this just isn't a jj workspace
+        // (or the workspace is broken — either way, no snapshot detail).
+        Ok(_) => JjStatus::NotAJjRepo,
+        // Spawn failure: the binary itself is missing/unrunnable.
+        Err(_) => JjStatus::BinaryMissing,
+    }
+}
+
+/// Check if jj is available and the cwd is a jj repo.
+pub fn is_jj_available(repo_path: &str) -> bool {
+    jj_status(repo_path).is_available()
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -342,9 +382,14 @@ fn fallback_attribution(
 // ─────────────────────────────────────────────────────────────
 
 /// Merge jj changes into sessions (by time range).
-pub fn merge_jj_into_sessions(sessions: &mut [Session], repo_path: &str) {
-    if !is_jj_available(repo_path) {
-        return;
+///
+/// Returns the [`JjStatus`] the probe found so callers can report the
+/// degradation instead of silently losing snapshot detail (the jj-less
+/// golden path). When jj is unavailable the merge is a no-op.
+pub fn merge_jj_into_sessions(sessions: &mut [Session], repo_path: &str) -> JjStatus {
+    let status = jj_status(repo_path);
+    if !status.is_available() {
+        return status;
     }
 
     for session in sessions.iter_mut() {
@@ -357,6 +402,8 @@ pub fn merge_jj_into_sessions(sessions: &mut [Session], repo_path: &str) {
             }
         }
     }
+
+    status
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -537,6 +584,59 @@ new file mode 100644
     fn test_graceful_degradation_no_jj() {
         // is_jj_available on a nonexistent path should return false
         assert!(!is_jj_available("/nonexistent/path/that/does/not/exist"));
+    }
+
+    // ── JjStatus probe (jj-less golden path) ─────────────────────────
+
+    #[test]
+    fn jj_status_nonexistent_dir_is_not_a_jj_repo() {
+        // A directory that doesn't exist can't be a jj workspace; it must not
+        // be misreported as "binary missing" (spawn errors with NotFound for
+        // both a missing binary and a missing cwd).
+        assert_eq!(
+            jj_status("/nonexistent/path/that/does/not/exist"),
+            JjStatus::NotAJjRepo
+        );
+    }
+
+    #[test]
+    fn jj_status_plain_dir_is_never_available() {
+        // A fresh temp dir is not a jj workspace. Depending on whether the
+        // machine running the tests has jj installed, the probe reports
+        // NotAJjRepo or BinaryMissing — never Available.
+        let dir = tempfile::TempDir::new().unwrap();
+        let status = jj_status(dir.path().to_str().unwrap());
+        assert_ne!(status, JjStatus::Available);
+        assert!(!status.is_available());
+    }
+
+    #[test]
+    fn jj_status_available_in_a_real_jj_workspace() {
+        // Skip (not fail) on machines without the jj binary.
+        let probe = Command::new("jj").arg("--version").output();
+        if !probe.map(|o| o.status.success()).unwrap_or(false) {
+            eprintln!("skipping: jj binary not installed");
+            return;
+        }
+        let dir = tempfile::TempDir::new().unwrap();
+        let init = Command::new("jj")
+            .args(["git", "init"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(init.status.success(), "jj git init failed");
+        let status = jj_status(dir.path().to_str().unwrap());
+        assert_eq!(status, JjStatus::Available);
+        assert!(status.is_available());
+    }
+
+    #[test]
+    fn merge_jj_into_sessions_returns_the_probe_status() {
+        // The merge is the single jj touchpoint on both ingest paths; it must
+        // report what it found so ingest can carry the degradation honestly.
+        let dir = tempfile::TempDir::new().unwrap();
+        let status = merge_jj_into_sessions(&mut [], dir.path().to_str().unwrap());
+        assert_ne!(status, JjStatus::Available);
     }
 
     #[test]
