@@ -81,6 +81,13 @@ pub fn ingest_session_file(
     // deterministic over their session-id sets, so regrouping the same
     // sessions is idempotent and the review-preserving save paths keep any
     // existing review decisions.
+    // Serialize the load→regroup→save→prune critical section per project:
+    // without this, a concurrent Stop hook that listed siblings before we
+    // saved would compute its "live set" without our session and PRUNE our
+    // freshly saved run/prompt (orphaning the session on the dashboard).
+    // The guard's file lock releases when it drops — including on panic.
+    let _lock = acquire_project_ingest_lock(store, &project_path)?;
+
     let sibling_entries = store.list_sessions(gurgeh_storage::SessionFilter {
         project_path: Some(project_path.clone()),
         ..Default::default()
@@ -90,8 +97,21 @@ pub fn ingest_session_file(
         if entry.id == session.id {
             continue; // the fresh parse replaces the stored copy
         }
-        if let Some(sibling) = store.get_session(entry.id)? {
-            sessions.push(sibling);
+        match store.get_session(entry.id)? {
+            Some(sibling) => sessions.push(sibling),
+            // Indexed but unreadable sibling: regrouping without it would
+            // silently narrow any prompt spanning it (and prune the wider,
+            // possibly-approved one). A damaged store needs a human, not a
+            // guess.
+            None => {
+                return Err(format!(
+                    "session {} is in the index but its session file is missing or unreadable; \
+                     aborting regroup to avoid narrowing spanning prompts — \
+                     run `gurgeh ingest` to rebuild after investigating",
+                    entry.id
+                )
+                .into())
+            }
         }
     }
     // Grouping only mutates run_id/prompt_id on sessions. Record the
@@ -136,6 +156,27 @@ pub fn ingest_session_file(
         hook_events_matched,
         hook_events_unmatched,
     })
+}
+
+/// Take the project's advisory ingest lock (blocking). The returned file
+/// holds an exclusive OS lock released when it drops; hook-level timeouts
+/// are the backstop against a wedged holder.
+fn acquire_project_ingest_lock(
+    store: &LocalStore,
+    project_path: &str,
+) -> Result<std::fs::File, Box<dyn std::error::Error>> {
+    let ph = gurgeh_storage::project_hash(project_path);
+    let path = store.layout().ingest_lock_path(&ph);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)?;
+    file.lock()?;
+    Ok(file)
 }
 
 /// Delete this project's stored runs/prompts whose deterministic ids the
@@ -249,7 +290,10 @@ pub fn ingest_project(
     let prompt_count = prompts.len() as u32;
     let unexplained_count: u32 = runs.iter().map(|r| r.unexplained_files.len() as u32).sum();
 
-    // Store sessions and runs
+    // Store sessions and runs. Same critical section as the Stop-hook path:
+    // hold the project ingest lock across save+prune so a concurrent
+    // single-session ingest can't be orphaned by our prune (or vice versa).
+    let _lock = acquire_project_ingest_lock(store, project_path)?;
     for session in &sessions {
         store.save_session(session)?;
     }
@@ -612,6 +656,93 @@ mod tests {
         // Both sessions point at the live prompt.
         let live = h.store.get_prompt(prompts[0].id).unwrap().unwrap();
         assert_eq!(live.session_ids.len(), 2);
+    }
+
+    // ── concurrent Stop hooks must not orphan each other ────────────
+    // The race: hook A lists siblings before hook B saves; A's prune then
+    // computes the project's "live set" without B and deletes B's freshly
+    // saved run/prompt. The per-project ingest lock serializes the whole
+    // load→regroup→save→prune critical section across processes.
+
+    #[test]
+    fn concurrent_same_project_ingests_leave_no_orphans() {
+        let store_dir = TempDir::new().unwrap();
+        let events_dir = TempDir::new().unwrap();
+        let dir = TempDir::new().unwrap();
+        let ta = write_ralph_transcript(dir.path(), "race-aaaa", (10, 0));
+        let tb = write_ralph_transcript(dir.path(), "race-bbbb", (10, 5));
+
+        // Each thread opens its OWN store on the same root — the same shape
+        // as two concurrent Stop-hook processes.
+        let mk = |t: std::path::PathBuf, root: std::path::PathBuf, ev: std::path::PathBuf| {
+            std::thread::spawn(move || {
+                let store = LocalStore::open(&root).unwrap();
+                ingest_session_file(&store, &t, &ev).unwrap();
+            })
+        };
+        let h1 = mk(
+            ta,
+            store_dir.path().to_path_buf(),
+            events_dir.path().to_path_buf(),
+        );
+        let h2 = mk(
+            tb,
+            store_dir.path().to_path_buf(),
+            events_dir.path().to_path_buf(),
+        );
+        h1.join().unwrap();
+        h2.join().unwrap();
+
+        let store = LocalStore::open(store_dir.path()).unwrap();
+        // Whichever order the lock granted, the last regroup saw both
+        // sessions: exactly one live Ralph prompt/run over {A,B}, and every
+        // session's assignment points at an entity that exists.
+        let prompts = store.list_prompts(PromptFilter::default()).unwrap();
+        let runs = store.list_runs(RunFilter::default()).unwrap();
+        assert_eq!(prompts.len(), 1, "one live prompt, nothing stale");
+        assert_eq!(runs.len(), 1);
+        for entry in store.list_sessions(SessionFilter::default()).unwrap() {
+            let s = store.get_session(entry.id).unwrap().unwrap();
+            let p = s.prompt_id.expect("session grouped");
+            assert!(
+                store.get_prompt(p).unwrap().is_some(),
+                "session {} points at a prompt that exists (not orphaned by a racing prune)",
+                s.id
+            );
+            let r = s.run_id.expect("session in a run");
+            assert!(store.get_run(r).unwrap().is_some());
+        }
+    }
+
+    // ── a damaged store must abort, not silently narrow prompts ─────
+
+    #[test]
+    fn missing_sibling_file_aborts_regroup_instead_of_narrowing() {
+        let h = harness();
+        let dir = TempDir::new().unwrap();
+        let ta = write_ralph_transcript(dir.path(), "dmg-aaaa", (10, 0));
+        let tb = write_ralph_transcript(dir.path(), "dmg-bbbb", (10, 5));
+        ingest_session_file(&h.store, &ta, &h.events).unwrap();
+        let prompts_before = h.store.list_prompts(PromptFilter::default()).unwrap();
+        assert_eq!(prompts_before.len(), 1);
+
+        // Damage the store: sibling A's index row survives but its session
+        // file is gone. Regrouping without A would produce a {B}-only prompt
+        // and PRUNE the existing one — silently losing its review state.
+        let session_a = Session::new("dmg-aaaa".to_string(), FIXTURE_PROJECT.to_string()).id;
+        let ph = gurgeh_storage::project_hash(FIXTURE_PROJECT);
+        std::fs::remove_file(h.store.layout().session_path(&ph, &session_a)).unwrap();
+
+        let err = ingest_session_file(&h.store, &tb, &h.events).unwrap_err();
+
+        assert!(
+            err.to_string().contains("session file"),
+            "error names the damage: {err}"
+        );
+        // Nothing was narrowed or pruned.
+        let prompts_after = h.store.list_prompts(PromptFilter::default()).unwrap();
+        assert_eq!(prompts_after.len(), 1);
+        assert_eq!(prompts_after[0].id, prompts_before[0].id);
     }
 
     // ── unchanged siblings are not rewritten (clobber-window fix) ───

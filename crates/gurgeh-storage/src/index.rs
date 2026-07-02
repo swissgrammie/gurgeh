@@ -101,6 +101,10 @@ impl SqliteIndex {
     /// Open (or create) the index database at the given path.
     pub fn open(path: &std::path::Path) -> Result<Self> {
         let conn = Connection::open(path)?;
+        // Concurrent writers are normal (dashboard server + Stop hooks, or
+        // two Stop hooks): wait for the lock instead of failing immediately
+        // with SQLITE_BUSY and leaving a partially applied ingest behind.
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let idx = Self { conn };
         idx.init_schema()?;
         Ok(idx)

@@ -96,6 +96,11 @@ The canary is both the format tripwire and the hooks integration test against re
 Unit: spool append/truncation/orphan; settings merge/uninstall idempotence against fixture with existing jj hooks; correlation by id and by fallback; observed-beats-inferred precedence; `stop_hook_active` short-circuit; handler-never-nonzero.
 Integration: synthetic transcript + synthetic spool → merged session snapshot.
 
+## Known semantics decisions (flagged in adversarial review, accepted for the spike)
+
+- **Approval extends to later turns of a still-growing session.** Prompt identity is UUIDv5 over the session-id *set*, and review state is preserved across re-ingest by id. Per-turn Stop ingest makes approve-mid-session-then-continue a normal workflow: an approval given after turn N silently covers turns N+1… of the same session (the prompt id doesn't change until the session *set* changes). This is inherited correctness-gate semantics, now amplified. Accepted for the spike; the Phase 1 event schema v3 (content-addressed records, observed-vs-inferred attribution) is where approval gets bound to *content*, not container — an approval over a content hash goes stale the moment new turns land. Do not bolt a fix onto prompt-id semantics before then.
+- **Concurrency posture:** per-project advisory file lock (`~/.gurgeh/locks/<project_hash>.lock`, `File::lock`) serializes each project's load→regroup→save→prune critical section across processes; SQLite opens with a 5s busy_timeout. A damaged store (indexed session whose file is unreadable) aborts regroup rather than silently narrowing spanning prompts.
+
 ## Spike exit criteria
 
 1. Hooks fire on a real session on the founder's machine; observed exit codes visible in the dashboard.

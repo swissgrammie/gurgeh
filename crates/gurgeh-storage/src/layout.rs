@@ -68,6 +68,12 @@ impl StorageLayout {
         self.root.join("index.db")
     }
 
+    /// Advisory lock file serializing a project's regroup+save+prune critical
+    /// section across processes (concurrent Stop hooks). See ingest.
+    pub fn ingest_lock_path(&self, project_hash: &str) -> PathBuf {
+        self.root.join("locks").join(format!("{project_hash}.lock"))
+    }
+
     // ── Temp files for atomic writes ─────────────────────────
 
     pub fn session_tmp_path(&self, project_hash: &str, session_id: &uuid::Uuid) -> PathBuf {
