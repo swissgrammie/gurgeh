@@ -228,11 +228,18 @@ impl LocalStore {
 
     pub fn save_prompt(&self, prompt: &Prompt) -> Result<()> {
         let ph = project_hash(&prompt.project_path);
-        let json = serde_json::to_vec_pretty(prompt)?;
+        // Re-ingest must never clobber review decisions: review state only
+        // changes through the review APIs, so a previously stored state always
+        // wins over the freshly parsed default.
+        let mut prompt = prompt.clone();
+        if let Some(existing) = self.read_prompt_file(&ph, prompt.id)? {
+            prompt.review = existing.review;
+        }
+        let json = serde_json::to_vec_pretty(&prompt)?;
         let tmp = self.layout.prompt_tmp_path(&ph, &prompt.id);
         let final_path = self.layout.prompt_path(&ph, &prompt.id);
         let size = self.atomic_write_json(&tmp, &final_path, &json)?;
-        self.index.upsert_prompt(prompt, &ph, size)?;
+        self.index.upsert_prompt(&prompt, &ph, size)?;
         Ok(())
     }
 
@@ -331,11 +338,16 @@ impl LocalStore {
 impl SessionStore for LocalStore {
     fn save_session(&self, session: &Session) -> Result<()> {
         let ph = project_hash(&session.project_path);
-        let json = serde_json::to_vec_pretty(session)?;
+        // Preserve review decisions across re-ingest (see save_prompt).
+        let mut session = session.clone();
+        if let Some(existing) = self.read_session_file(&ph, session.id)? {
+            session.review = existing.review;
+        }
+        let json = serde_json::to_vec_pretty(&session)?;
         let tmp = self.layout.session_tmp_path(&ph, &session.id);
         let final_path = self.layout.session_path(&ph, &session.id);
         let size = self.atomic_write_json(&tmp, &final_path, &json)?;
-        self.index.upsert_session(session, &ph, size)?;
+        self.index.upsert_session(&session, &ph, size)?;
         Ok(())
     }
 
@@ -354,11 +366,16 @@ impl SessionStore for LocalStore {
 
     fn save_run(&self, run: &Run) -> Result<()> {
         let ph = project_hash(&run.project_path);
-        let json = serde_json::to_vec_pretty(run)?;
+        // Preserve review decisions across re-ingest (see save_prompt).
+        let mut run = run.clone();
+        if let Some(existing) = self.read_run_file(&ph, run.id)? {
+            run.review = existing.review;
+        }
+        let json = serde_json::to_vec_pretty(&run)?;
         let tmp = self.layout.run_tmp_path(&ph, &run.id);
         let final_path = self.layout.run_path(&ph, &run.id);
         let size = self.atomic_write_json(&tmp, &final_path, &json)?;
-        self.index.upsert_run(run, &ph, size)?;
+        self.index.upsert_run(&run, &ph, size)?;
         Ok(())
     }
 

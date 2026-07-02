@@ -5,6 +5,18 @@
   'use strict';
 
   // ── API Client ──────────────────────────────────
+  // The launch token arrives once via ?token= in the URL gurgeh prints;
+  // persist it so hash-navigation and reloads keep working, and send it on
+  // every state-changing request (the server rejects mutations without it).
+  const authToken = (() => {
+    const fromUrl = new URLSearchParams(location.search).get('token');
+    if (fromUrl) {
+      sessionStorage.setItem('gurgeh_token', fromUrl);
+      return fromUrl;
+    }
+    return sessionStorage.getItem('gurgeh_token') || '';
+  })();
+
   const api = {
     async get(path) {
       const res = await fetch(`/api${path}`);
@@ -14,7 +26,10 @@
     async patch(path, body) {
       const res = await fetch(`/api${path}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Gurgeh-Token': authToken,
+        },
         body: JSON.stringify(body),
       });
       if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);

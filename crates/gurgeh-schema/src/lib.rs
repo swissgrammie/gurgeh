@@ -457,6 +457,18 @@ impl Prompt {
             review: ReviewState::default(),
         }
     }
+
+    /// Derive a deterministic prompt ID from its constituent session IDs.
+    /// Session IDs are themselves deterministic (v5 over transcripts), so the
+    /// same ingested sessions always yield the same prompt ID — re-ingesting
+    /// must never mint new prompts. The "prompt:" prefix keeps this from
+    /// colliding with `Run::deterministic_id` over the same session set.
+    pub fn deterministic_id(session_ids: &[Uuid]) -> Uuid {
+        let mut sorted: Vec<Uuid> = session_ids.to_vec();
+        sorted.sort();
+        let combined: String = sorted.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(",");
+        Uuid::new_v5(&GURGEH_NS, format!("prompt:{}", combined).as_bytes())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -803,6 +815,24 @@ mod tests {
         let rid1 = Run::deterministic_id(&[id_a, id_b]);
         let rid2 = Run::deterministic_id(&[id_a, id_c]);
         assert_ne!(rid1, rid2);
+    }
+
+    #[test]
+    fn test_prompt_deterministic_id_stable_and_order_independent() {
+        let id_a = Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap();
+        let id_b = Uuid::parse_str("00000000-0000-0000-0000-000000000002").unwrap();
+
+        let pid1 = Prompt::deterministic_id(&[id_a, id_b]);
+        let pid2 = Prompt::deterministic_id(&[id_b, id_a]);
+        assert_eq!(pid1, pid2, "same session set must produce same prompt id regardless of order");
+        assert_eq!(pid1.get_version().unwrap(), uuid::Version::Sha1);
+    }
+
+    #[test]
+    fn test_prompt_deterministic_id_differs_from_run_id_for_same_sessions() {
+        // A Prompt and a Run over the same session set must not collide.
+        let id_a = Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap();
+        assert_ne!(Prompt::deterministic_id(&[id_a]), Run::deterministic_id(&[id_a]));
     }
 
     #[test]

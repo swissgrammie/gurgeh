@@ -1,14 +1,14 @@
 use std::sync::{Arc, Mutex};
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Path, Query, Request, State},
     http::{header, StatusCode},
-    response::{Html, IntoResponse, Json},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Json, Response},
     routing::{get, patch},
     Router,
 };
 use serde::{Deserialize, Serialize};
-use tower_http::cors::{Any, CorsLayer};
 use uuid::Uuid;
 
 use gurgeh_schema::{ReviewCurrentResponse, ReviewScope, ReviewStatus, RunOutcome, RunType};
@@ -20,6 +20,10 @@ use gurgeh_storage::{
 pub(crate) struct AppState {
     store: Mutex<LocalStore>,
     project_scope: Option<String>,
+    /// Per-launch secret required on state-changing endpoints. The server is
+    /// localhost-only, but without this any local process (or a cross-origin
+    /// form POST from a malicious page) could approve/skip reviews.
+    auth_token: String,
 }
 
 impl AppState {
@@ -38,6 +42,7 @@ impl AppState {
 pub async fn run_server(
     addr: &str,
     project_scope: Option<String>,
+    auth_token: String,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let layout =
         StorageLayout::default_location().ok_or("Could not determine home directory")?;
@@ -46,14 +51,33 @@ pub async fn run_server(
     let state = Arc::new(AppState {
         store: Mutex::new(store),
         project_scope,
+        auth_token,
     });
 
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
+    let app = build_router(state);
 
-    let app = Router::new()
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    println!("Listening on {}", addr);
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+fn build_router(state: Arc<AppState>) -> Router {
+    // State-changing endpoints sit behind the per-launch token + Origin check;
+    // read-only endpoints stay open (localhost bind is their boundary).
+    let mutating = Router::new()
+        .route("/api/runs/{id}/review", patch(patch_run_review))
+        .route(
+            "/api/runs/{id}/approve-passing",
+            patch(patch_approve_passing),
+        )
+        .route("/api/prompts/{id}/review", patch(patch_prompt_review))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_local_auth,
+        ));
+
+    Router::new()
         .route("/api/runs", get(list_runs))
         .route("/api/runs/{id}", get(get_run))
         .route("/api/runs/{id}/sessions", get(get_run_sessions))
@@ -63,28 +87,61 @@ pub async fn run_server(
         .route("/api/runs/{id}/unexplained", get(get_run_unexplained))
         .route("/api/runs/{id}/hot-files", get(get_run_hot_files))
         .route("/api/runs/{id}/failing", get(get_run_failing))
-        .route("/api/runs/{id}/review", patch(patch_run_review))
-        .route(
-            "/api/runs/{id}/approve-passing",
-            patch(patch_approve_passing),
-        )
         .route("/api/prompts", get(list_prompts))
         .route("/api/prompts/{id}", get(get_prompt))
         .route("/api/prompts/{id}/sessions", get(get_prompt_sessions))
         .route("/api/prompts/{id}/conversation", get(get_prompt_conversation))
-        .route("/api/prompts/{id}/review", patch(patch_prompt_review))
         .route("/api/sessions/{id}", get(get_session))
         .route("/api/review/current", get(get_review_current))
         .route("/static/style.css", get(serve_css))
         .route("/static/app.js", get(serve_js))
+        .merge(mutating)
         .fallback(get(serve_frontend))
-        .layer(cors)
-        .with_state(state);
+        .with_state(state)
+}
 
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    println!("Listening on {}", addr);
-    axum::serve(listener, app).await?;
-    Ok(())
+/// Gate for state-changing endpoints: reject non-localhost Origins outright,
+/// then require the per-launch token (header `X-Gurgeh-Token` or `?token=`).
+async fn require_local_auth(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if let Some(origin) = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+    {
+        let localhost = origin.starts_with("http://127.0.0.1")
+            || origin.starts_with("http://localhost")
+            || origin.starts_with("http://[::1]");
+        if !localhost {
+            return (
+                StatusCode::FORBIDDEN,
+                "Cross-origin requests are not allowed".to_string(),
+            )
+                .into_response();
+        }
+    }
+
+    let header_token = req
+        .headers()
+        .get("x-gurgeh-token")
+        .and_then(|v| v.to_str().ok());
+    let query_token = req
+        .uri()
+        .query()
+        .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("token=")));
+
+    if header_token.or(query_token) != Some(state.auth_token.as_str()) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            "Missing or invalid token. Open the UI via the URL gurgeh printed at startup — it carries the launch token.".to_string(),
+        )
+            .into_response();
+    }
+
+    next.run(req).await
 }
 
 // ─── Query params ───────────────────────────────────────────
@@ -969,6 +1026,7 @@ mod tests {
         Arc::new(AppState {
             store: Mutex::new(store),
             project_scope,
+            auth_token: "test-token".to_string(),
         })
     }
 
@@ -1007,6 +1065,109 @@ mod tests {
         assert!(value.get("scope").is_some());
         assert!(value.get("prompts").is_some());
         assert!(value.get("proposed_mr_description").is_some());
+    }
+
+    // ── Local auth: per-launch token + Origin check (CG4) ──
+
+    async fn patch_status(
+        router: axum::Router,
+        uri: &str,
+        headers: &[(&str, &str)],
+    ) -> StatusCode {
+        use tower::ServiceExt;
+        let mut req = axum::http::Request::builder().method("PATCH").uri(uri);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let req = req
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(r#"{"action":"approve","reviewer":"t"}"#))
+            .unwrap();
+        router.oneshot(req).await.unwrap().status()
+    }
+
+    #[tokio::test]
+    async fn patch_review_without_token_is_unauthorized() {
+        let state = make_test_state(None);
+        let router = build_router(state);
+        let id = Uuid::new_v4();
+        let status = patch_status(router, &format!("/api/prompts/{}/review", id), &[]).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "state-changing endpoints must reject requests without the launch token"
+        );
+    }
+
+    #[tokio::test]
+    async fn patch_review_with_token_passes_auth() {
+        let state = make_test_state(None);
+        let token = state.auth_token.clone();
+        let router = build_router(state);
+        let id = Uuid::new_v4();
+        let status = patch_status(
+            router,
+            &format!("/api/prompts/{}/review", id),
+            &[("x-gurgeh-token", token.as_str())],
+        )
+        .await;
+        assert_ne!(status, StatusCode::UNAUTHORIZED, "valid token must pass auth");
+        assert_ne!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn patch_review_with_cross_origin_is_forbidden() {
+        let state = make_test_state(None);
+        let token = state.auth_token.clone();
+        let router = build_router(state);
+        let id = Uuid::new_v4();
+        let status = patch_status(
+            router,
+            &format!("/api/runs/{}/review", id),
+            &[
+                ("x-gurgeh-token", token.as_str()),
+                ("origin", "https://evil.example"),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "cross-origin requests to mutating endpoints must be rejected even with a token"
+        );
+    }
+
+    #[tokio::test]
+    async fn patch_review_with_localhost_origin_and_token_is_allowed() {
+        let state = make_test_state(None);
+        let token = state.auth_token.clone();
+        let router = build_router(state);
+        let id = Uuid::new_v4();
+        let status = patch_status(
+            router,
+            &format!("/api/prompts/{}/review", id),
+            &[
+                ("x-gurgeh-token", token.as_str()),
+                ("origin", "http://127.0.0.1:3000"),
+            ],
+        )
+        .await;
+        assert_ne!(status, StatusCode::FORBIDDEN);
+        assert_ne!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn get_endpoints_do_not_require_token() {
+        use tower::ServiceExt;
+        let state = make_test_state(None);
+        let router = build_router(state);
+        let req = axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/prompts")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let status = router.oneshot(req).await.unwrap().status();
+        assert_eq!(status, StatusCode::OK, "read-only endpoints stay tokenless");
     }
 
     #[test]

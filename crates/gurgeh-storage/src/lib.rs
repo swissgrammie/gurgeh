@@ -488,6 +488,76 @@ mod tests {
         assert_eq!(all[0].id, run.id);
     }
 
+    // ── Re-ingest preserves review state (idempotency gate) ──
+
+    fn make_prompt(project_path: &str, session_ids: Vec<Uuid>) -> Prompt {
+        let mut p = Prompt::new("Fix the warnings".to_string(), project_path.to_string());
+        p.id = Prompt::deterministic_id(&session_ids);
+        p.session_ids = session_ids;
+        p
+    }
+
+    #[test]
+    fn test_reingest_preserves_prompt_review_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(dir.path()).unwrap();
+
+        let session = make_session("/home/user/project", SessionOutcome::Success);
+        store.save_session(&session).unwrap();
+
+        let prompt = make_prompt("/home/user/project", vec![session.id]);
+        store.save_prompt(&prompt).unwrap();
+        store.approve_prompt(prompt.id, "graham").unwrap();
+
+        // Simulate re-ingest: a freshly parsed prompt has the same deterministic
+        // id but a default (Pending) review state.
+        let fresh = make_prompt("/home/user/project", vec![session.id]);
+        assert_eq!(fresh.id, prompt.id);
+        assert_eq!(fresh.review.status, ReviewStatus::Pending);
+        store.save_prompt(&fresh).unwrap();
+
+        let stored = store.get_prompt(prompt.id).unwrap().unwrap();
+        assert_eq!(
+            stored.review.status,
+            ReviewStatus::Approved,
+            "re-ingest must never reset an approved prompt to pending"
+        );
+        assert_eq!(stored.review.assignee.as_deref(), Some("graham"));
+
+        let entries = store.list_prompts(PromptFilter::default()).unwrap();
+        assert_eq!(entries.len(), 1, "re-ingest must not duplicate prompts");
+        assert_eq!(entries[0].review_status, "approved", "index must keep approved status");
+    }
+
+    #[test]
+    fn test_reingest_preserves_session_and_run_review_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(dir.path()).unwrap();
+
+        let project = "/home/user/project";
+        let mut s1 = make_session(project, SessionOutcome::Success);
+        let run = make_run(project, RunType::Interactive, &[&s1]);
+        s1.run_id = Some(run.id);
+
+        store.save_session(&s1).unwrap();
+        store.save_run(&run).unwrap();
+        store.approve_run(run.id, "graham").unwrap();
+
+        // Re-ingest: same deterministic ids, default review states.
+        store.save_session(&s1).unwrap();
+        store.save_run(&run).unwrap();
+
+        let stored_run = store.get_run(run.id).unwrap().unwrap();
+        assert_eq!(stored_run.review.status, ReviewStatus::Approved);
+        let stored_session = store.get_session(s1.id).unwrap().unwrap();
+        assert_eq!(stored_session.review.status, ReviewStatus::Approved);
+
+        let run_entries = store.list_runs(RunFilter::default()).unwrap();
+        assert_eq!(run_entries[0].review_status, "approved");
+        let session_entries = store.list_sessions(SessionFilter::default()).unwrap();
+        assert_eq!(session_entries[0].review_status, "approved");
+    }
+
     // ── Project hash ─────────────────────────────────────────
 
     #[test]

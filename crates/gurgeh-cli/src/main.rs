@@ -549,7 +549,8 @@ fn cmd_serve(port: u16, all: bool, no_open: bool) -> Result<(), Box<dyn std::err
         };
 
         let addr = format!("127.0.0.1:{}", port);
-        let url = format!("http://{}", addr);
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let url = format!("http://{}/?token={}", addr, token);
 
         println!("Gurgeh server starting at {}", url);
         if project_path.is_some() {
@@ -562,7 +563,7 @@ fn cmd_serve(port: u16, all: bool, no_open: bool) -> Result<(), Box<dyn std::err
             let _ = open_browser(&url);
         }
 
-        server::run_server(&addr, project_path).await
+        server::run_server(&addr, project_path, token).await
     })
 }
 
@@ -634,7 +635,8 @@ fn cmd_review(port: u16, all: bool, no_open: bool) -> Result<(), Box<dyn std::er
         };
 
         let addr = format!("127.0.0.1:{}", port);
-        let url = format!("http://{}/review/current", addr);
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let url = format!("http://{}/review/current?token={}", addr, token);
 
         println!("Gurgeh review starting at {}", url);
         if project_path.is_some() {
@@ -647,7 +649,7 @@ fn cmd_review(port: u16, all: bool, no_open: bool) -> Result<(), Box<dyn std::er
             let _ = open_browser(&url);
         }
 
-        server::run_server(&addr, project_path).await
+        server::run_server(&addr, project_path, token).await
     })
 }
 

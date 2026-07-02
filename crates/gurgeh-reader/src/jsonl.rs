@@ -635,25 +635,29 @@ fn extract_file_change(
 }
 
 /// Extract file operations from bash commands (heuristic).
+/// Covers: rm, mv, cp, touch, sed -i, and output redirects (> / >>).
 fn extract_bash_file_ops(cmd: &str, map: &mut HashMap<String, FileChange>) {
-    // Detect: mkdir -p, touch, rm, mv, cp
     let parts: Vec<&str> = cmd.split_whitespace().collect();
     if parts.is_empty() {
         return;
     }
 
+    let mut insert = |path: &str, change_type: ChangeType, previous: Option<String>| {
+        map.entry(path.to_string()).or_insert_with(|| FileChange {
+            path: path.to_string(),
+            change_type,
+            previous_path: previous,
+            lines_added: 0,
+            lines_removed: 0,
+            discussed_in_conversation: None,
+        });
+    };
+
     match parts[0] {
-        "rm" | "rm -f" | "rm -rf" => {
+        "rm" => {
             for p in &parts[1..] {
                 if !p.starts_with('-') {
-                    map.entry(p.to_string()).or_insert_with(|| FileChange {
-                        path: p.to_string(),
-                        change_type: ChangeType::Deleted,
-                        previous_path: None,
-                        lines_added: 0,
-                        lines_removed: 0,
-                        discussed_in_conversation: None,
-                    });
+                    insert(p, ChangeType::Deleted, None);
                 }
             }
         }
@@ -661,17 +665,48 @@ fn extract_bash_file_ops(cmd: &str, map: &mut HashMap<String, FileChange>) {
             let from = parts[parts.len() - 2];
             let to = parts[parts.len() - 1];
             if !from.starts_with('-') && !to.starts_with('-') {
-                map.entry(to.to_string()).or_insert_with(|| FileChange {
-                    path: to.to_string(),
-                    change_type: ChangeType::Renamed,
-                    previous_path: Some(from.to_string()),
-                    lines_added: 0,
-                    lines_removed: 0,
-                    discussed_in_conversation: None,
-                });
+                insert(to, ChangeType::Renamed, Some(from.to_string()));
+            }
+        }
+        "cp" if parts.len() >= 3 => {
+            let to = parts[parts.len() - 1];
+            if !to.starts_with('-') {
+                insert(to, ChangeType::Created, None);
+            }
+        }
+        "touch" => {
+            for p in &parts[1..] {
+                if !p.starts_with('-') {
+                    insert(p, ChangeType::Created, None);
+                }
+            }
+        }
+        "sed" if parts.iter().any(|p| p.starts_with("-i")) => {
+            // In-place edit: the file operand is conventionally last.
+            if let Some(file) = parts.last().filter(|p| !p.starts_with('-')) {
+                insert(file, ChangeType::Modified, None);
             }
         }
         _ => {}
+    }
+
+    // Output redirects apply to any command: `... > file` / `... >> file`.
+    for window in parts.windows(2) {
+        if window[0] == ">" || window[0] == ">>" {
+            let target = window[1];
+            if !target.starts_with('-') {
+                let ct = if window[0] == ">" { ChangeType::Created } else { ChangeType::Modified };
+                insert(target, ct, None);
+            }
+        }
+    }
+    // Attached form: `...command >file` / `>>file`.
+    for p in &parts {
+        if let Some(target) = p.strip_prefix(">>").or_else(|| p.strip_prefix('>')) {
+            if !target.is_empty() && !target.starts_with('-') && !target.starts_with('>') {
+                insert(target, ChangeType::Modified, None);
+            }
+        }
     }
 }
 
@@ -705,31 +740,61 @@ fn extract_command(
 }
 
 /// Try to infer exit code from result text.
-/// Heuristic: "test result: ok" → 0, "error" patterns → 1.
-/// If the result contains explicit exit code info, use that.
+///
+/// Failure patterns are checked FIRST: real failure output almost always also
+/// contains success substrings (cargo prints "FAILED. 5 passed; 2 failed"), so
+/// checking success first mislabels failing runs as green. A "failed" mention
+/// with a zero count ("0 failed") is not a failure signal. Ambiguous output is
+/// `None` (Unknown) — never assumed success.
 fn parse_exit_code_from_result(result: Option<&str>) -> Option<i32> {
     let result = result?;
     let lower = result.to_lowercase();
 
-    // Common patterns indicating success
-    if lower.contains("test result: ok")
-        || lower.contains("passed")
-        || lower.contains("no warnings")
-        || lower.contains("clippy: no warnings")
-    {
-        return Some(0);
-    }
-
-    // Common patterns indicating failure
     if lower.contains("error[")
-        || lower.contains("failed")
-        || lower.contains("test result: failed")
         || lower.contains("error:")
+        || lower.contains("test result: failed")
+        || has_nonzero_failed_mention(&lower)
     {
         return Some(1);
     }
 
+    if lower.contains("test result: ok")
+        || lower.contains("passed")
+        || lower.contains("no warnings")
+    {
+        return Some(0);
+    }
+
     None
+}
+
+/// True if the text mentions "failed" in a way that indicates real failures:
+/// either a preceding count greater than zero ("2 failed") or no count at all
+/// ("test result: FAILED."). "0 failed" does not count.
+fn has_nonzero_failed_mention(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let mut search_from = 0;
+    while let Some(rel) = lower[search_from..].find("failed") {
+        let idx = search_from + rel;
+        // Walk back over whitespace to the preceding token, then collect digits.
+        let mut end = idx;
+        while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+            end -= 1;
+        }
+        let mut start = end;
+        while start > 0 && bytes[start - 1].is_ascii_digit() {
+            start -= 1;
+        }
+        if start == end {
+            // No numeric count before "failed" (e.g. "test result: failed.")
+            return true;
+        }
+        if lower[start..end].parse::<u64>().map(|n| n > 0).unwrap_or(true) {
+            return true;
+        }
+        search_from = idx + "failed".len();
+    }
+    false
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -921,52 +986,114 @@ fn is_build_command(cmd: &str) -> bool {
 // Unexplained change detection
 // ─────────────────────────────────────────────────────────────
 
-/// Mark files_changed with discussed_in_conversation based on
-/// conversation text, referenced spec files, and the implementation plan.
+/// Mark files_changed with discussed_in_conversation.
+///
+/// "Discussed" means the file was mentioned in the conversation prose or was
+/// the explicit target of a NON-mutating tool call (Read/Grep/...). A mutating
+/// call (Edit/Write/Bash) must never explain the very file it changed — that
+/// would make the unexplained-changes flag self-defeating. Matching is
+/// path-suffix aware: a fully-qualified mention of a *different* file with the
+/// same name does not count, and substrings inside longer tokens don't count.
 fn mark_discussed_files(session: &mut Session) {
-    // Collect all conversation text
-    let conversation_text: String = session
-        .conversation
-        .iter()
-        .map(|m| m.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    // Also check tool call inputs/results for file path mentions
-    let mut tool_text = String::new();
+    let mut haystack = String::new();
+    for m in &session.conversation {
+        haystack.push_str(&m.text);
+        haystack.push('\n');
+    }
     for msg in &session.conversation {
         for tc in &msg.tool_calls {
-            if let Some(path) = tc.input.get("file_path").and_then(|p| p.as_str()) {
-                tool_text.push_str(path);
-                tool_text.push('\n');
+            let mutating = matches!(
+                tc.tool_name.as_str(),
+                "Write" | "write" | "Edit" | "edit" | "Bash" | "bash"
+            );
+            if mutating {
+                continue;
             }
-            if let Some(ref result) = tc.result {
-                tool_text.push_str(result);
-                tool_text.push('\n');
+            if let Some(path) = tc.input.get("file_path").and_then(|p| p.as_str()) {
+                haystack.push_str(path);
+                haystack.push('\n');
             }
         }
     }
 
-    let combined_text = format!("{}\n{}", conversation_text, tool_text);
-
     for file_change in &mut session.files_changed {
-        let path = &file_change.path;
-        let filename = Path::new(path)
-            .file_name()
-            .and_then(|f| f.to_str())
-            .unwrap_or(path);
-        let parent_dir = Path::new(path)
-            .parent()
-            .and_then(|p| p.file_name())
-            .and_then(|f| f.to_str())
-            .unwrap_or("");
-
-        let discussed = combined_text.contains(path)
-            || combined_text.contains(filename)
-            || (!parent_dir.is_empty() && combined_text.contains(parent_dir));
-
-        file_change.discussed_in_conversation = Some(discussed);
+        file_change.discussed_in_conversation =
+            Some(text_mentions_path(&haystack, &file_change.path));
     }
+}
+
+/// Path-suffix-aware mention check.
+///
+/// An occurrence of the file's name in `text` counts only if (a) it sits at
+/// the end of its surrounding path-like token (so "config.rs" inside
+/// "reconfig.rsync" doesn't count), and (b) the token's path components are a
+/// mutual suffix of the target path's components (so "crates/x/src/lib.rs"
+/// doesn't explain "y/src/lib.rs", while a bare "lib.rs" explains either).
+fn text_mentions_path(text: &str, path: &str) -> bool {
+    let filename = Path::new(path)
+        .file_name()
+        .and_then(|f| f.to_str())
+        .unwrap_or(path);
+    if filename.is_empty() {
+        return false;
+    }
+    let path_components: Vec<&str> = path.split('/').filter(|c| !c.is_empty()).collect();
+    let bytes = text.as_bytes();
+    let is_path_char =
+        |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-');
+
+    let mut from = 0;
+    while let Some(rel) = text[from..].find(filename) {
+        let idx = from + rel;
+        let end = idx + filename.len();
+
+        let mut tok_start = idx;
+        while tok_start > 0 && is_path_char(bytes[tok_start - 1]) {
+            tok_start -= 1;
+        }
+        let mut tok_end = end;
+        while tok_end < bytes.len() && is_path_char(bytes[tok_end]) {
+            tok_end += 1;
+        }
+
+        // The filename must terminate its token; otherwise this is a substring
+        // of a longer name (e.g. "config.rs" inside "reconfig.rsync").
+        if tok_end == end {
+            let token = &text[tok_start..tok_end];
+            let tok_components: Vec<&str> =
+                token.split('/').filter(|c| !c.is_empty()).collect();
+            let k = tok_components.len().min(path_components.len());
+            if k > 0
+                && tok_components[tok_components.len() - k..]
+                    == path_components[path_components.len() - k..]
+            {
+                return true;
+            }
+        }
+        from = end;
+    }
+
+    // Humans discuss files by stem ("Created SearchBar component" explains
+    // SearchBar.tsx). A stem mention counts only when the surrounding token is
+    // exactly the stem — "SearchBarContainer" is not a mention of SearchBar.
+    let stem = Path::new(filename)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    if stem.len() >= 3 && stem != filename {
+        let mut from = 0;
+        while let Some(rel) = text[from..].find(stem) {
+            let idx = from + rel;
+            let end = idx + stem.len();
+            let boundary_before = idx == 0 || !is_path_char(bytes[idx - 1]);
+            let boundary_after = end == bytes.len() || !is_path_char(bytes[end]);
+            if boundary_before && boundary_after {
+                return true;
+            }
+            from = end;
+        }
+    }
+    false
 }
 
 /// Enhanced unexplained detection: also check referenced spec files.
@@ -1445,5 +1572,219 @@ THIS IS NOT JSON
 
         // Should have 2 conversation messages (user + assistant), no progress
         assert_eq!(session.conversation.len(), 2);
+    }
+
+    // ── Unexplained-changes semantics (correctness gate CG3) ──
+
+    fn session_with_change(
+        prose: &str,
+        tool_calls: Vec<ToolCall>,
+        changed_path: &str,
+    ) -> Session {
+        let mut s = Session::new("t".to_string(), "/project".to_string());
+        s.conversation.push(ConversationMessage {
+            index: 0,
+            source_uuid: "u1".to_string(),
+            role: MessageRole::User,
+            timestamp: Utc::now(),
+            text: prose.to_string(),
+            tool_calls,
+            is_compact_summary: false,
+        });
+        s.files_changed.push(FileChange {
+            path: changed_path.to_string(),
+            change_type: ChangeType::Modified,
+            previous_path: None,
+            lines_added: 1,
+            lines_removed: 0,
+            discussed_in_conversation: None,
+        });
+        s
+    }
+
+    #[test]
+    fn test_edit_tool_call_does_not_explain_its_own_file() {
+        // The deck's demo case: .env modified, never mentioned in conversation.
+        // The Edit call that changed it must not mark it "discussed".
+        let edit_call = ToolCall {
+            tool_name: "Edit".to_string(),
+            input: serde_json::json!({"file_path": ".env", "old_string": "A=1", "new_string": "A=2"}),
+            result: Some("File .env updated successfully".to_string()),
+            duration_ms: None,
+        };
+        let mut s = session_with_change("Refactor auth to JWT, use RS256", vec![edit_call], ".env");
+        mark_discussed_files(&mut s);
+        assert_eq!(
+            s.files_changed[0].discussed_in_conversation,
+            Some(false),
+            ".env was never mentioned in conversation — its own Edit call must not explain it"
+        );
+    }
+
+    #[test]
+    fn test_prose_mention_explains_file() {
+        let mut s = session_with_change("Please update .env with the new key", vec![], ".env");
+        mark_discussed_files(&mut s);
+        assert_eq!(s.files_changed[0].discussed_in_conversation, Some(true));
+    }
+
+    #[test]
+    fn test_read_tool_on_file_explains_it() {
+        // A file the agent explicitly Read (non-mutating tool) is visible/attributable.
+        let read_call = ToolCall {
+            tool_name: "Read".to_string(),
+            input: serde_json::json!({"file_path": "src/config.rs"}),
+            result: Some("(file contents)".to_string()),
+            duration_ms: None,
+        };
+        let mut s = session_with_change("Fix startup", vec![read_call], "src/config.rs");
+        mark_discussed_files(&mut s);
+        assert_eq!(s.files_changed[0].discussed_in_conversation, Some(true));
+    }
+
+    #[test]
+    fn test_filename_substring_does_not_false_explain() {
+        // "reconfig.rsync" contains "config.rs" as a substring — not a mention.
+        let mut s = session_with_change("Set up reconfig.rsync mirroring", vec![], "config.rs");
+        mark_discussed_files(&mut s);
+        assert_eq!(
+            s.files_changed[0].discussed_in_conversation,
+            Some(false),
+            "substring inside another token must not count as a mention"
+        );
+    }
+
+    #[test]
+    fn test_path_suffix_mismatch_does_not_explain_different_file_same_name() {
+        // Conversation mentions crates/x/src/lib.rs; the changed file is y/src/lib.rs.
+        let mut s = session_with_change(
+            "Edit crates/x/src/lib.rs to add the export",
+            vec![],
+            "y/src/lib.rs",
+        );
+        mark_discussed_files(&mut s);
+        assert_eq!(
+            s.files_changed[0].discussed_in_conversation,
+            Some(false),
+            "a fully-qualified mention of a DIFFERENT lib.rs must not explain this one"
+        );
+    }
+
+    #[test]
+    fn test_bare_filename_mention_explains_file() {
+        let mut s = session_with_change("Now update lib.rs with the new module", vec![], "y/src/lib.rs");
+        mark_discussed_files(&mut s);
+        assert_eq!(s.files_changed[0].discussed_in_conversation, Some(true));
+    }
+
+    #[test]
+    fn test_parent_dir_name_alone_does_not_explain() {
+        // "src" appearing in prose must not explain every file under src/.
+        let mut s = session_with_change("The src layout looks fine", vec![], "src/secret_helper.rs");
+        mark_discussed_files(&mut s);
+        assert_eq!(s.files_changed[0].discussed_in_conversation, Some(false));
+    }
+
+    #[test]
+    fn test_stem_mention_in_prose_explains_file() {
+        // "Created SearchBar component" explains SearchBar.tsx — humans discuss
+        // files by stem, not extension.
+        let mut s = session_with_change(
+            "Done. Created SearchBar component, integrated into SessionList.",
+            vec![],
+            "src/components/SearchBar.tsx",
+        );
+        mark_discussed_files(&mut s);
+        assert_eq!(s.files_changed[0].discussed_in_conversation, Some(true));
+    }
+
+    #[test]
+    fn test_stem_inside_longer_identifier_does_not_explain() {
+        let mut s = session_with_change(
+            "Renamed SearchBarContainer for clarity",
+            vec![],
+            "src/components/SearchBar.tsx",
+        );
+        mark_discussed_files(&mut s);
+        assert_eq!(
+            s.files_changed[0].discussed_in_conversation,
+            Some(false),
+            "stem inside a longer identifier is not a mention of this file"
+        );
+    }
+
+    #[test]
+    fn test_bash_sed_inplace_detected_as_file_change() {
+        let mut map = HashMap::new();
+        extract_bash_file_ops("sed -i '' s/a/b/ src/config.rs", &mut map);
+        assert!(map.contains_key("src/config.rs"), "sed -i must register a modification");
+        assert_eq!(map["src/config.rs"].change_type, ChangeType::Modified);
+    }
+
+    #[test]
+    fn test_bash_redirect_detected_as_file_change() {
+        let mut map = HashMap::new();
+        extract_bash_file_ops("echo hello > out.txt", &mut map);
+        assert!(map.contains_key("out.txt"), "output redirect must register a change");
+        let mut map2 = HashMap::new();
+        extract_bash_file_ops("cargo test >> logs/test.log", &mut map2);
+        assert!(map2.contains_key("logs/test.log"));
+    }
+
+    #[test]
+    fn test_bash_cp_and_touch_detected() {
+        let mut map = HashMap::new();
+        extract_bash_file_ops("cp template.toml config.toml", &mut map);
+        assert!(map.contains_key("config.toml"), "cp target must register");
+        let mut map2 = HashMap::new();
+        extract_bash_file_ops("touch marker.txt", &mut map2);
+        assert!(map2.contains_key("marker.txt"), "touch must register");
+    }
+
+    #[test]
+    fn test_bash_rm_with_flags_detected() {
+        let mut map = HashMap::new();
+        extract_bash_file_ops("rm -rf build/ cache.db", &mut map);
+        assert!(map.contains_key("cache.db"), "rm -rf targets must register as deletions");
+        assert_eq!(map["cache.db"].change_type, ChangeType::Deleted);
+    }
+
+    #[test]
+    fn test_cargo_failure_output_with_passed_substring_is_failure() {
+        // Real cargo failure output always contains "passed" — must not parse as success.
+        let result = "test result: FAILED. 5 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out";
+        assert_eq!(parse_exit_code_from_result(Some(result)), Some(1));
+    }
+
+    #[test]
+    fn test_pytest_failure_summary_is_failure() {
+        let result = "==== 2 failed, 17 passed in 3.21s ====";
+        assert_eq!(parse_exit_code_from_result(Some(result)), Some(1));
+    }
+
+    #[test]
+    fn test_pure_success_output_is_success() {
+        let result = "test result: ok. 292 passed; 0 failed; 0 ignored";
+        assert_eq!(parse_exit_code_from_result(Some(result)), Some(0));
+    }
+
+    #[test]
+    fn test_jest_all_passing_is_success() {
+        let result = "Tests: 42 passed, 42 total\nSnapshots: 0 total";
+        assert_eq!(parse_exit_code_from_result(Some(result)), Some(0));
+    }
+
+    #[test]
+    fn test_ambiguous_output_is_unknown_not_success() {
+        // Neither clear success nor clear failure → None (Unknown), never Success.
+        let result = "Compiling gurgeh-reader v0.1.0\nwarning: unused variable `x`";
+        assert_eq!(parse_exit_code_from_result(Some(result)), None);
+    }
+
+    #[test]
+    fn test_zero_failed_count_is_not_failure() {
+        // "0 failed" contains the substring "failed" — must not parse as failure.
+        let result = "test result: ok. 10 passed; 0 failed; 0 ignored; finished in 0.02s";
+        assert_eq!(parse_exit_code_from_result(Some(result)), Some(0));
     }
 }

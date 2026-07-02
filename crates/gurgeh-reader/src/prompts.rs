@@ -199,6 +199,9 @@ fn create_interactive_prompt(session: &Session, project_path: &str) -> Prompt {
 // ─────────────────────────────────────────────────────────────
 
 fn populate_prompt(prompt: &mut Prompt, session_ids: &[Uuid], sessions: &[&Session]) {
+    // Deterministic identity: the same session set must always yield the same
+    // prompt ID, or every re-ingest duplicates prompts and orphans reviews.
+    prompt.id = Prompt::deterministic_id(session_ids);
     prompt.session_ids = session_ids.to_vec();
 
     if let Some(first) = sessions.first() {
@@ -675,5 +678,35 @@ mod tests {
         let refs: Vec<&Session> = vec![&s1, &s2];
         let outcome = compute_outcome(&refs);
         assert_eq!(outcome, PromptOutcome::Unknown);
+    }
+
+    #[test]
+    fn test_grouping_same_sessions_twice_yields_same_prompt_ids() {
+        // Re-ingesting the same transcripts must not mint new prompt IDs —
+        // otherwise every ingest duplicates the dashboard and orphans reviews.
+        let now = Utc::now();
+        let build = || {
+            vec![
+                make_ralph_session(now, "Fix all the warnings"),
+                make_ralph_session(now + Duration::minutes(5), "Fix all the warnings"),
+            ]
+        };
+
+        // Same source ids → same deterministic session ids across "ingests"
+        let mut first = build();
+        let mut second = build();
+        for (a, b) in first.iter_mut().zip(second.iter_mut()) {
+            b.id = a.id;
+            b.source_session_id = a.source_session_id.clone();
+        }
+
+        let prompts_a = group_sessions_into_prompts(&mut first, "/project");
+        let prompts_b = group_sessions_into_prompts(&mut second, "/project");
+
+        let mut ids_a: Vec<Uuid> = prompts_a.iter().map(|p| p.id).collect();
+        let mut ids_b: Vec<Uuid> = prompts_b.iter().map(|p| p.id).collect();
+        ids_a.sort();
+        ids_b.sort();
+        assert_eq!(ids_a, ids_b, "same sessions must always produce the same prompt IDs");
     }
 }

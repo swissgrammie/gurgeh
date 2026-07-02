@@ -19,21 +19,19 @@ If `jj` isn't installed, Gurgeh still works — it just won't have snapshot-leve
 ## Step 1 — Build and install Gurgeh
 
 ```bash
-git clone <your-fork-or-this-repo> gurgeh
+git clone https://github.com/swissgrammie/chronicle.git gurgeh
 cd gurgeh
 cargo install --path crates/gurgeh-cli
 ```
 
-The binary lands at `~/.cargo/bin/gurgeh-cli`. If `~/.cargo/bin` isn't in your `PATH`, add it. Verify:
+The binary lands at `~/.cargo/bin/gurgeh` (the package is named `gurgeh-cli`, but its `[[bin]]` target is `gurgeh`). If `~/.cargo/bin` isn't in your `PATH`, add it. Verify:
 
 ```bash
-gurgeh-cli --version
-gurgeh-cli --help
+gurgeh --version
+gurgeh --help
 ```
 
 You should see the subcommand list: `ingest`, `list`, `show`, `diff`, `serve`, `commit`, `review`, `mr-update`, `version`.
-
-> Tip: `cargo install` puts the binary in `~/.cargo/bin/` named after the package (`gurgeh-cli`). You can `alias gurgeh=gurgeh-cli` in your shell rc to type `gurgeh review` instead of `gurgeh-cli review`. The rest of this guide uses `gurgeh`.
 
 ## Step 2 — Run `gurgeh ingest` once
 
