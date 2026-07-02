@@ -85,3 +85,36 @@ fn hook_handler_is_hidden_from_help() {
         "hook-handler is an internal plumbing command and must be hidden from --help"
     );
 }
+
+#[test]
+fn empty_home_exits_zero_and_spools_nothing_into_cwd() {
+    // Empty-but-set HOME must behave like missing HOME: exit 0, no output,
+    // and crucially no relative `.gurgeh/events` littered into the cwd.
+    let cwd = tempfile::TempDir::new().unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_gurgeh"))
+        .args(["hook-handler", "post-tool-use"])
+        .env("HOME", "")
+        .current_dir(cwd.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            use std::io::Write;
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(br#"{"session_id":"abc","cwd":"/p","hook_event_name":"PostToolUse"}"#)
+                .unwrap();
+            child.wait_with_output()
+        })
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty(), "hook stdout must stay clean");
+    assert!(
+        !cwd.path().join(".gurgeh").exists(),
+        "no relative spool dir in the hook's cwd"
+    );
+}

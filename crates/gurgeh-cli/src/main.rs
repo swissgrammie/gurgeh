@@ -243,10 +243,13 @@ fn extract_cwd_from_dir(dir: &Path) -> Option<String> {
 /// exit code — always 0 (see `hooks::run_hook_handler` for the contract).
 /// Never writes to stdout: Claude Code interprets hook stdout.
 fn cmd_hook_handler(event: &str) -> i32 {
-    let Ok(home) = std::env::var("HOME") else {
+    let home = match std::env::var("HOME") {
+        // Empty-but-set HOME would make the spool path relative and litter
+        // the hook's cwd — treat it like a missing home.
+        Ok(home) if !home.is_empty() => home,
         // No home dir → nowhere to spool OR log. Still observational: the
         // hook must not fail the session over gurgeh's problem.
-        return 0;
+        _ => return 0,
     };
     let events_dir = PathBuf::from(home).join(".gurgeh").join("events");
     let spool = gurgeh_cli::hooks::SpoolWriter::new(events_dir);

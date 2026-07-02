@@ -91,46 +91,44 @@ pub fn merge_hook_events(session: &mut Session, spool: &SpoolRead) -> MergeRepor
     let mut counts: HashMap<String, u64> = HashMap::new();
     let mut matched = 0usize;
     let mut unmatched = 0usize;
+    let mut observed_applied = false;
 
-    let mut commands = CommandMatcher::new(session);
-    let mut calls = CallMatcher::new(session);
+    // ONE matcher for both event types: PostToolUse and PostToolUseFailure
+    // must consume occurrence slots from the same state, or a failure event
+    // for the 2nd occurrence of a repeated command lands on the 1st.
+    let mut matcher = Matcher::new(session);
 
     for event in &spool.events {
         *counts.entry(event.hook_event.clone()).or_insert(0) += 1;
 
-        match normalize_event_name(&event.hook_event).as_str() {
-            "posttooluse" => {
-                let hit = if payload_tool_name(&event.payload) == Some("Bash") {
-                    // Bash: the merge target is the CommandExecution.
-                    match commands.correlate(&event.payload) {
-                        Some(idx) => {
-                            apply_observed_output(&mut session.commands[idx], &event.payload);
-                            true
-                        }
-                        None => false,
-                    }
-                } else {
-                    // Other tools: correlate (for the report) without mutating.
-                    calls.correlate(&event.payload).is_some()
-                };
-                if hit {
-                    matched += 1;
-                } else {
-                    unmatched += 1;
-                }
-            }
-            "posttoolusefailure" => match calls.correlate(&event.payload) {
-                Some((msg_idx, tc_idx)) => {
-                    session.conversation[msg_idx].tool_calls[tc_idx].failed = Some(true);
-                    matched += 1;
-                }
-                None => unmatched += 1,
-            },
-            // Lifecycle events (session-start, user-prompt-submit, stop,
-            // session-end, ...) have no transcript counterpart to correlate;
-            // they appear in the per-event counts only.
-            _ => {}
+        // Lifecycle events (session-start, user-prompt-submit, stop,
+        // session-end, ...) have no transcript counterpart to correlate; they
+        // appear in the per-event counts only. Correlation-eligible events:
+        let kind = normalize_event_name(&event.hook_event);
+        if !matches!(kind.as_str(), "posttooluse" | "posttoolusefailure") {
+            continue;
         }
+        match matcher.correlate(&event.payload) {
+            Some(hit) => {
+                if kind == "posttoolusefailure" {
+                    session.conversation[hit.msg_idx].tool_calls[hit.tc_idx].failed = Some(true);
+                }
+                // Either event type may carry observed execution facts for a
+                // Bash command (a failed command still has a real exit code).
+                if let Some(cmd_idx) = hit.command_idx {
+                    observed_applied |=
+                        apply_observed_output(&mut session.commands[cmd_idx], &event.payload);
+                }
+                matched += 1;
+            }
+            None => unmatched += 1,
+        }
+    }
+
+    // Observed exit codes may change what the session outcome should be —
+    // the merge owns keeping session.outcome consistent, not its callers.
+    if observed_applied {
+        session.outcome = crate::jsonl::derive_session_outcome(&session.commands);
     }
 
     let summary = serde_json::json!({
@@ -193,19 +191,24 @@ fn payload_tool_output(payload: &Value) -> Option<&Value> {
 /// Write the observed execution facts onto a matched Bash command. The
 /// observed exit code is authoritative: it overwrites an inferred one even
 /// when they disagree. `stderr`/`duration_ms` only fill in blanks (the
-/// transcript may legitimately hold richer text).
-fn apply_observed_output(cmd: &mut gurgeh_schema::CommandExecution, payload: &Value) {
+/// transcript may legitimately hold richer text). Returns whether an
+/// observed exit code was applied (the caller re-derives the session
+/// outcome when any was).
+fn apply_observed_output(cmd: &mut gurgeh_schema::CommandExecution, payload: &Value) -> bool {
     let Some(output) = payload_tool_output(payload) else {
-        return;
+        return false;
     };
     let exit_code = output
         .get("exit_code")
         .or_else(|| output.get("exitCode"))
         .and_then(Value::as_i64);
-    if let Some(code) = exit_code {
+    let applied = if let Some(code) = exit_code {
         cmd.exit_code = Some(i32::try_from(code).unwrap_or(i32::MAX));
         cmd.exit_code_source = Some(ExitCodeSource::Observed);
-    }
+        true
+    } else {
+        false
+    };
     if cmd.stderr.is_none() {
         if let Some(stderr) = output.get("stderr").and_then(Value::as_str) {
             cmd.stderr = Some(stderr.to_string());
@@ -217,85 +220,93 @@ fn apply_observed_output(cmd: &mut gurgeh_schema::CommandExecution, payload: &Va
             .or_else(|| output.get("durationMs"))
             .and_then(Value::as_u64);
     }
+    applied
 }
 
 // ── correlation ─────────────────────────────────────────────────────
 
-/// Matches PostToolUse (Bash) events to `session.commands` entries.
-struct CommandMatcher {
-    /// tool_use_id → commands index (pass 1).
+/// A matched transcript tool call: its position in the conversation, plus
+/// the index of the corresponding `session.commands` entry when the call is
+/// a Bash command.
+#[derive(Clone, Copy)]
+struct MatchHit {
+    msg_idx: usize,
+    tc_idx: usize,
+    command_idx: Option<usize>,
+}
+
+/// Matches hook events to transcript tool calls. A single instance serves
+/// PostToolUse AND PostToolUseFailure so both consume occurrence slots from
+/// the same `used` state — independent counters would let a failure event
+/// for the 2nd occurrence of a repeated command mark the 1st occurrence.
+struct Matcher {
+    /// tool_use_id → flat index (pass 1).
     by_id: HashMap<String, usize>,
-    /// command text per index, in transcript order (pass 2).
-    command_texts: Vec<String>,
+    /// (hit, tool_name, input command) per flat index, transcript order.
+    entries: Vec<(MatchHit, String, Option<String>)>,
     used: Vec<bool>,
 }
 
-impl CommandMatcher {
+impl Matcher {
     fn new(session: &Session) -> Self {
-        let by_id = session
+        // The parser emits one CommandExecution per Bash tool call, in
+        // encounter order: the Kth Bash call with a `command` input pairs
+        // with commands[K]. Ids double-check that pairing where present;
+        // a text mismatch drops the pairing rather than guessing.
+        let cmd_by_id: HashMap<&str, usize> = session
             .commands
             .iter()
             .enumerate()
-            .filter_map(|(i, c)| c.tool_use_id.clone().map(|id| (id, i)))
+            .filter_map(|(i, c)| c.tool_use_id.as_deref().map(|id| (id, i)))
             .collect();
-        let command_texts = session.commands.iter().map(|c| c.command.clone()).collect();
-        Self {
-            by_id,
-            command_texts,
-            used: vec![false; session.commands.len()],
-        }
-    }
 
-    fn correlate(&mut self, payload: &Value) -> Option<usize> {
-        // Pass 1: tool_use_id.
-        if let Some(id) = payload_tool_use_id(payload) {
-            if let Some(&idx) = self.by_id.get(id) {
-                if !self.used[idx] {
-                    self.used[idx] = true;
-                    return Some(idx);
-                }
-            }
-            // An explicit id that matches nothing must not fuzzy-match: the
-            // hook named a call this transcript doesn't have.
-            return None;
-        }
-        // Pass 2: Nth event with command X ↔ Nth unconsumed command X.
-        let wanted = payload_command(payload)?;
-        let idx = self
-            .command_texts
-            .iter()
-            .enumerate()
-            .position(|(i, text)| !self.used[i] && text == wanted)?;
-        self.used[idx] = true;
-        Some(idx)
-    }
-}
-
-/// Matches events to `ToolCall`s across all conversation messages.
-struct CallMatcher {
-    /// tool_use_id → flat index (pass 1).
-    by_id: HashMap<String, usize>,
-    /// (message index, tool-call index, tool_name, input command) per flat
-    /// index, in transcript order (pass 2 keys).
-    entries: Vec<(usize, usize, String, Option<String>)>,
-    used: Vec<bool>,
-}
-
-impl CallMatcher {
-    fn new(session: &Session) -> Self {
         let mut by_id = HashMap::new();
-        let mut entries = Vec::new();
+        let mut entries: Vec<(MatchHit, String, Option<String>)> = Vec::new();
+        let mut next_positional_cmd = 0usize;
         for (msg_idx, msg) in session.conversation.iter().enumerate() {
             for (tc_idx, tc) in msg.tool_calls.iter().enumerate() {
-                if let Some(id) = &tc.tool_use_id {
-                    by_id.insert(id.clone(), entries.len());
-                }
                 let command = tc
                     .input
                     .get("command")
                     .and_then(Value::as_str)
                     .map(str::to_string);
-                entries.push((msg_idx, tc_idx, tc.tool_name.clone(), command));
+
+                let command_idx = if tc.tool_name == "Bash" && command.is_some() {
+                    let positional = next_positional_cmd;
+                    next_positional_cmd += 1;
+                    match tc
+                        .tool_use_id
+                        .as_deref()
+                        .and_then(|id| cmd_by_id.get(id).copied())
+                    {
+                        // An id match IS the identity; texts may legitimately
+                        // differ in how the parser recorded the command.
+                        Some(idx) => Some(idx),
+                        // Positional pairing is a heuristic — require the
+                        // texts to agree rather than guess.
+                        None => Some(positional).filter(|&i| {
+                            session
+                                .commands
+                                .get(i)
+                                .is_some_and(|c| Some(&c.command) == command.as_ref())
+                        }),
+                    }
+                } else {
+                    None
+                };
+
+                if let Some(id) = &tc.tool_use_id {
+                    by_id.insert(id.clone(), entries.len());
+                }
+                entries.push((
+                    MatchHit {
+                        msg_idx,
+                        tc_idx,
+                        command_idx,
+                    },
+                    tc.tool_name.clone(),
+                    command,
+                ));
             }
         }
         let used = vec![false; entries.len()];
@@ -306,17 +317,17 @@ impl CallMatcher {
         }
     }
 
-    /// Returns `(message index, tool-call index)` of the matched call.
-    fn correlate(&mut self, payload: &Value) -> Option<(usize, usize)> {
+    fn correlate(&mut self, payload: &Value) -> Option<MatchHit> {
         // Pass 1: tool_use_id.
         if let Some(id) = payload_tool_use_id(payload) {
             if let Some(&flat) = self.by_id.get(id) {
                 if !self.used[flat] {
                     self.used[flat] = true;
-                    let (m, t, _, _) = self.entries[flat];
-                    return Some((m, t));
+                    return Some(self.entries[flat].0);
                 }
             }
+            // An explicit id that matches nothing must not fuzzy-match: the
+            // hook named a call this transcript doesn't have.
             return None;
         }
         // Pass 2: (tool_name [, command], occurrence-order).
@@ -324,12 +335,11 @@ impl CallMatcher {
         let wanted_command = payload_command(payload);
         let flat = self.entries.iter().enumerate().position(|(i, entry)| {
             !self.used[i]
-                && entry.2 == wanted_tool
-                && (wanted_command.is_none() || entry.3.as_deref() == wanted_command)
+                && entry.1 == wanted_tool
+                && (wanted_command.is_none() || entry.2.as_deref() == wanted_command)
         })?;
         self.used[flat] = true;
-        let (m, t, _, _) = self.entries[flat];
-        Some((m, t))
+        Some(self.entries[flat].0)
     }
 }
 
@@ -775,6 +785,126 @@ mod tests {
 
         assert_eq!(session.source_meta["existing"], "kept");
         assert!(session.source_meta["hook_events_summary"].is_object());
+    }
+
+    // ── mixed event types over repeated identical commands ──────────
+    // The failure mode: if PostToolUse and PostToolUseFailure consume
+    // occurrence slots from INDEPENDENT counters, the failure event for the
+    // 2nd occurrence of a repeated command lands on the 1st occurrence's
+    // ToolCall (and vice versa for exit codes). One shared consumption state
+    // must cover both event types.
+
+    #[test]
+    fn mixed_success_then_failure_on_identical_commands_lands_on_right_calls() {
+        // Two identical `cargo test` calls: #1 succeeded, #2 failed.
+        // Spool order mirrors execution: PostToolUse(#1), PostToolUseFailure(#2).
+        let mut session = session_with(
+            vec![
+                bash_command("cargo test", None, None),
+                bash_command("cargo test", None, None),
+            ],
+            vec![bash_call("cargo test", None), bash_call("cargo test", None)],
+        );
+        let spool = spool_of(vec![
+            post_tool_use(serde_json::json!({
+                "tool_name": "Bash",
+                "tool_input": {"command": "cargo test"},
+                "tool_output": {"exit_code": 0}
+            })),
+            HookEvent {
+                received_at: Utc::now(),
+                hook_event: "post-tool-use-failure".to_string(),
+                payload: serde_json::json!({
+                    "tool_name": "Bash",
+                    "tool_input": {"command": "cargo test"},
+                    "tool_output": {"exit_code": 101}
+                }),
+            },
+        ]);
+
+        let report = merge_hook_events(&mut session, &spool);
+
+        assert_eq!(report.matched, 2);
+        let calls = &session.conversation[0].tool_calls;
+        assert_eq!(
+            calls[0].failed, None,
+            "the SUCCEEDED call must not be marked"
+        );
+        assert_eq!(calls[1].failed, Some(true), "the FAILED call is the second");
+        assert_eq!(session.commands[0].exit_code, Some(0));
+        assert_eq!(
+            session.commands[1].exit_code,
+            Some(101),
+            "failure event's observed exit code lands on the second command"
+        );
+    }
+
+    #[test]
+    fn mixed_failure_then_success_on_identical_commands_lands_on_right_calls() {
+        // Reverse order: #1 failed, #2 succeeded.
+        let mut session = session_with(
+            vec![
+                bash_command("cargo test", None, None),
+                bash_command("cargo test", None, None),
+            ],
+            vec![bash_call("cargo test", None), bash_call("cargo test", None)],
+        );
+        let spool = spool_of(vec![
+            HookEvent {
+                received_at: Utc::now(),
+                hook_event: "post-tool-use-failure".to_string(),
+                payload: serde_json::json!({
+                    "tool_name": "Bash",
+                    "tool_input": {"command": "cargo test"},
+                    "tool_output": {"exit_code": 1}
+                }),
+            },
+            post_tool_use(serde_json::json!({
+                "tool_name": "Bash",
+                "tool_input": {"command": "cargo test"},
+                "tool_output": {"exit_code": 0}
+            })),
+        ]);
+
+        let report = merge_hook_events(&mut session, &spool);
+
+        assert_eq!(report.matched, 2);
+        let calls = &session.conversation[0].tool_calls;
+        assert_eq!(calls[0].failed, Some(true), "the FAILED call is the first");
+        assert_eq!(calls[1].failed, None);
+        assert_eq!(
+            session.commands[0].exit_code,
+            Some(1),
+            "observed exit code from the failure event lands on the FIRST command"
+        );
+        assert_eq!(session.commands[1].exit_code, Some(0));
+    }
+
+    // ── outcome is re-derived by the merge itself ───────────────────
+
+    #[test]
+    fn merge_rederives_session_outcome_from_observed_codes() {
+        // No manual derive step after the merge: merge_hook_events itself
+        // must leave session.outcome consistent with the corrected codes.
+        let mut cmd = bash_command("cargo test --workspace", Some(0), Some("toolu_t"));
+        cmd.stdout = Some("test result: ok. 339 passed".into());
+        let mut session = session_with(vec![cmd], vec![bash_call("cargo test", Some("toolu_t"))]);
+        session.outcome = derive_session_outcome(&session.commands);
+        assert_eq!(session.outcome, SessionOutcome::Success, "precondition");
+
+        let spool = spool_of(vec![post_tool_use(serde_json::json!({
+            "tool_use_id": "toolu_t",
+            "tool_name": "Bash",
+            "tool_input": {"command": "cargo test --workspace"},
+            "tool_output": {"exit_code": 1}
+        }))]);
+        merge_hook_events(&mut session, &spool);
+
+        assert_eq!(
+            session.outcome,
+            SessionOutcome::TestFailure,
+            "merge must re-derive outcome; no caller-side derive step"
+        );
     }
 
     // ── the correctness-gate failure mode, now solved with authority ─
