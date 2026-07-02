@@ -12,6 +12,130 @@ pub struct IngestResult {
     pub unexplained: u32,
 }
 
+/// What single-session ingest did (the Stop-hook path).
+#[derive(Debug)]
+pub struct IngestOutcome {
+    /// Store id (UUIDv5) of the ingested session.
+    pub session_id: uuid::Uuid,
+    /// Runs saved after regrouping this session with its stored siblings.
+    pub runs: u32,
+    /// Prompts saved after regrouping.
+    pub prompts: u32,
+    /// Hook-spool events that matched transcript tool calls (0 when no spool).
+    pub hook_events_matched: usize,
+    /// Correlation-eligible spool events that matched nothing.
+    pub hook_events_unmatched: usize,
+}
+
+/// Ingest ONE transcript file — the synchronous Stop-hook path (design
+/// §Single-session ingest): parse the transcript, merge jj changes, merge the
+/// session's hook-event spool from `events_dir`, regroup the session's
+/// runs/prompts against the already-stored sibling sessions of the same
+/// project, and save through the review-preserving save paths.
+///
+/// Never writes to stdout (callers include the hook handler, where stdout is
+/// interpreted by Claude Code).
+pub fn ingest_session_file(
+    store: &LocalStore,
+    transcript_path: &Path,
+    events_dir: &Path,
+) -> Result<IngestOutcome, Box<dyn std::error::Error>> {
+    // Project identity comes from the transcript itself (its `cwd` field) —
+    // exactly how `gurgeh ingest --all` derives it — so the session's UUIDv5
+    // id matches the batch-ingest derivation AND the spool file key.
+    let project_path = extract_cwd_from_transcript(transcript_path).ok_or_else(|| {
+        format!(
+            "no cwd field found in transcript {}",
+            transcript_path.display()
+        )
+    })?;
+
+    let mut session = parse_jsonl_file(transcript_path, &project_path)?;
+    if session.source_session_id.is_empty() {
+        return Err(format!(
+            "transcript {} has no session records",
+            transcript_path.display()
+        )
+        .into());
+    }
+
+    // Merge jj changes (graceful no-op when jj isn't available).
+    merge_jj_into_sessions(std::slice::from_mut(&mut session), &project_path);
+
+    // Merge the hook-event spool. A missing spool file means hooks never fired
+    // for this session — skip the merge entirely so the result is
+    // byte-identical to pre-hooks ingest (no empty summary in source_meta).
+    let spool_path = events_dir.join(format!("{}.jsonl", session.id));
+    let mut hook_events_matched = 0;
+    let mut hook_events_unmatched = 0;
+    if spool_path.exists() {
+        let spool = gurgeh_reader::read_spool(&spool_path);
+        let report = gurgeh_reader::merge_hook_events(&mut session, &spool);
+        hook_events_matched = report.matched;
+        hook_events_unmatched = report.unmatched;
+    }
+
+    // Regroup this session's runs/prompts against the already-stored sibling
+    // sessions of the same project. Grouping is a whole-project function
+    // (Ralph loops and teams span sessions), and run/prompt ids are
+    // deterministic over their session-id sets, so regrouping the same
+    // sessions is idempotent and the review-preserving save paths keep any
+    // existing review decisions.
+    let sibling_entries = store.list_sessions(gurgeh_storage::SessionFilter {
+        project_path: Some(project_path.clone()),
+        ..Default::default()
+    })?;
+    let mut sessions = Vec::with_capacity(sibling_entries.len() + 1);
+    for entry in sibling_entries {
+        if entry.id == session.id {
+            continue; // the fresh parse replaces the stored copy
+        }
+        if let Some(sibling) = store.get_session(entry.id)? {
+            sessions.push(sibling);
+        }
+    }
+    let session_id = session.id;
+    sessions.push(session);
+    sessions.sort_by_key(|s| s.started_at);
+
+    let runs = group_sessions_into_runs(&mut sessions, &project_path);
+    let prompts = group_sessions_into_prompts(&mut sessions, &project_path);
+
+    for s in &sessions {
+        store.save_session(s)?;
+    }
+    for run in &runs {
+        store.save_run(run)?;
+    }
+    for prompt in &prompts {
+        store.save_prompt(prompt)?;
+    }
+
+    Ok(IngestOutcome {
+        session_id,
+        runs: runs.len() as u32,
+        prompts: prompts.len() as u32,
+        hook_events_matched,
+        hook_events_unmatched,
+    })
+}
+
+/// First `cwd` value found in the transcript's JSONL records (scans the whole
+/// file; unparseable lines are skipped, mirroring the parser's tolerance).
+fn extract_cwd_from_transcript(path: &Path) -> Option<String> {
+    use std::io::BufRead;
+    let file = std::fs::File::open(path).ok()?;
+    let reader = std::io::BufReader::new(file);
+    for line in reader.lines().map_while(|l| l.ok()) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+            if let Some(cwd) = v.get("cwd").and_then(|c| c.as_str()) {
+                return Some(cwd.to_string());
+            }
+        }
+    }
+    None
+}
+
 /// Ingest all JSONL files from a Claude Code project directory.
 pub fn ingest_project(
     store: &LocalStore,
@@ -105,4 +229,284 @@ fn find_jsonl_files(dir: &Path) -> Result<Vec<std::path::PathBuf>, Box<dyn std::
     }
     files.sort();
     Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{TimeZone, Utc};
+    use gurgeh_schema::{
+        ConversationMessage, ExitCodeSource, MessageRole, ReviewStatus, Session, SessionOutcome,
+    };
+    use gurgeh_storage::{PromptFilter, RunFilter, SessionFilter};
+    use tempfile::TempDir;
+
+    /// The repo transcript fixture: session a1b2c3d4-…-111111111111 in project
+    /// /home/user/gurgeh, one Bash call (toolu_bash_001, `cargo test`) whose
+    /// output text looks like success → inferred exit 0, Success outcome.
+    const FIXTURE_SOURCE_ID: &str = "a1b2c3d4-5678-9abc-def0-111111111111";
+    const FIXTURE_PROJECT: &str = "/home/user/gurgeh";
+
+    fn fixture_transcript() -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("test-data")
+            .join("jsonl")
+            .join("sample-session-basic.jsonl")
+    }
+
+    fn fixture_session_id() -> uuid::Uuid {
+        Session::new(FIXTURE_SOURCE_ID.to_string(), FIXTURE_PROJECT.to_string()).id
+    }
+
+    struct Harness {
+        _store_dir: TempDir,
+        _events_dir: TempDir,
+        store: LocalStore,
+        events: std::path::PathBuf,
+    }
+
+    fn harness() -> Harness {
+        let store_dir = TempDir::new().unwrap();
+        let events_dir = TempDir::new().unwrap();
+        let store = LocalStore::open(store_dir.path()).unwrap();
+        let events = events_dir.path().to_path_buf();
+        Harness {
+            _store_dir: store_dir,
+            _events_dir: events_dir,
+            store,
+            events,
+        }
+    }
+
+    // ── (a) fresh session stored ────────────────────────────────────
+
+    #[test]
+    fn fresh_session_is_stored_with_run_and_prompt() {
+        let h = harness();
+
+        let outcome = ingest_session_file(&h.store, &fixture_transcript(), &h.events).unwrap();
+
+        assert_eq!(outcome.session_id, fixture_session_id());
+        assert_eq!(outcome.runs, 1);
+        assert_eq!(outcome.prompts, 1);
+
+        let stored = h
+            .store
+            .get_session(fixture_session_id())
+            .unwrap()
+            .expect("session stored");
+        assert_eq!(stored.source_session_id, FIXTURE_SOURCE_ID);
+        assert_eq!(stored.project_path, FIXTURE_PROJECT);
+        assert!(stored.run_id.is_some(), "session belongs to a run");
+        assert!(stored.prompt_id.is_some(), "session belongs to a prompt");
+        assert_eq!(
+            h.store.list_runs(RunFilter::default()).unwrap().len(),
+            1,
+            "one interactive run"
+        );
+        assert_eq!(
+            h.store.list_prompts(PromptFilter::default()).unwrap().len(),
+            1,
+            "one prompt"
+        );
+    }
+
+    // ── (b) re-ingest after approval preserves review state ─────────
+
+    #[test]
+    fn reingest_after_approval_preserves_review_state_and_never_duplicates() {
+        let h = harness();
+        ingest_session_file(&h.store, &fixture_transcript(), &h.events).unwrap();
+        let prompts = h.store.list_prompts(PromptFilter::default()).unwrap();
+        assert_eq!(prompts.len(), 1);
+        let prompt_id = prompts[0].id;
+        h.store.approve_prompt(prompt_id, "graham").unwrap();
+
+        // Stop fires on every turn end: re-ingesting the same transcript must
+        // neither reset the approval nor duplicate anything.
+        ingest_session_file(&h.store, &fixture_transcript(), &h.events).unwrap();
+
+        let stored = h.store.get_prompt(prompt_id).unwrap().unwrap();
+        assert_eq!(
+            stored.review.status,
+            ReviewStatus::Approved,
+            "re-ingest must never reset an approved prompt"
+        );
+        let session = h.store.get_session(fixture_session_id()).unwrap().unwrap();
+        assert_eq!(session.review.status, ReviewStatus::Approved);
+        assert_eq!(
+            h.store.list_prompts(PromptFilter::default()).unwrap().len(),
+            1,
+            "no duplicate prompts"
+        );
+        assert_eq!(
+            h.store
+                .list_sessions(SessionFilter::default())
+                .unwrap()
+                .len(),
+            1,
+            "no duplicate sessions"
+        );
+        assert_eq!(
+            h.store.list_runs(RunFilter::default()).unwrap().len(),
+            1,
+            "no duplicate runs"
+        );
+    }
+
+    // ── (c) spool present → observed exit codes land in the store ───
+
+    #[test]
+    fn session_with_spool_gets_observed_exit_codes_and_corrected_outcome() {
+        let h = harness();
+        // The hook saw `cargo test` exit 1 even though its stdout text looks
+        // like success — the exact failure mode observed capture solves.
+        let envelope = serde_json::json!({
+            "received_at": "2026-07-02T10:00:00Z",
+            "hook_event": "post-tool-use",
+            "payload": {
+                "session_id": FIXTURE_SOURCE_ID,
+                "cwd": FIXTURE_PROJECT,
+                "hook_event_name": "PostToolUse",
+                "tool_use_id": "toolu_bash_001",
+                "tool_name": "Bash",
+                "tool_input": {"command": "cargo test"},
+                "tool_output": {"exit_code": 1, "stdout": "test result: ok. 5 passed"}
+            }
+        });
+        std::fs::write(
+            h.events.join(format!("{}.jsonl", fixture_session_id())),
+            format!("{envelope}\n"),
+        )
+        .unwrap();
+
+        let outcome = ingest_session_file(&h.store, &fixture_transcript(), &h.events).unwrap();
+
+        assert_eq!(outcome.hook_events_matched, 1);
+        assert_eq!(outcome.hook_events_unmatched, 0);
+        let stored = h.store.get_session(fixture_session_id()).unwrap().unwrap();
+        let cmd = stored
+            .commands
+            .iter()
+            .find(|c| c.tool_use_id.as_deref() == Some("toolu_bash_001"))
+            .expect("fixture bash command stored");
+        assert_eq!(cmd.exit_code, Some(1), "observed exit code wins");
+        assert_eq!(cmd.exit_code_source, Some(ExitCodeSource::Observed));
+        assert_eq!(
+            stored.outcome,
+            SessionOutcome::TestFailure,
+            "outcome re-derived from the observed code"
+        );
+        assert!(
+            stored.source_meta.get("hook_events_summary").is_some(),
+            "merge summary recorded in source_meta"
+        );
+    }
+
+    // ── (d) no spool → ingests exactly as before ────────────────────
+
+    #[test]
+    fn session_without_spool_ingests_exactly_as_before() {
+        let h = harness();
+
+        let outcome = ingest_session_file(&h.store, &fixture_transcript(), &h.events).unwrap();
+
+        assert_eq!(outcome.hook_events_matched, 0);
+        assert_eq!(outcome.hook_events_unmatched, 0);
+        let stored = h.store.get_session(fixture_session_id()).unwrap().unwrap();
+        let cmd = stored
+            .commands
+            .iter()
+            .find(|c| c.tool_use_id.as_deref() == Some("toolu_bash_001"))
+            .expect("fixture bash command stored");
+        assert_eq!(cmd.exit_code, Some(0), "text-inferred exit code kept");
+        assert_eq!(
+            cmd.exit_code_source,
+            Some(ExitCodeSource::Inferred),
+            "nothing observed, nothing claimed as observed"
+        );
+        assert_eq!(stored.outcome, SessionOutcome::Success);
+        assert!(
+            stored.source_meta.get("hook_events_summary").is_none(),
+            "no spool → no merge summary (identical to pre-hooks ingest)"
+        );
+    }
+
+    // ── regrouping against already-stored siblings ──────────────────
+
+    #[test]
+    fn regroups_against_stored_sibling_sessions_of_same_project() {
+        let h = harness();
+        // A sibling interactive session of the SAME project already in the
+        // store (from an earlier ingest).
+        let mut sibling = Session::new("sibling-src-id".to_string(), FIXTURE_PROJECT.to_string());
+        sibling.started_at = Utc.with_ymd_and_hms(2026, 3, 14, 9, 0, 0).unwrap();
+        sibling.ended_at = Utc.with_ymd_and_hms(2026, 3, 14, 9, 30, 0).unwrap();
+        sibling.outcome = SessionOutcome::Success;
+        sibling.conversation = vec![ConversationMessage {
+            index: 0,
+            source_uuid: "u-sib".to_string(),
+            role: MessageRole::User,
+            timestamp: sibling.started_at,
+            text: "Fix the flaky test".to_string(),
+            tool_calls: vec![],
+            is_compact_summary: false,
+        }];
+        h.store.save_session(&sibling).unwrap();
+
+        ingest_session_file(&h.store, &fixture_transcript(), &h.events).unwrap();
+
+        // Both sessions present, each in its own interactive run/prompt.
+        assert_eq!(
+            h.store
+                .list_sessions(SessionFilter::default())
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(h.store.list_runs(RunFilter::default()).unwrap().len(), 2);
+        assert_eq!(
+            h.store.list_prompts(PromptFilter::default()).unwrap().len(),
+            2
+        );
+        let stored_sibling = h.store.get_session(sibling.id).unwrap().unwrap();
+        assert!(
+            stored_sibling.run_id.is_some(),
+            "sibling regrouped into a run, not orphaned"
+        );
+    }
+
+    // ── error shapes ────────────────────────────────────────────────
+
+    #[test]
+    fn transcript_without_cwd_is_an_error() {
+        let h = harness();
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("no-cwd.jsonl");
+        std::fs::write(
+            &path,
+            r#"{"type":"user","sessionId":"s1","timestamp":"2026-03-15T10:00:05.000Z","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"hi"}}"#,
+        )
+        .unwrap();
+
+        let err = ingest_session_file(&h.store, &path, &h.events).unwrap_err();
+        assert!(
+            err.to_string().contains("cwd"),
+            "error names the missing field: {err}"
+        );
+    }
+
+    #[test]
+    fn empty_transcript_is_an_error() {
+        let h = harness();
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("empty.jsonl");
+        std::fs::write(&path, "").unwrap();
+
+        assert!(ingest_session_file(&h.store, &path, &h.events).is_err());
+    }
 }

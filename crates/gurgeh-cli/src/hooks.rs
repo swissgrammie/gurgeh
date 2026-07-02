@@ -76,14 +76,22 @@ impl SpoolWriter {
     /// session's spool file. Returns the path written to.
     pub fn append_event(&self, hook_event: &str, raw_payload: &str) -> Result<PathBuf, HookError> {
         let mut payload: Value = serde_json::from_str(raw_payload)?;
-        truncate_tool_output(&mut payload);
+        self.append_value(hook_event, &mut payload)
+    }
 
-        let file_name = session_file_name(&payload).unwrap_or_else(|| ORPHAN_FILE_NAME.to_string());
+    /// Envelope an already-parsed payload and append it (interior of
+    /// [`Self::append_event`]; also used by the handler, which needs the
+    /// parsed payload afterwards for the stop path). Mutates `payload` only
+    /// to apply output truncation.
+    fn append_value(&self, hook_event: &str, payload: &mut Value) -> Result<PathBuf, HookError> {
+        truncate_tool_output(payload);
+
+        let file_name = session_file_name(payload).unwrap_or_else(|| ORPHAN_FILE_NAME.to_string());
 
         let envelope = serde_json::json!({
             "received_at": Utc::now().to_rfc3339(),
             "hook_event": hook_event,
-            "payload": payload,
+            "payload": &*payload,
         });
         let mut line = serde_json::to_string(&envelope)?;
         line.push('\n');
@@ -102,24 +110,51 @@ impl SpoolWriter {
 /// from `stdin` (capped at [`MAX_STDIN_BYTES`]), spool it, and return the
 /// process exit code — which is ALWAYS 0.
 ///
+/// For the `stop` event (design §Stop behavior), after spooling: a payload
+/// with `stop_hook_active == true` short-circuits (Claude Code is already
+/// continuing because of a Stop hook — never loop); otherwise `on_stop` is
+/// invoked with the payload's `transcript_path` to run synchronous
+/// single-session ingest. `on_stop` failures are logged and swallowed.
+///
 /// The observational contract (design §Principles): Claude Code interprets
 /// hook stdout and treats nonzero exits as hook failures, so this function
 /// never writes to stdout and never returns nonzero. Every failure becomes
 /// a best-effort line in `<events_dir>/errors.log` and nothing else.
-pub fn run_hook_handler(hook_event: &str, stdin: impl std::io::Read, spool: &SpoolWriter) -> i32 {
-    if let Err(err) = spool_from_reader(hook_event, stdin, spool) {
+pub fn run_hook_handler<F>(
+    hook_event: &str,
+    stdin: impl std::io::Read,
+    spool: &SpoolWriter,
+    on_stop: F,
+) -> i32
+where
+    F: FnOnce(&Path) -> Result<(), Box<dyn std::error::Error>>,
+{
+    // No payload at all (unreadable/oversized/garbage stdin) → log, done.
+    let mut payload = match read_payload(stdin) {
+        Ok(payload) => payload,
+        Err(err) => {
+            log_error_best_effort(spool.events_dir(), hook_event, &err);
+            return 0;
+        }
+    };
+
+    // Spool first — capture is the primary job. A spool write failure is
+    // logged but does NOT block the stop path: refreshing the dashboard
+    // must not depend on the spool being writable.
+    if let Err(err) = spool.append_value(hook_event, &mut payload) {
         log_error_best_effort(spool.events_dir(), hook_event, &err);
+    }
+
+    if is_stop_event(hook_event) {
+        if let Err(msg) = handle_stop(&payload, on_stop) {
+            log_error_best_effort(spool.events_dir(), hook_event, &msg);
+        }
     }
     0
 }
 
-/// The fallible interior of [`run_hook_handler`]: read stdin to EOF (capped),
-/// append to the spool.
-fn spool_from_reader(
-    hook_event: &str,
-    stdin: impl std::io::Read,
-    spool: &SpoolWriter,
-) -> Result<(), HookError> {
+/// Read stdin to EOF (capped at [`MAX_STDIN_BYTES`]) and parse the payload.
+fn read_payload(stdin: impl std::io::Read) -> Result<Value, HookError> {
     use std::io::Read;
     let mut buf = Vec::new();
     // Read one byte past the cap so an at-cap payload is distinguishable
@@ -131,14 +166,38 @@ fn spool_from_reader(
         return Err(HookError::PayloadTooLarge { size: buf.len() });
     }
     let raw = std::str::from_utf8(&buf)?;
-    spool.append_event(hook_event, raw)?;
-    Ok(())
+    Ok(serde_json::from_str(raw)?)
+}
+
+/// The `stop` event's ingest step (design §Stop behavior), run AFTER the
+/// payload is spooled. `stop_hook_active == true` means Claude Code is
+/// already continuing because of a Stop hook — short-circuit so gurgeh can
+/// never contribute to a stop loop. Otherwise run `on_stop` (single-session
+/// ingest) with the payload's `transcript_path`.
+fn handle_stop<F>(payload: &Value, on_stop: F) -> Result<(), String>
+where
+    F: FnOnce(&Path) -> Result<(), Box<dyn std::error::Error>>,
+{
+    if payload.get("stop_hook_active").and_then(Value::as_bool) == Some(true) {
+        return Ok(());
+    }
+    let transcript = payload
+        .get("transcript_path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "stop payload has no transcript_path — ingest skipped".to_string())?;
+    on_stop(Path::new(transcript)).map_err(|e| format!("single-session ingest failed: {e}"))
+}
+
+/// Is this invocation the Stop hook? (`gurgeh hooks install` wires the
+/// kebab-case name, but accept any casing of "stop".)
+fn is_stop_event(hook_event: &str) -> bool {
+    hook_event.eq_ignore_ascii_case("stop")
 }
 
 /// Append `<RFC3339> <event> <error>` to `<events_dir>/errors.log`. Best
 /// effort: if even this fails (e.g. unwritable dir), the error is swallowed —
 /// diagnostics must never take down a hook.
-fn log_error_best_effort(events_dir: &Path, hook_event: &str, err: &HookError) {
+fn log_error_best_effort(events_dir: &Path, hook_event: &str, err: &dyn std::fmt::Display) {
     let attempt = || -> std::io::Result<()> {
         std::fs::create_dir_all(events_dir)?;
         let mut file = OpenOptions::new()
@@ -361,12 +420,17 @@ mod tests {
         w.events_dir().join(ERRORS_LOG_FILE_NAME)
     }
 
+    /// No-op stop action for tests that aren't about the stop path.
+    fn no_ingest(_: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        Ok(())
+    }
+
     #[test]
     fn handler_valid_payload_spools_and_returns_zero() {
         let (_tmp, w) = writer();
         let payload = r#"{"session_id":"abc","cwd":"/p","hook_event_name":"PostToolUse"}"#;
 
-        let code = run_hook_handler("post-tool-use", Cursor::new(payload), &w);
+        let code = run_hook_handler("post-tool-use", Cursor::new(payload), &w, no_ingest);
 
         assert_eq!(code, 0);
         let expected = Session::new("abc".to_string(), "/p".to_string()).id;
@@ -381,7 +445,7 @@ mod tests {
     fn handler_garbage_stdin_returns_zero_and_logs_error() {
         let (_tmp, w) = writer();
 
-        let code = run_hook_handler("post-tool-use", Cursor::new("not json {"), &w);
+        let code = run_hook_handler("post-tool-use", Cursor::new("not json {"), &w, no_ingest);
 
         assert_eq!(code, 0, "garbage stdin must NOT fail the hook");
         let log = std::fs::read_to_string(errors_log(&w)).unwrap();
@@ -414,6 +478,7 @@ mod tests {
             "post-tool-use",
             Cursor::new(r#"{"session_id":"a","cwd":"/p"}"#),
             &w,
+            no_ingest,
         );
 
         assert_eq!(code, 0, "handler NEVER returns nonzero, even on io errors");
@@ -426,7 +491,7 @@ mod tests {
         let (_tmp, w) = writer();
         let big = "x".repeat(MAX_STDIN_BYTES + 1);
 
-        let code = run_hook_handler("post-tool-use", Cursor::new(big), &w);
+        let code = run_hook_handler("post-tool-use", Cursor::new(big), &w, no_ingest);
 
         assert_eq!(code, 0);
         let log = std::fs::read_to_string(errors_log(&w)).unwrap();
@@ -455,7 +520,7 @@ mod tests {
         }
         let (_tmp, w) = writer();
 
-        let code = run_hook_handler("session-start", FailingReader, &w);
+        let code = run_hook_handler("session-start", FailingReader, &w, no_ingest);
 
         assert_eq!(code, 0);
         let log = std::fs::read_to_string(errors_log(&w)).unwrap();
@@ -463,21 +528,151 @@ mod tests {
         assert!(log.contains("session-start"));
     }
 
-    #[test]
-    fn handler_stop_event_just_spools_for_now() {
-        // Task 6 wires single-session ingest into `stop`; until then it
-        // spools exactly like any other event.
-        let (_tmp, w) = writer();
-        let payload = r#"{"session_id":"abc","cwd":"/p","stop_hook_active":false}"#;
+    // ── stop: single-session ingest wiring (Task 6) ─────────────────
+    //
+    // Design §Stop behavior: spool the payload; `stop_hook_active == true`
+    // short-circuits; otherwise on_stop runs with the payload's
+    // transcript_path; every failure logs + exits 0.
 
-        let code = run_hook_handler("stop", Cursor::new(payload), &w);
+    #[test]
+    fn stop_spools_then_invokes_ingest_with_payload_transcript_path() {
+        let (_tmp, w) = writer();
+        let payload = r#"{"session_id":"abc","cwd":"/p","transcript_path":"/tmp/t.jsonl","stop_hook_active":false}"#;
+        let seen: std::cell::RefCell<Option<PathBuf>> = std::cell::RefCell::new(None);
+
+        let code = run_hook_handler("stop", Cursor::new(payload), &w, |p: &Path| {
+            *seen.borrow_mut() = Some(p.to_path_buf());
+            Ok(())
+        });
 
         assert_eq!(code, 0);
+        assert_eq!(
+            seen.borrow().as_deref(),
+            Some(Path::new("/tmp/t.jsonl")),
+            "ingest runs with the payload's transcript_path"
+        );
+        // The stop payload itself was spooled BEFORE ingest ran.
         let expected = Session::new("abc".to_string(), "/p".to_string()).id;
         let spool_path = w.events_dir().join(format!("{expected}.jsonl"));
         let envelope: Value = serde_json::from_str(&read_lines(&spool_path)[0]).unwrap();
         assert_eq!(envelope["hook_event"], "stop");
-        assert_eq!(envelope["payload"]["stop_hook_active"], false);
+        assert!(!errors_log(&w).exists(), "clean run leaves no errors.log");
+    }
+
+    #[test]
+    fn stop_hook_active_true_short_circuits_without_ingest() {
+        let (_tmp, w) = writer();
+        let payload = r#"{"session_id":"abc","cwd":"/p","transcript_path":"/tmp/t.jsonl","stop_hook_active":true}"#;
+        let called = std::cell::Cell::new(false);
+
+        let code = run_hook_handler("stop", Cursor::new(payload), &w, |_: &Path| {
+            called.set(true);
+            Ok(())
+        });
+
+        assert_eq!(code, 0);
+        assert!(
+            !called.get(),
+            "stop_hook_active=true must NOT trigger ingest (Claude Code is \
+             already continuing because of a Stop hook — never loop)"
+        );
+        // Still spooled: the short-circuit skips ingest, not capture.
+        let expected = Session::new("abc".to_string(), "/p".to_string()).id;
+        assert!(w.events_dir().join(format!("{expected}.jsonl")).exists());
+        assert!(!errors_log(&w).exists(), "short-circuit is not an error");
+    }
+
+    #[test]
+    fn stop_without_stop_hook_active_field_still_ingests() {
+        // Absent field = not a hook-triggered continuation → ingest.
+        let (_tmp, w) = writer();
+        let payload = r#"{"session_id":"abc","cwd":"/p","transcript_path":"/tmp/t.jsonl"}"#;
+        let called = std::cell::Cell::new(false);
+
+        let code = run_hook_handler("stop", Cursor::new(payload), &w, |_: &Path| {
+            called.set(true);
+            Ok(())
+        });
+
+        assert_eq!(code, 0);
+        assert!(called.get());
+    }
+
+    #[test]
+    fn stop_missing_transcript_path_is_logged_not_ingested() {
+        let (_tmp, w) = writer();
+        let payload = r#"{"session_id":"abc","cwd":"/p","stop_hook_active":false}"#;
+        let called = std::cell::Cell::new(false);
+
+        let code = run_hook_handler("stop", Cursor::new(payload), &w, |_: &Path| {
+            called.set(true);
+            Ok(())
+        });
+
+        assert_eq!(code, 0);
+        assert!(!called.get(), "no transcript_path → nothing to ingest");
+        let log = std::fs::read_to_string(errors_log(&w)).unwrap();
+        assert!(
+            log.contains("transcript_path"),
+            "log names the missing field: {log}"
+        );
+        assert!(log.contains("stop"), "log names the event: {log}");
+    }
+
+    #[test]
+    fn stop_ingest_error_is_logged_and_exit_zero() {
+        let (_tmp, w) = writer();
+        let payload = r#"{"session_id":"abc","cwd":"/p","transcript_path":"/tmp/t.jsonl","stop_hook_active":false}"#;
+
+        let code = run_hook_handler("stop", Cursor::new(payload), &w, |_: &Path| {
+            Err("ingest boom".into())
+        });
+
+        assert_eq!(code, 0, "ingest failure must NEVER fail the hook");
+        let log = std::fs::read_to_string(errors_log(&w)).unwrap();
+        assert!(log.contains("ingest boom"), "log carries the cause: {log}");
+        assert!(log.contains("stop"), "log names the event: {log}");
+    }
+
+    #[test]
+    fn non_stop_events_never_invoke_ingest() {
+        let (_tmp, w) = writer();
+        // A post-tool-use payload that HAS a transcript_path — event name,
+        // not payload shape, decides whether ingest runs.
+        let payload = r#"{"session_id":"abc","cwd":"/p","transcript_path":"/tmp/t.jsonl"}"#;
+        let called = std::cell::Cell::new(false);
+
+        let code = run_hook_handler("post-tool-use", Cursor::new(payload), &w, |_: &Path| {
+            called.set(true);
+            Ok(())
+        });
+
+        assert_eq!(code, 0);
+        assert!(!called.get(), "only stop triggers single-session ingest");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_ingest_still_runs_when_spool_dir_unwritable() {
+        // Capture failing must not take down the dashboard refresh: a spool
+        // write error is logged (best-effort) but ingest still runs.
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = TempDir::new().unwrap();
+        let locked = tmp.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let w = SpoolWriter::new(locked.join("events"));
+        let payload = r#"{"session_id":"abc","cwd":"/p","transcript_path":"/tmp/t.jsonl","stop_hook_active":false}"#;
+        let called = std::cell::Cell::new(false);
+
+        let code = run_hook_handler("stop", Cursor::new(payload), &w, |_: &Path| {
+            called.set(true);
+            Ok(())
+        });
+
+        assert_eq!(code, 0);
+        assert!(called.get(), "spool io failure must not block ingest");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[test]

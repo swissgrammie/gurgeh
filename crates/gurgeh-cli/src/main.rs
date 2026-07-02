@@ -1,5 +1,3 @@
-mod ingest;
-
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
@@ -12,7 +10,7 @@ use gurgeh_storage::{
 // Bring the lib's commit module, server module, and open_store helper into
 // scope so the binary uses the same code path that tests exercise via the
 // library.
-use gurgeh_cli::{commit, open_store, server};
+use gurgeh_cli::{commit, ingest, open_store, server};
 
 #[derive(Parser)]
 #[command(name = "gurgeh", about = "Review and monitor agentic code changes")]
@@ -242,6 +240,11 @@ fn extract_cwd_from_dir(dir: &Path) -> Option<String> {
 /// payload from stdin, spools it under `~/.gurgeh/events/`, and returns the
 /// exit code — always 0 (see `hooks::run_hook_handler` for the contract).
 /// Never writes to stdout: Claude Code interprets hook stdout.
+///
+/// The `stop` event additionally runs synchronous single-session ingest of
+/// the payload's transcript (design §Stop behavior) so the dashboard is
+/// fresh the moment a turn ends. Ingest failures are logged and swallowed
+/// inside `run_hook_handler` — exit stays 0.
 fn cmd_hook_handler(event: &str) -> i32 {
     let home = match std::env::var("HOME") {
         // Empty-but-set HOME would make the spool path relative and litter
@@ -252,8 +255,12 @@ fn cmd_hook_handler(event: &str) -> i32 {
         _ => return 0,
     };
     let events_dir = PathBuf::from(home).join(".gurgeh").join("events");
-    let spool = gurgeh_cli::hooks::SpoolWriter::new(events_dir);
-    gurgeh_cli::hooks::run_hook_handler(event, std::io::stdin().lock(), &spool)
+    let spool = gurgeh_cli::hooks::SpoolWriter::new(events_dir.clone());
+    gurgeh_cli::hooks::run_hook_handler(event, std::io::stdin().lock(), &spool, |transcript| {
+        let store = open_store()?;
+        ingest::ingest_session_file(&store, transcript, &events_dir)?;
+        Ok(())
+    })
 }
 
 /// `gurgeh hooks install|uninstall|status`: project-scope Claude Code

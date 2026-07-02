@@ -118,3 +118,113 @@ fn empty_home_exits_zero_and_spools_nothing_into_cwd() {
         "no relative spool dir in the hook's cwd"
     );
 }
+
+// ── stop: single-session ingest end-to-end (Task 6) ─────────────────
+//
+// Through the real binary: a stop payload pointing at the repo transcript
+// fixture must ingest that session into $HOME/.gurgeh (HOME is a tempdir),
+// silently, exit 0. stop_hook_active=true must ingest nothing.
+
+fn fixture_transcript() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("test-data")
+        .join("jsonl")
+        .join("sample-session-basic.jsonl")
+}
+
+/// All session JSON files stored under `<home>/.gurgeh/sessions/`.
+fn stored_session_files(home: &Path) -> Vec<std::path::PathBuf> {
+    let sessions_dir = home.join(".gurgeh").join("sessions");
+    let mut found = Vec::new();
+    let Ok(projects) = std::fs::read_dir(&sessions_dir) else {
+        return found;
+    };
+    for project in projects.filter_map(|e| e.ok()) {
+        if let Ok(files) = std::fs::read_dir(project.path()) {
+            for f in files.filter_map(|e| e.ok()) {
+                if f.path().extension().and_then(|x| x.to_str()) == Some("json") {
+                    found.push(f.path());
+                }
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn stop_ingests_the_transcript_into_the_store_silently() {
+    let home = tempfile::TempDir::new().unwrap();
+    let transcript = fixture_transcript();
+    assert!(transcript.exists(), "repo fixture present");
+    let payload = serde_json::json!({
+        "session_id": "a1b2c3d4-5678-9abc-def0-111111111111",
+        "cwd": "/home/user/gurgeh",
+        "transcript_path": transcript,
+        "stop_hook_active": false,
+        "hook_event_name": "Stop",
+    })
+    .to_string();
+
+    let out = run_hook_handler(home.path(), "stop", payload.as_bytes());
+
+    assert_eq!(out.status.code(), Some(0), "must exit 0");
+    assert!(
+        out.stdout.is_empty(),
+        "stop ingest must stay silent on stdout, got: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let stored = stored_session_files(home.path());
+    assert_eq!(stored.len(), 1, "exactly one session ingested into $HOME");
+    let json = std::fs::read_to_string(&stored[0]).unwrap();
+    assert!(
+        json.contains("a1b2c3d4-5678-9abc-def0-111111111111"),
+        "stored session is the fixture session"
+    );
+    let errors = home
+        .path()
+        .join(".gurgeh")
+        .join("events")
+        .join("errors.log");
+    assert!(
+        !errors.exists(),
+        "clean stop ingest leaves no errors.log: {:?}",
+        std::fs::read_to_string(&errors)
+    );
+}
+
+#[test]
+fn stop_hook_active_true_spools_but_ingests_nothing() {
+    let home = tempfile::TempDir::new().unwrap();
+    let payload = serde_json::json!({
+        "session_id": "a1b2c3d4-5678-9abc-def0-111111111111",
+        "cwd": "/home/user/gurgeh",
+        "transcript_path": fixture_transcript(),
+        "stop_hook_active": true,
+        "hook_event_name": "Stop",
+    })
+    .to_string();
+
+    let out = run_hook_handler(home.path(), "stop", payload.as_bytes());
+
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stdout.is_empty());
+    assert!(
+        stored_session_files(home.path()).is_empty(),
+        "stop_hook_active=true must not ingest"
+    );
+    // The stop payload itself is still captured in the spool.
+    let spooled: Vec<_> = std::fs::read_dir(events_dir(home.path()))
+        .expect("events dir created")
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("jsonl"))
+        .collect();
+    assert_eq!(
+        spooled.len(),
+        1,
+        "stop payload spooled despite short-circuit"
+    );
+}
