@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Spectral:wght@300;400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:#0a0b0d}
+  @keyframes gpulse{0%,100%{transform:scale(1);opacity:.5}50%{transform:scale(2);opacity:0}}
+  ::selection{background:#d9a441;color:#0a0b0d}
+</style>
+</helmet>
+
+<x-import component-from-global-scope="deck-stage" from="./deck-stage.js" width="1920" height="1080" hint-size="100%,100%">
+
+  <!-- 01 · TITLE -->
+  <section data-label="Title" data-screen-label="01 Title" data-speaker-notes="Gurgeh — the flight recorder for AI coding agents. Named for the master player who reads the whole board before he moves. Set the calm, all-seeing tone." style="position:relative;width:1920px;height:1080px;background:#0a0b0d;overflow:hidden;font-family:'IBM Plex Sans',sans-serif;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center">
+    <div style="position:absolute;inset:0;background:radial-gradient(circle at 50% 44%, rgba(217,164,65,0.14), transparent 55%), radial-gradient(circle, rgba(236,231,218,0.05) 1.4px, transparent 2px) 0 0/40px 40px;background-position:center"></div>
+    <div style="position:relative;width:150px;height:150px;display:grid;place-items:center;margin-bottom:56px">
+      <div style="position:absolute;inset:0;border:1.5px solid rgba(236,231,218,0.16);border-radius:50%"></div>
+      <div style="position:absolute;width:92px;height:92px;border:1.5px solid rgba(236,231,218,0.24);border-radius:50%"></div>
+      <div style="position:absolute;width:54px;height:54px;border-radius:50%;background:#d9a441;opacity:0.16;animation:gpulse 3.6s ease-out infinite"></div>
+      <div style="position:relative;width:18px;height:18px;border-radius:50%;background:#d9a441;box-shadow:0 0 30px 4px rgba(217,164,65,0.55)"></div>
+      <div style="position:absolute;left:0;top:50%;width:150px;height:1px;background:rgba(236,231,218,0.14)"></div>
+      <div style="position:absolute;top:0;left:50%;height:150px;width:1px;background:rgba(236,231,218,0.14)"></div>
+    </div>
+    <div style="position:relative;font-family:'Spectral',serif;font-weight:500;font-size:84px;letter-spacing:0.16em;color:#ece7da;padding-left:0.16em">GURGEH</div>
+    <div style="position:relative;font-family:'IBM Plex Mono',monospace;font-size:18px;letter-spacing:0.4em;text-transform:uppercase;color:#86857c;margin-top:22px">The flight recorder for AI coding agents</div>
+    <div style="position:relative;margin-top:64px;display:flex;align-items:center;gap:20px;font-family:'IBM Plex Mono',monospace;font-size:15px;color:#6b6a62;letter-spacing:0.08em">
+      <span>Seed deck</span><span style="color:#3a3a36">·</span><span>2026</span><span style="color:#3a3a36">·</span><span>gurgeh.ai</span>
+    </div>
+  </section>
+
+  <!-- 02 · THE SHIFT -->
+  <section data-label="The shift" data-screen-label="02 The shift" data-speaker-notes="The ground has moved. Agents write the code now. Anthropic has said so publicly: >80% of their production code is Claude-authored, engineers ship ~8x, and human review is now THE constraint." style="position:relative;width:1920px;height:1080px;background:#0a0b0d;overflow:hidden;font-family:'IBM Plex Sans',sans-serif;padding:120px 130px;display:flex;flex-direction:column;justify-content:center">
+    <div style="font-family:'IBM Plex Mono',monospace;font-size:16px;letter-spacing:0.24em;text-transform:uppercase;color:#d9a441;margin-bottom:40px">01 — The shift</div>
+    <h2 style="font-family:'Spectral',serif;font-weight:300;font-size:74px;line-height:1.08;letter-spacing:-0.02em;color:#ece7da;max-width:21ch">The machines write the code now. We can't keep up with reading it.</h2>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:1px;background:rgba(236,231,218,0.1);border:1px solid rgba(236,231,218,0.1);margin-top:80px">
+      <div style="background:#0c0d10;padding:46px 44px">
+        <div style="font-family:'Spectral',serif;font-weight:300;font-size:72px;color:#ece7da;line-height:1">80%+</div>
+        <p style="font-family:'IBM Plex Sans',sans-serif;font-size:18px;line-height:1.5;color:#a9a79c;margin-top:18px">of Anthropic's production code is now Claude-authored.</p>
+      </div>
+      <div style="background:#0c0d10;padding:46px 44px">
+        <div style="font-family:'Spectral',serif;font-weight:300;font-size:72px;color:#ece7da;line-height:1">8×</div>
+        <p style="font-family:'IBM Plex Sans',sans-serif;font-size:18px;line-height:1.5;color:#a9a79c;margin-top:18px">more code shipped per engineer as agents take the keyboard.</p>
+      </div>
+      <div style="background:#0c0d10;padding:46px 44px;border-top:2px solid #d9a441">
+        <div style="font-family:'Spectral',serif;font-weight:300;font-size:72px;color:#d9a441;line-height:1">1</div>
+        <p style="font-family:'IBM Plex Sans',sans-serif;font-size:18px;line-height:1.5;color:#a9a79c;margin-top:18px">remaining bottleneck — human review. The constraint, in Anthropic's own words.</p>
+      </div>
+    </div>
+    <div style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#6b6a62;margin-top:30px;letter-spacing:0.04em">Source — Anthropic, "Recursive self-improvement" (Jun 2026)</div>
+  </section>
+
+  <!-- 03 · THE PROBLEM -->
+  <section data-label="The problem" data-screen-label="03 The problem" data-speaker-notes="The visceral pain: you come back to 40 agent commits overnight with no idea what happened or what to trust. A commit is a human checkpoint written after the fact — the wrong unit of truth for agent work." style="position:relative;width:1920px;height:1080px;background:#0c0d10;overflow:hidden;font-family:'IBM Plex Sans',sans-serif;padding:120px 130px;display:flex;flex-direction:column;justify-content:center">
+    <div style="display:grid;grid-template-columns:1.05fr 1fr;gap:96px;align-items:center">
+      <div>
+        <div style="font-family:'IBM Plex Mono',monospace;font-size:16px;letter-spacing:0.24em;text-transform:uppercase;color:#d9a441;margin-bottom:40px">02 — The problem</div>
+        <h2 style="font-family:'Spectral',serif;font-weight:300;font-size:66px;line-height:1.08;letter-spacing:-0.02em;color:#ece7da">"I came back to 40 agent commits overnight — and no idea what happened."</h2>
+        <p style="font-family:'IBM Plex Sans',sans-serif;font-size:21px;line-height:1.62;color:#a9a79c;margin-top:40px;max-width:46ch">A commit is a human checkpoint, summarized after the fact. The agent's real work — the edits it tried, the tests it ran, the path it reverted, the file it touched that nobody asked for — happens in the gaps. By the time a commit lands, the game is already over.</p>
+        <p style="font-family:'Spectral',serif;font-style:italic;font-weight:300;font-size:27px;line-height:1.4;color:#ece7da;margin-top:36px">A commit is the wrong unit of truth.</p>
+      </div>
+      <div style="background:#0a0b0d;border:1px solid rgba(236,231,218,0.1);border-radius:8px;padding:34px 30px;font-family:'IBM Plex Mono',monospace">
+        <div style="font-size:13px;color:#6b6a62;letter-spacing:0.06em;margin-bottom:20px">$ git log --oneline · last night</div>
+        <div style="display:flex;flex-direction:column;gap:11px;font-size:15px;color:#86857c">
+          <div><span style="color:#d9a441">a3f1c</span> wip</div>
+          <div><span style="color:#d9a441">7b22e</span> fix tests</div>
+          <div><span style="color:#d9a441">c0d9a</span> wip again</div>
+          <div><span style="color:#d9a441">e41f8</span> refactor auth</div>
+          <div><span style="color:#d9a441">9aa10</span> address feedback</div>
+          <div><span style="color:#d9a441">2c7bb</span> fix</div>
+          <div style="color:#4a4a46">… 34 more</div>
+        </div>
+        <div style="margin-top:24px;padding-top:20px;border-top:1px solid rgba(236,231,218,0.1);font-size:14px;color:#b46a4e;line-height:1.5">Which of these touched the payments module? Which reverted a passing test? You cannot tell. You approve, or you read all 40.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 04 · WHY NOW -->
+  <section data-label="Why now" data-screen-label="04 Why now" data-speaker-notes="The window. Capability doubling ~every 4 months. The category is forming in 2026 and will be crowded by year end. As autonomy rises, 'help a human read the diff' gets automated away — but 'prove what the autonomous agents did and why' only grows. We are building on the right side of that curve." style="position:relative;width:1920px;height:1080px;background:#0a0b0d;overflow:hidden;font-family:'IBM Plex Sans',sans-serif;padding:120px 130px;display:flex;flex-direction:column;justify-content:center">
+    <div style="font-family:'IBM Plex Mono',monospace;font-size:16px;letter-spacing:0.24em;text-transform:uppercase;color:#d9a441;margin-bottom:40px">03 — Why now</div>
+    <h2 style="font-family:'Spectral',serif;font-weight:300;font-size:66px;line-height:1.1;letter-spacing:-0.02em;color:#ece7da;max-width:24ch">The category is forming in 2026. The window is months, not years.</h2>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:40px;margin-top:72px">
+      <div style="border-top:1px solid rgba(236,231,218,0.16);padding-top:30px">
+        <h3 style="font-family:'Spectral',serif;font-weight:400;font-size:27px;color:#ece7da;margin-bottom:14px">Capability is compounding</h3>
+        <p style="font-family:'IBM Plex Sans',sans-serif;font-size:18px;line-height:1.58;color:#a9a79c">~4-month capability doubling. Every month more code is written by agents than the month before — and less of it is ever read by a human.</p>
+      </div>
+      <div style="border-top:1px solid rgba(236,231,218,0.16);padding-top:30px">
+        <h3 style="font-family:'Spectral',serif;font-weight:400;font-size:27px;color:#ece7da;margin-bottom:14px">The loop is changing</h3>
+        <p style="font-family:'IBM Plex Sans',sans-serif;font-size:18px;line-height:1.58;color:#a9a79c">"Help a human read the diff" is being automated away. "Prove what the autonomous agents did, and why" only grows more valuable as autonomy rises.</p>
+      </div>
+      <div style="border-top:1px solid #d9a441;padding-top:30px">
+        <h3 style="font-family:'Spectral',serif;font-weight:400;font-size:27px;color:#ece7da;margin-bottom:14px">First mover names it</h3>
+        <p style="font-family:'IBM Plex Sans',sans-serif;font-size:18px;line-height:1.58;color:#a9a79c">Agent oversight has no incumbent and no vocabulary. Early enough to name the category and own the words — a cheap, durable moat.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 05 · THE PRODUCT -->
+  <section data-label="The product" data-screen-label="05 Product" data-speaker-notes="Gurgeh records every move an agent makes — the discrete action beneath the commit — captures the intent behind it, and keeps it as your team's durable system of record. Records everything, vendor-neutral, consulted when something goes wrong. That's why 'flight recorder'." style="position:relative;width:1920px;height:1080px;background:#0c0d10;overflow:hidden;font-family:'IBM Plex Sans',sans-serif;padding:120px 130px;display:flex;flex-direction:column;justify-content:center">
+    <div style="font-family:'IBM Plex Mono',monospace;font-size:16px;letter-spacing:0.24em;text-transform:uppercase;color:#d9a441;margin-bottom:40px">04 — The product</div>
+    <h2 style="font-family:'Spectral',serif;font-weight:300;font-size:70px;line-height:1.06;letter-spacing:-0.02em;color:#ece7da;max-width:22ch">Gurgeh records every move your agents make — and why.</h2>
+    <p style="font-family:'IBM Plex Sans',sans-serif;font-size:22px;line-height:1.6;color:#a9a79c;margin-top:36px;max-width:62ch">The local-first record of what your agents did and why — so you can review it, trust it, and prove it. It captures the <span style="color:#ece7da">intent behind every change</span>, across every agent tool, and keeps it as your team's durable system of record.</p>
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:rgba(236,231,218,0.1);border:1px solid rgba(236,231,218,0.1);margin-top:72px">
+      <div style="background:#0a0b0d;padding:36px 32px"><div style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#6b6a62;margin-bottom:14px">RECORDS</div><div style="font-family:'Spectral',serif;font-size:24px;color:#ece7da">Everything</div><p style="font-family:'IBM Plex Sans',sans-serif;font-size:15px;color:#a9a79c;line-height:1.5;margin-top:10px">Every move, intent, and outcome — long before it becomes a commit.</p></div>
+      <div style="background:#0a0b0d;padding:36px 32px"><div style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#6b6a62;margin-bottom:14px">SPANS</div><div style="font-family:'Spectral',serif;font-size:24px;color:#ece7da">Every tool</div><p style="font-family:'IBM Plex Sans',sans-serif;font-size:15px;color:#a9a79c;line-height:1.5;margin-top:10px">Vendor-neutral across Claude Code, Cursor, Codex, Copilot.</p></div>
+      <div style="background:#0a0b0d;padding:36px 32px"><div style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#6b6a62;margin-bottom:14px">RUNS</div><div style="font-family:'Spectral',serif;font-size:24px;color:#ece7da">Local-first</div><p style="font-family:'IBM Plex Sans',sans-serif;font-size:15px;color:#a9a79c;line-height:1.5;margin-top:10px">One command on your existing history. No signup, no cloud.</p></div>
+      <div style="background:#0a0b0d;padding:36px 32px;border-top:2px solid #d9a441"><div style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#d9a441;margin-bottom:14px">PROVES</div><div style="font-family:'Spectral',serif;font-size:24px;color:#ece7da">It was governed</div><p style="font-family:'IBM Plex Sans',sans-serif;font-size:15px;color:#a9a79c;line-height:1.5;margin-top:10px">A durable system of record, audit-ready when it matters.</p></div>
+    </div>
+  </section>
+
+  <!-- 06 · HOW IT WORKS / TIMELINE -->
+  <section data-label="The timeline" data-screen-label="06 How it works" data-speaker-notes="The key innovation: between two commits sit a hundred moves you never saw. Gurgeh interleaves three sources no other tool has together — the conversation (intent), the intermediate snapshots (what it tried, where it backtracked), and unexplained changes (files touched that were never discussed)." style="position:relative;width:1920px;height:1080px;background:#0a0b0d;overflow:hidden;font-family:'IBM Plex Sans',sans-serif;padding:110px 130px;display:flex;flex-direction:column;justify-content:center">
+    <div style="font-family:'IBM Plex Mono',monospace;font-size:16px;letter-spacing:0.24em;text-transform:uppercase;color:#d9a441;margin-bottom:32px">05 — The resolution</div>
+    <h2 style="font-family:'Spectral',serif;font-weight:300;font-size:58px;line-height:1.08;letter-spacing:-0.02em;color:#ece7da;max-width:30ch">Between two commits, a hundred moves you never saw.</h2>
+    <!-- timeline -->
+    <div style="position:relative;margin-top:88px;margin-bottom:40px">
+      <div style="position:absolute;top:50%;left:0;transform:translateY(-50%);width:16px;height:16px;border-radius:50%;background:#ece7da"></div>
+      <div style="position:absolute;top:50%;right:0;transform:translateY(-50%);width:16px;height:16px;border-radius:50%;background:#ece7da"></div>
+      <div style="position:relative;height:1.5px;background:rgba(236,231,218,0.18);margin:0 8px">
+        <sc-for list="{{ ticks }}" as="t" hint-placeholder-count="25"><div style="{{ t.style }}"></div></sc-for>
+        <div style="position:absolute;top:-64px;left:20.5%;transform:translateX(-50%);font-family:'IBM Plex Mono',monospace;font-size:14px;color:#ece7da;white-space:nowrap;background:#0a0b0d;padding:6px 12px;border:1px solid rgba(236,231,218,0.14);border-radius:4px">edit · auth.ts</div>
+        <div style="position:absolute;top:-64px;left:48%;transform:translateX(-50%);font-family:'IBM Plex Mono',monospace;font-size:14px;color:#ece7da;white-space:nowrap;background:#0a0b0d;padding:6px 12px;border:1px solid rgba(236,231,218,0.14);border-radius:4px">run · tests</div>
+        <div style="position:absolute;top:-64px;left:75%;transform:translateX(-50%);font-family:'IBM Plex Mono',monospace;font-size:14px;color:#ece7da;white-space:nowrap;background:#0a0b0d;padding:6px 12px;border:1px solid rgba(236,231,218,0.14);border-radius:4px">revert · 2 moves</div>
+      </div>
+      <div style="position:absolute;top:30px;left:0;font-family:'IBM Plex Mono',monospace;font-size:14px;color:#86857c">commit a3f1c</div>
+      <div style="position:absolute;top:30px;right:0;font-family:'IBM Plex Mono',monospace;font-size:14px;color:#86857c">commit b7c20</div>
+      <div style="position:absolute;top:30px;left:50%;transform:translateX(-50%);font-family:'IBM Plex Sans',sans-serif;font-size:15px;color:#d9a441">128 moves captured</div>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:40px;margin-top:80px">
+      <div style="border-top:1px solid rgba(236,231,218,0.16);padding-top:26px"><div style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#7fa6b3;margin-bottom:12px">THE CONVERSATION</div><p style="font-family:'IBM Plex Sans',sans-serif;font-size:18px;line-height:1.55;color:#a9a79c">The developer's intent, in their own words, and the agent's reasoning behind every move.</p></div>
+      <div style="border-top:1px solid rgba(236,231,218,0.16);padding-top:26px"><div style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#7fa6b3;margin-bottom:12px">THE SNAPSHOTS</div><p style="font-family:'IBM Plex Sans',sans-serif;font-size:18px;line-height:1.55;color:#a9a79c">Intermediate steps showing what the agent did first, what it tried, where it backtracked.</p></div>
+      <div style="border-top:1px solid #d9a441;padding-top:26px"><div style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#d9a441;margin-bottom:12px">UNEXPLAINED CHANGES</div><p style="font-family:'IBM Plex Sans',sans-serif;font-size:18px;line-height:1.55;color:#a9a79c">Files the agent modified that were never mentioned. The ones you actually need to look at.</p></div>
+    </div>
+  </section>
+
+  <!-- 07 · PRODUCT UI -->
+  <section data-label="In the product" data-screen-label="07 Product UI" data-speaker-notes="The review surface. A Ralph loop produces 40-80 sessions overnight; the Run collapses them into one entry you can approve in 30 seconds. Intent at top, the jj timeline as the spine, unexplained changes flagged in amber above everything." style="position:relative;width:1920px;height:1080px;background:#0c0d10;overflow:hidden;font-family:'IBM Plex Sans',sans-serif;padding:96px 130px;display:flex;flex-direction:column;justify-content:center">
+    <div style="display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:40px">
+      <div>
+        <div style="font-family:'IBM Plex Mono',monospace;font-size:16px;letter-spacing:0.24em;text-transform:uppercase;color:#d9a441;margin-bottom:24px">06 — In the product</div>
+        <h2 style="font-family:'Spectral',serif;font-weight:300;font-size:52px;line-height:1.05;letter-spacing:-0.02em;color:#ece7da">Approve a clean run in 30 seconds. Catch the one that isn't.</h2>
+      </div>
+    </div>
+    <!-- mock window -->
+    <div style="background:#0a0b0d;border:1px solid rgba(236,231,218,0.12);border-radius:10px;overflow:hidden">
+      <div style="display:flex;align-items:center;gap:14px;padding:16px 24px;border-bottom:1px solid rgba(236,231,218,0.1)">
+        <span style="font-family:'IBM Plex Mono',monospace;font-size:14px;color:#86857c">← runs</span>
+        <span style="font-family:'IBM Plex Sans',sans-serif;font-size:17px;font-weight:500;color:#ece7da;flex:1">Refactor auth module to JWT tokens</span>
+        <span style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#86857c">12 min · 4 files · 6 snapshots</span>
+        <span style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:#b46a4e;background:rgba(180,106,78,0.14);padding:4px 12px;border-radius:12px">risk 72</span>
+      </div>
+      <div style="display:grid;grid-template-columns:300px 1fr">
+        <!-- sidebar -->
+        <div style="border-right:1px solid rgba(236,231,218,0.1);padding:26px 24px">
+          <div style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:#6b6a62;letter-spacing:0.1em;margin-bottom:14px">INTENT</div>
+          <div style="font-family:'IBM Plex Sans',sans-serif;font-size:15px;font-weight:500;color:#ece7da;margin-bottom:14px">Refactor auth to JWT</div>
+          <div style="font-family:'IBM Plex Sans',sans-serif;font-size:13px;color:#a9a79c;padding-left:12px;border-left:2px solid rgba(236,231,218,0.18);margin-bottom:8px">Don't break session endpoints</div>
+          <div style="font-family:'IBM Plex Sans',sans-serif;font-size:13px;color:#a9a79c;padding-left:12px;border-left:2px solid rgba(236,231,218,0.18)">Use RS256 signing</div>
+          <div style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:#6b6a62;letter-spacing:0.1em;margin:28px 0 16px">TRIAGE</div>
+          <div style="display:flex;flex-direction:column;gap:13px">
+            <div style="display:flex;align-items:center;gap:12px;font-family:'IBM Plex Mono',monospace;font-size:13px;color:#a9a79c"><span style="width:62px">Risk</span><div style="flex:1;height:5px;background:rgba(236,231,218,0.08);border-radius:3px;overflow:hidden"><div style="width:72%;height:100%;background:#b46a4e"></div></div><span>72</span></div>
+            <div style="display:flex;align-items:center;gap:12px;font-family:'IBM Plex Mono',monospace;font-size:13px;color:#a9a79c"><span style="width:62px">Novelty</span><div style="flex:1;height:5px;background:rgba(236,231,218,0.08);border-radius:3px;overflow:hidden"><div style="width:45%;height:100%;background:#d9a441"></div></div><span>45</span></div>
+            <div style="display:flex;align-items:center;gap:12px;font-family:'IBM Plex Mono',monospace;font-size:13px;color:#a9a79c"><span style="width:62px">Coverage</span><div style="flex:1;height:5px;background:rgba(236,231,218,0.08);border-radius:3px;overflow:hidden"><div style="width:83%;height:100%;background:#7fa6b3"></div></div><span>83</span></div>
+          </div>
+        </div>
+        <!-- main -->
+        <div style="padding:24px 28px">
+          <div style="background:rgba(180,106,78,0.1);border:1px solid rgba(180,106,78,0.34);border-radius:7px;padding:14px 18px;margin-bottom:22px;display:flex;align-items:center;gap:12px">
+            <span style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#cf8a5e">⚠ 1 unexplained change</span>
+            <span style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#a9a79c">.env modified — never mentioned in the conversation</span>
+          </div>
+          <div style="position:relative;padding-left:30px">
+            <div style="position:absolute;left:7px;top:4px;bottom:4px;width:1.5px;background:rgba(236,231,218,0.14)"></div>
+            <div style="position:relative;margin-bottom:14px">
+              <div style="position:absolute;left:-30px;top:5px;width:15px;height:15px;border-radius:50%;border:1.5px solid #7fa6b3;background:#0a0b0d"></div>
+              <div style="background:#0c0d10;border:1px solid rgba(236,231,218,0.1);border-radius:8px;padding:13px 16px;display:flex;align-items:center;justify-content:space-between">
+                <span style="font-family:'IBM Plex Sans',sans-serif;font-size:15px;color:#ece7da">Read existing auth middleware</span>
+                <span style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#86857c">3 files</span>
+              </div>
+            </div>
+            <div style="position:relative;margin-bottom:14px">
+              <div style="position:absolute;left:-30px;top:5px;width:15px;height:15px;border-radius:50%;border:1.5px solid #7fa6b3;background:#0a0b0d"></div>
+              <div style="background:#0c0d10;border:1px solid rgba(236,231,218,0.1);border-radius:8px;padding:13px 16px;display:flex;align-items:center;justify-content:space-between">
+                <span style="font-family:'IBM Plex Sans',sans-serif;font-size:15px;color:#ece7da">Implement JWT signing (RS256)</span>
+                <span style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#86857c">+87 −3</span>
+              </div>
+            </div>
+            <div style="position:relative;margin-bottom:14px">
+              <div style="position:absolute;left:-30px;top:5px;width:15px;height:15px;border-radius:50%;border:1.5px solid #b46a4e;background:#0a0b0d"></div>
+              <div style="background:#0c0d10;border:1px solid rgba(236,231,218,0.1);border-radius:8px;padding:13px 16px;display:flex;align-items:center;justify-content:space-between">
+                <span style="font-family:'IBM Plex Sans',sans-serif;font-size:15px;color:#ece7da">Tests failed — fixed token expiry</span>
+                <span style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#86857c">+12 −9</span>
+              </div>
+            </div>
+            <div style="position:relative;margin-bottom:14px">
+              <div style="position:absolute;left:-30px;top:5px;width:15px;height:15px;border-radius:50%;border:1.5px solid #d9a441;background:#0a0b0d"></div>
+              <div style="background:#0c0d10;border:1px solid rgba(236,231,218,0.1);border-radius:8px;padding:13px 16px;display:flex;align-items:center;justify-content:space-between">
+                <span style="font-family:'IBM Plex Sans',sans-serif;font-size:15px;color:#ece7da">All tests pass · modified .env</span>
+                <span style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#86857c">+4 −0</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex;gap:12px;padding:16px 28px;border-top:1px solid rgba(236,231,218,0.1)">
+        <span style="font-family:'IBM Plex Sans',sans-serif;font-size:14px;font-weight:600;color:#0a0b0d;background:#7fa6b3;padding:9px 22px;border-radius:5px">Approve</span>
+        <span style="font-family:'IBM Plex Sans',sans-serif;font-size:14px;color:#ece7da;border:1px solid rgba(236,231,218,0.22);padding:9px 22px;border-radius:5px">Request changes</span>
+        <span style="font-family:'IBM Plex Sans',sans-serif;font-size:14px;color:#86857c;border:1px solid rgba(236,231,218,0.16);padding:9px 22px;border-radius:5px">Skip</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- 08 · WEDGE TO BUSINESS -->
+  <section data-label="Wedge → business" data-screen-label="08 Wedge to business" data-speaker-notes="Open-core. The lovable, local-first OSS dev tool is the wedge that generates the data and the love, bottom-up. The defensible business is the enterprise governance/provenance tier on top — same data, bigger buyer. Proven pattern: GitLab, HashiCorp, Snyk." style="position:relative;width:1920px;height:1080px;background:#0a0b0d;overflow:hidden;font-family:'IBM Plex Sans',sans-serif;padding:120px 130px;display:flex;flex-direction:column;justify-content:center">
+    <div style="font-family:'IBM Plex Mono',monospace;font-size:16px;letter-spacing:0.24em;text-transform:uppercase;color:#d9a441;margin-bottom:40px">07 — Wedge to business</div>
+    <h2 style="font-family:'Spectral',serif;font-weight:300;font-size:64px;line-height:1.08;letter-spacing:-0.02em;color:#ece7da;max-width:24ch">Loved by developers. Bought by the enterprise.</h2>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:48px;margin-top:72px">
+      <div style="background:#0c0d10;border:1px solid rgba(236,231,218,0.1);border-radius:10px;padding:48px 44px">
+        <div style="font-family:'IBM Plex Mono',monospace;font-size:13px;letter-spacing:0.16em;color:#7fa6b3;margin-bottom:20px">THE WEDGE · NOW · FREE &amp; OSS</div>
+        <h3 style="font-family:'Spectral',serif;font-weight:400;font-size:34px;color:#ece7da;line-height:1.15;margin-bottom:18px">The lovable dev tool</h3>
+        <p style="font-family:'IBM Plex Sans',sans-serif;font-size:18px;line-height:1.6;color:#a9a79c">Local-first, one-command, works on your existing history. It answers "what did my agents do last night?" beautifully — and quietly accumulates the record. Bottom-up adoption seeds the data and the love.</p>
+      </div>
+      <div style="background:#0c0d10;border:1px solid rgba(217,164,65,0.4);border-radius:10px;padding:48px 44px">
+        <div style="font-family:'IBM Plex Mono',monospace;font-size:13px;letter-spacing:0.16em;color:#d9a441;margin-bottom:20px">THE BUSINESS · LATER · ENTERPRISE TIER</div>
+        <h3 style="font-family:'Spectral',serif;font-weight:400;font-size:34px;color:#ece7da;line-height:1.15;margin-bottom:18px">The governance layer</h3>
+        <p style="font-family:'IBM Plex Sans',sans-serif;font-size:18px;line-height:1.6;color:#a9a79c">Prove to a CISO, auditor, or customer that AI-generated changes were reviewed and governed. Attestation, audit export, SSO, data residency. Same data, bigger buyer, sticky budget line.</p>
+      </div>
+    </div>
+    <p style="font-family:'IBM Plex Sans',sans-serif;font-size:17px;color:#6b6a62;margin-top:36px">Open-core, proven: GitLab · HashiCorp · Snyk. Local stays free forever; the enterprise governance tier is the revenue.</p>
+  </section>
+
+  <!-- 09 · MARKET / BUYERS -->
+  <section data-label="Who buys" data-screen-label="09 Market" data-speaker-notes="One dataset, three buyers, expanding ACV. Lead with the lovable dev message publicly; the governance message is for 1:1 enterprise conversations — it scares devs on the homepage." style="position:relative;width:1920px;height:1080px;background:#0c0d10;overflow:hidden;font-family:'IBM Plex Sans',sans-serif;padding:120px 130px;display:flex;flex-direction:column;justify-content:center">
+    <div style="font-family:'IBM Plex Mono',monospace;font-size:16px;letter-spacing:0.24em;text-transform:uppercase;color:#d9a441;margin-bottom:40px">08 — Who buys</div>
+    <h2 style="font-family:'Spectral',serif;font-weight:300;font-size:64px;line-height:1.08;letter-spacing:-0.02em;color:#ece7da;max-width:26ch">One record. Three buyers. Expanding value.</h2>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:1px;background:rgba(236,231,218,0.1);border:1px solid rgba(236,231,218,0.1);margin-top:72px">
+      <div style="background:#0a0b0d;padding:44px 40px">
+        <div style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#6b6a62;letter-spacing:0.12em;margin-bottom:20px">01 · WEDGE</div>
+        <h3 style="font-family:'Spectral',serif;font-weight:400;font-size:30px;color:#ece7da;margin-bottom:14px">Developer</h3>
+        <p style="font-family:'IBM Plex Sans',sans-serif;font-size:16px;line-height:1.56;color:#a9a79c">"You came back to 40 agent commits and no idea what happened. See the intent behind every change — local, instant, free."</p>
+      </div>
+      <div style="background:#0a0b0d;padding:44px 40px">
+        <div style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#6b6a62;letter-spacing:0.12em;margin-bottom:20px">02 · EXPANSION</div>
+        <h3 style="font-family:'Spectral',serif;font-weight:400;font-size:30px;color:#ece7da;margin-bottom:14px">Eng leader</h3>
+        <p style="font-family:'IBM Plex Sans',sans-serif;font-size:16px;line-height:1.56;color:#a9a79c">"Your team ships more agent code than anyone can review. Gurgeh is the shared record of what your agents did, across every tool."</p>
+      </div>
+      <div style="background:#0a0b0d;padding:44px 40px;border-top:2px solid #d9a441">
+        <div style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#d9a441;letter-spacing:0.12em;margin-bottom:20px">03 · THE MONEY</div>
+        <h3 style="font-family:'Spectral',serif;font-weight:400;font-size:30px;color:#ece7da;margin-bottom:14px">Security / compliance</h3>
+        <p style="font-family:'IBM Plex Sans',sans-serif;font-size:16px;line-height:1.56;color:#a9a79c">"Prove AI-generated changes were reviewed and governed. Vendor-neutral, local-first, audit-ready." Post-EU-AI-Act, a growing budget line.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 10 · MOAT -->
+  <section data-label="Defensibility" data-screen-label="10 Moat" data-speaker-notes="The core insight. The one thing no model vendor will ever build is a neutral cross-tool record — because neutrality cannibalizes their own lock-in. An enterprise needs a vendor-neutral ledger across Claude + Cursor + Codex. The defensible shape is cross-tool capture plus the governance tier, and it gets stronger as autonomy rises." style="position:relative;width:1920px;height:1080px;background:#0a0b0d;overflow:hidden;font-family:'IBM Plex Sans',sans-serif;padding:120px 130px;display:flex;flex-direction:column;justify-content:center">
+    <div style="font-family:'IBM Plex Mono',monospace;font-size:16px;letter-spacing:0.24em;text-transform:uppercase;color:#d9a441;margin-bottom:40px">09 — Defensibility</div>
+    <h2 style="font-family:'Spectral',serif;font-weight:300;font-size:60px;line-height:1.1;letter-spacing:-0.02em;color:#ece7da;max-width:30ch">The one record no model vendor will ever build.</h2>
+    <p style="font-family:'IBM Plex Sans',sans-serif;font-size:21px;line-height:1.62;color:#a9a79c;margin-top:36px;max-width:64ch">A model vendor will build Claude-only — or Cursor-only — review to deepen its own lock-in. <span style="color:#ece7da">None will ever build the neutral cross-tool record, because neutrality cannibalizes the lock-in they depend on.</span> The mirror of why a bank never builds a neutral multi-bank platform.</p>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:40px;margin-top:64px">
+      <div style="border-top:1px solid #d9a441;padding-top:26px"><h3 style="font-family:'Spectral',serif;font-weight:400;font-size:25px;color:#ece7da;margin-bottom:12px">Vendor-neutral capture</h3><p style="font-family:'IBM Plex Sans',sans-serif;font-size:16px;line-height:1.55;color:#a9a79c">Integration breadth across every agent tool — the structural thing no single vendor can match.</p></div>
+      <div style="border-top:1px solid #d9a441;padding-top:26px"><h3 style="font-family:'Spectral',serif;font-weight:400;font-size:25px;color:#ece7da;margin-bottom:12px">An accumulating dataset</h3><p style="font-family:'IBM Plex Sans',sans-serif;font-size:16px;line-height:1.55;color:#a9a79c">The org's history of record — a data moat and switching cost that compounds with every move stored.</p></div>
+      <div style="border-top:1px solid #d9a441;padding-top:26px"><h3 style="font-family:'Spectral',serif;font-weight:400;font-size:25px;color:#ece7da;margin-bottom:12px">Right side of the curve</h3><p style="font-family:'IBM Plex Sans',sans-serif;font-size:16px;line-height:1.55;color:#a9a79c">As autonomy rises, "prove what the agents did and why" grows. The governance layer appreciates with the trajectory.</p></div>
+    </div>
+  </section>
+
+  <!-- 11 · COMPETITION -->
+  <section data-label="Landscape" data-screen-label="11 Competition" data-speaker-notes="The wedge is easy to build and many are building it — six in/adjacent projects surfaced in name-clearance research. But none owns the category. It's a land grab, not a greenfield. We win on the defensible ground: vendor-neutral cross-tool capture, the governance tier, distribution + execution, and regulated-industry credibility a 1-2 star side project can't fake." style="position:relative;width:1920px;height:1080px;background:#0c0d10;overflow:hidden;font-family:'IBM Plex Sans',sans-serif;padding:110px 130px;display:flex;flex-direction:column;justify-content:center">
+    <div style="font-family:'IBM Plex Mono',monospace;font-size:16px;letter-spacing:0.24em;text-transform:uppercase;color:#d9a441;margin-bottom:34px">10 — The landscape</div>
+    <h2 style="font-family:'Spectral',serif;font-weight:300;font-size:56px;line-height:1.08;letter-spacing:-0.02em;color:#ece7da;max-width:30ch">A land grab, not a greenfield. Nobody owns the category yet.</h2>
+    <div style="display:grid;grid-template-columns:1.3fr 1fr;gap:64px;margin-top:60px;align-items:center">
+      <div style="display:flex;flex-direction:column;gap:1px;background:rgba(236,231,218,0.1);border:1px solid rgba(236,231,218,0.1)">
+        <div style="display:grid;grid-template-columns:1.4fr 1.6fr 0.9fr;background:#0a0b0d;padding:14px 22px;font-family:'IBM Plex Mono',monospace;font-size:12px;color:#6b6a62;letter-spacing:0.08em"><span>WHO</span><span>WHAT</span><span>THREAT</span></div>
+        <div style="display:grid;grid-template-columns:1.4fr 1.6fr 0.9fr;background:#0a0b0d;padding:16px 22px;align-items:center">
+          <span style="font-family:'IBM Plex Sans',sans-serif;font-size:16px;color:#ece7da;font-weight:500">Model vendors</span>
+          <span style="font-family:'IBM Plex Sans',sans-serif;font-size:14px;color:#a9a79c;line-height:1.4">Native, single-tool review — deepens their own lock-in</span>
+          <span style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#7fa6b3">structural</span>
+        </div>
+        <div style="display:grid;grid-template-columns:1.4fr 1.6fr 0.9fr;background:#0a0b0d;padding:16px 22px;align-items:center">
+          <span style="font-family:'IBM Plex Sans',sans-serif;font-size:16px;color:#ece7da;font-weight:500">GitHub / GitLab</span>
+          <span style="font-family:'IBM Plex Sans',sans-serif;font-size:14px;color:#a9a79c;line-height:1.4">Own the PR surface, but not the upstream intent</span>
+          <span style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#7fa6b3">slow</span>
+        </div>
+        <div style="display:grid;grid-template-columns:1.4fr 1.6fr 0.9fr;background:#0a0b0d;padding:16px 22px;align-items:center">
+          <span style="font-family:'IBM Plex Sans',sans-serif;font-size:16px;color:#ece7da;font-weight:500">Code-review startups</span>
+          <span style="font-family:'IBM Plex Sans',sans-serif;font-size:14px;color:#a9a79c;line-height:1.4">Review the diff; re-derive intent after the fact</span>
+          <span style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#d9a441">live race</span>
+        </div>
+        <div style="display:grid;grid-template-columns:1.4fr 1.6fr 0.9fr;background:#0a0b0d;padding:16px 22px;align-items:center">
+          <span style="font-family:'IBM Plex Sans',sans-serif;font-size:16px;color:#ece7da;font-weight:500">veris · weft · Kavro</span>
+          <span style="font-family:'IBM Plex Sans',sans-serif;font-size:14px;color:#a9a79c;line-height:1.4">Tiny source-available side-projects, same pitch</span>
+          <span style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#86857c">1–2★</span>
+        </div>
+        <div style="display:grid;grid-template-columns:1.4fr 1.6fr 0.9fr;background:#0a0b0d;padding:16px 22px;align-items:center">
+          <span style="font-family:'IBM Plex Sans',sans-serif;font-size:16px;color:#ece7da;font-weight:500">Tessera (a16z)</span>
+          <span style="font-family:'IBM Plex Sans',sans-serif;font-size:14px;color:#a9a79c;line-height:1.4">Funded — legacy modernization, adjacent lane</span>
+          <span style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#86857c">adjacent</span>
+        </div>
+      </div>
+      <div>
+        <div style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#7fa6b3;letter-spacing:0.12em;margin-bottom:20px">WHY WE WIN</div>
+        <div style="display:flex;flex-direction:column;gap:18px">
+          <p style="font-family:'IBM Plex Sans',sans-serif;font-size:18px;line-height:1.5;color:#ece7da">Vendor-neutral cross-tool capture — the part the field defers to "v2."</p>
+          <p style="font-family:'IBM Plex Sans',sans-serif;font-size:18px;line-height:1.5;color:#ece7da">The enterprise governance tier — a buyer side-projects can't reach.</p>
+          <p style="font-family:'IBM Plex Sans',sans-serif;font-size:18px;line-height:1.5;color:#ece7da">Distribution, execution, and regulated-industry credibility.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 12 · FOUNDER -->
+  <section data-label="Why us" data-screen-label="12 Founder" data-speaker-notes="Founder-market fit. A CTO who has shipped software for 30 years, including a decade modernizing mission-critical financial systems — then built with agents daily, lost the thread of what they did, and built the tool to review the agents that built it. The dogfooding loop is proof, not pitch. Regulated-industry depth makes the governance story credible in a way a younger founder can't fake." style="position:relative;width:1920px;height:1080px;background:#0a0b0d;overflow:hidden;font-family:'IBM Plex Sans',sans-serif;padding:120px 130px;display:flex;flex-direction:column;justify-content:center">
+    <div style="font-family:'IBM Plex Mono',monospace;font-size:16px;letter-spacing:0.24em;text-transform:uppercase;color:#d9a441;margin-bottom:40px">11 — Why us</div>
+    <h2 style="font-family:'Spectral',serif;font-weight:300;font-style:italic;font-size:54px;line-height:1.28;letter-spacing:-0.01em;color:#ece7da;max-width:34ch">"I'm a CTO who's shipped software for 30 years. I now build with AI agents daily — and I realized I'd stopped being able to tell what they actually did. So I built the tool to review the agents that built it."</h2>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:40px;margin-top:72px">
+      <div style="border-top:1px solid rgba(236,231,218,0.16);padding-top:26px"><h3 style="font-family:'Spectral',serif;font-weight:400;font-size:24px;color:#ece7da;margin-bottom:12px">Built it solo, with agents</h3><p style="font-family:'IBM Plex Sans',sans-serif;font-size:16px;line-height:1.55;color:#a9a79c">A shipped, well-architected product — Gurgeh reviewed its own development. Founder-market fit, demonstrated, not asserted.</p></div>
+      <div style="border-top:1px solid rgba(236,231,218,0.16);padding-top:26px"><h3 style="font-family:'Spectral',serif;font-weight:400;font-size:24px;color:#ece7da;margin-bottom:12px">A decade in regulated systems</h3><p style="font-family:'IBM Plex Sans',sans-serif;font-size:16px;line-height:1.55;color:#a9a79c">Mission-critical financial software. The CISO, audit, and procurement world the governance tier sells into — known first-hand.</p></div>
+      <div style="border-top:1px solid #d9a441;padding-top:26px"><h3 style="font-family:'Spectral',serif;font-weight:400;font-size:24px;color:#ece7da;margin-bottom:12px">The dogfooding loop</h3><p style="font-family:'IBM Plex Sans',sans-serif;font-size:16px;line-height:1.55;color:#a9a79c">Every feature is used to review the agents building the next. Proof of the problem and the product in one motion.</p></div>
+    </div>
+  </section>
+
+  <!-- 13 · ROADMAP -->
+  <section data-label="Roadmap" data-screen-label="13 Roadmap" data-speaker-notes="Validation-gated phases, not a feature wishlist. Each phase has a gate. Phase 0: lovable v1 with design partners, positioning + name locked, captured via supported hooks not scraping. Phase 1: public OSS launch. Phase 2: second tool adapter — the moat — plus first paid value. Phase 3: enterprise governance tier and a from-strength decision on raising." style="position:relative;width:1920px;height:1080px;background:#0c0d10;overflow:hidden;font-family:'IBM Plex Sans',sans-serif;padding:110px 130px;display:flex;flex-direction:column;justify-content:center">
+    <div style="font-family:'IBM Plex Mono',monospace;font-size:16px;letter-spacing:0.24em;text-transform:uppercase;color:#d9a441;margin-bottom:34px">12 — Roadmap</div>
+    <h2 style="font-family:'Spectral',serif;font-weight:300;font-size:56px;line-height:1.08;letter-spacing:-0.02em;color:#ece7da;max-width:30ch">Validation-gated. Every phase has a gate, not a wishlist.</h2>
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:rgba(236,231,218,0.1);border:1px solid rgba(236,231,218,0.1);margin-top:64px">
+      <div style="background:#0a0b0d;padding:38px 30px">
+        <div style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#7fa6b3;letter-spacing:0.1em;margin-bottom:8px">PHASE 0</div>
+        <div style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:#6b6a62;margin-bottom:18px">Now</div>
+        <h3 style="font-family:'Spectral',serif;font-weight:400;font-size:24px;color:#ece7da;line-height:1.15;margin-bottom:14px">Foundation + validation</h3>
+        <p style="font-family:'IBM Plex Sans',sans-serif;font-size:15px;line-height:1.5;color:#a9a79c">Lovable v1 with design partners. Positioning + name locked. Capture via supported hooks, not scraping.</p>
+      </div>
+      <div style="background:#0a0b0d;padding:38px 30px">
+        <div style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#7fa6b3;letter-spacing:0.1em;margin-bottom:8px">PHASE 1</div>
+        <div style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:#6b6a62;margin-bottom:18px">Wks 4–12</div>
+        <h3 style="font-family:'Spectral',serif;font-weight:400;font-size:24px;color:#ece7da;line-height:1.15;margin-bottom:14px">Lovable v1 + launch</h3>
+        <p style="font-family:'IBM Plex Sans',sans-serif;font-size:15px;line-height:1.5;color:#a9a79c">Ship the OSS SLC. Founding essay → Show HN → community. People install unprompted.</p>
+      </div>
+      <div style="background:#0a0b0d;padding:38px 30px">
+        <div style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#d9a441;letter-spacing:0.1em;margin-bottom:8px">PHASE 2</div>
+        <div style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:#6b6a62;margin-bottom:18px">Mo 3–6</div>
+        <h3 style="font-family:'Spectral',serif;font-weight:400;font-size:24px;color:#ece7da;line-height:1.15;margin-bottom:14px">Cross-tool + first $</h3>
+        <p style="font-family:'IBM Plex Sans',sans-serif;font-size:15px;line-height:1.5;color:#a9a79c">Second tool adapter (Cursor) — the moat. Team tier. Design partners → first paying teams.</p>
+      </div>
+      <div style="background:#0a0b0d;padding:38px 30px;border-top:2px solid #d9a441">
+        <div style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#d9a441;letter-spacing:0.1em;margin-bottom:8px">PHASE 3</div>
+        <div style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:#6b6a62;margin-bottom:18px">Mo 6–12</div>
+        <h3 style="font-family:'Spectral',serif;font-weight:400;font-size:24px;color:#ece7da;line-height:1.15;margin-bottom:14px">Governance + optional raise</h3>
+        <p style="font-family:'IBM Plex Sans',sans-serif;font-size:15px;line-height:1.5;color:#a9a79c">Enterprise tier: attestation, audit export, SSO, on-prem. A raise becomes a choice, not a need.</p>
+      </div>
+    </div>
+    <div style="display:flex;gap:46px;margin-top:40px">
+      <div style="display:flex;align-items:baseline;gap:12px"><span style="font-family:'Spectral',serif;font-size:38px;color:#ece7da">310</span><span style="font-family:'IBM Plex Sans',sans-serif;font-size:15px;color:#a9a79c">tests green</span></div>
+      <div style="display:flex;align-items:baseline;gap:12px"><span style="font-family:'Spectral',serif;font-size:38px;color:#ece7da">5</span><span style="font-family:'IBM Plex Sans',sans-serif;font-size:15px;color:#a9a79c">Rust crates shipped</span></div>
+      <div style="display:flex;align-items:baseline;gap:12px"><span style="font-family:'Spectral',serif;font-size:38px;color:#ece7da">1</span><span style="font-family:'IBM Plex Sans',sans-serif;font-size:15px;color:#a9a79c">command to first value</span></div>
+      <div style="display:flex;align-items:baseline;gap:12px"><span style="font-family:'Spectral',serif;font-size:38px;color:#d9a441">v1</span><span style="font-family:'IBM Plex Sans',sans-serif;font-size:15px;color:#a9a79c">in design partners' hands</span></div>
+    </div>
+  </section>
+
+  <!-- 14 · VISION / ASK -->
+  <section data-label="The ask" data-screen-label="14 Vision" data-speaker-notes="The vision and the ask. The player who sees the whole board never has to guess at the next move. We are building the system of record for the autonomous-agent era. Take your seat at the board." style="position:relative;width:1920px;height:1080px;background:#0a0b0d;overflow:hidden;font-family:'IBM Plex Sans',sans-serif;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center">
+    <div style="position:absolute;inset:0;background:radial-gradient(circle at 50% 46%, rgba(217,164,65,0.13), transparent 56%), radial-gradient(circle, rgba(236,231,218,0.045) 1.4px, transparent 2px) 0 0/40px 40px;background-position:center"></div>
+    <div style="position:relative;width:74px;height:74px;display:grid;place-items:center;margin-bottom:50px">
+      <div style="position:absolute;inset:0;border:1.5px solid rgba(236,231,218,0.2);border-radius:50%"></div>
+      <div style="position:relative;width:13px;height:13px;border-radius:50%;background:#d9a441;box-shadow:0 0 24px 3px rgba(217,164,65,0.55)"></div>
+    </div>
+    <p style="position:relative;font-family:'Spectral',serif;font-weight:300;font-style:italic;font-size:52px;line-height:1.32;letter-spacing:-0.01em;color:#ece7da;max-width:24ch">The player who sees the whole board never has to guess at the next move.</p>
+    <p style="position:relative;font-family:'IBM Plex Sans',sans-serif;font-size:22px;line-height:1.6;color:#a9a79c;margin-top:44px;max-width:52ch">Gurgeh is the system of record for the autonomous-agent era — vendor-neutral, local-first, audit-ready. Take your seat at the board.</p>
+    <div style="position:relative;margin-top:56px;display:flex;align-items:center;gap:18px;font-family:'IBM Plex Mono',monospace;font-size:16px;color:#86857c;letter-spacing:0.1em">
+      <span style="font-family:'Spectral',serif;font-size:20px;letter-spacing:0.14em;color:#ece7da">GURGEH</span><span style="color:#3a3a36">·</span><span>gurgeh.ai</span><span style="color:#3a3a36">·</span><span>hello@gurgeh.ai</span>
+    </div>
+  </section>
+
+</x-import>
+</x-dc>
+<script type="text/x-dc" data-dc-script>
+class Component extends DCLogic {
+  renderVals() {
+    const accent = '#d9a441';
+    const hot = { 5: true, 12: true, 19: true };
+    const ticks = Array.from({ length: 27 }, (_, i) => {
+      const left = 2 + (i / 26) * 96;
+      const isHot = !!hot[i];
+      const h = isHot ? 30 : 16;
+      const w = isHot ? 4 : 2;
+      const bg = isHot ? accent : 'rgba(236,231,218,0.4)';
+      const shadow = isHot ? `box-shadow:0 0 14px 2px rgba(217,164,65,0.6);` : '';
+      return { style: `position:absolute;top:50%;left:${left}%;transform:translate(-50%,-50%);width:${w}px;height:${h}px;border-radius:2px;background:${bg};${shadow}` };
+    });
+    return { ticks };
+  }
+}
+</script>
+</body>
+</html>

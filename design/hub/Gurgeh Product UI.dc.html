@@ -1,0 +1,619 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Spectral:wght@300;400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:#0a0b0d}
+  ::selection{background:#d9a441;color:#0a0b0d}
+  ::-webkit-scrollbar{width:7px;height:7px}
+  ::-webkit-scrollbar-thumb{background:rgba(236,231,218,0.14);border-radius:4px}
+  @keyframes gpulse{0%,100%{transform:scale(1);opacity:.5}50%{transform:scale(2);opacity:0}}
+  @keyframes gfade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+</style>
+</helmet>
+
+<div style="{{ rootStyle }}">
+
+  <!-- ===== NAV ===== -->
+  <nav style="position:sticky;top:0;z-index:50;display:flex;align-items:center;gap:28px;padding:0 30px;height:54px;backdrop-filter:blur(10px);background:rgba(10,11,13,0.78);border-bottom:1px solid rgba(236,231,218,0.08)">
+    <button onClick="{{ setBoard }}" style="display:flex;align-items:center;gap:10px;background:none;border:none;cursor:pointer;color:#ece7da">
+      <svg width="19" height="19" viewBox="0 0 22 22" fill="none">
+        <circle cx="11" cy="11" r="7" fill="none" stroke="#ece7da" stroke-width="1" opacity="0.5"></circle>
+        <circle cx="11" cy="11" r="2.5" fill="var(--accent,#d9a441)"></circle>
+      </svg>
+      <span style="font-family:'Spectral',serif;font-size:17px;font-weight:500;letter-spacing:0.13em">GURGEH<span style="color:#86857c;font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:0">.ai</span></span>
+    </button>
+    <div style="display:flex;align-items:center;gap:26px;height:100%">
+      <button onClick="{{ setBoard }}" style="height:100%;background:none;border:none;cursor:pointer;font-family:'IBM Plex Mono',monospace;font-size:12px;letter-spacing:0.1em;text-transform:uppercase;{{ navBoard }}">The board</button>
+      <button onClick="{{ setRun }}" style="height:100%;background:none;border:none;cursor:pointer;font-family:'IBM Plex Mono',monospace;font-size:12px;letter-spacing:0.1em;text-transform:uppercase;{{ navRun }}">Run detail</button>
+      <button onClick="{{ setPrepush }}" style="height:100%;background:none;border:none;cursor:pointer;font-family:'IBM Plex Mono',monospace;font-size:12px;letter-spacing:0.1em;text-transform:uppercase;{{ navPre }}">Pre-push</button>
+    </div>
+    <div style="flex:1"></div>
+    <div style="display:flex;align-items:center;gap:10px;font-family:'IBM Plex Mono',monospace;font-size:11px;color:#6b6a62">
+      <span style="padding:2px 6px;border:1px solid rgba(236,231,218,0.14);border-radius:4px">j/k</span><span>navigate</span>
+      <span style="padding:2px 6px;border:1px solid rgba(236,231,218,0.14);border-radius:4px;margin-left:6px">?</span><span>help</span>
+    </div>
+  </nav>
+
+  <!-- ============================================================= -->
+  <!-- ===== SCREEN 1 · THE BOARD (dashboard) ====================== -->
+  <!-- ============================================================= -->
+  <sc-if value="{{ isBoard }}" hint-placeholder-val="{{ true }}">
+  <main data-screen-label="The Board" style="position:relative">
+    <div style="{{ boardBg }}"></div>
+    <div style="position:relative;max-width:1080px;margin:0 auto;padding:44px 30px 80px">
+      <div style="margin-bottom:30px">
+        <h1 style="font-family:'Spectral',serif;font-weight:300;font-size:42px;line-height:1.02;letter-spacing:-0.02em;color:#ece7da">{{ t.boardTitle }}</h1>
+        <p style="font-family:'IBM Plex Sans',sans-serif;font-size:15px;color:#86857c;margin-top:10px">{{ t.boardSub }}</p>
+      </div>
+
+      <!-- filter bar -->
+      <div style="display:flex;align-items:center;gap:9px;margin-bottom:26px;flex-wrap:wrap">
+        <span style="font-family:'IBM Plex Mono',monospace;font-size:12px;padding:5px 14px;border-radius:20px;background:color-mix(in oklab, var(--accent,#d9a441) 16%, transparent);color:var(--accent,#d9a441);border:1px solid color-mix(in oklab, var(--accent,#d9a441) 42%, transparent);cursor:pointer">All</span>
+        <span style="font-family:'IBM Plex Mono',monospace;font-size:12px;padding:5px 14px;border-radius:20px;background:transparent;color:#a9a79c;border:1px solid rgba(236,231,218,0.14);cursor:pointer">Needs review</span>
+        <span style="font-family:'IBM Plex Mono',monospace;font-size:12px;padding:5px 14px;border-radius:20px;background:transparent;color:#a9a79c;border:1px solid rgba(236,231,218,0.14);cursor:pointer">Reviewed</span>
+        <div style="flex:1"></div>
+        <input placeholder="Search the board…  /" style="font-family:'IBM Plex Sans',sans-serif;font-size:13px;color:#ece7da;background:rgba(236,231,218,0.04);border:1px solid rgba(236,231,218,0.14);border-radius:20px;padding:6px 14px;outline:none;width:230px"/>
+      </div>
+
+      <!-- project groups -->
+      <sc-for list="{{ groups }}" as="g" hint-placeholder-count="2">
+        <div style="margin-bottom:34px">
+          <div style="display:flex;align-items:center;gap:10px;margin-bottom:13px;padding-bottom:9px;border-bottom:1px solid rgba(236,231,218,0.08)">
+            <span style="font-family:'IBM Plex Mono',monospace;font-size:13px;font-weight:500;color:#a9a79c;letter-spacing:0.02em">{{ g.name }}</span>
+            <span style="font-family:'IBM Plex Mono',monospace;font-size:11px;color:#6b6a62;background:rgba(236,231,218,0.05);padding:1px 9px;border-radius:11px">{{ g.count }}</span>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:5px">
+            <sc-for list="{{ g.prompts }}" as="p" hint-placeholder-count="4">
+              <button onClick="{{ openRun }}" style="text-align:left;display:flex;align-items:flex-start;gap:14px;background:#0e0f13;border:1px solid rgba(236,231,218,0.08);border-radius:9px;padding:{{ promptPad }};cursor:pointer;width:100%" style-hover="border-color:rgba(236,231,218,0.22);background:#14161b">
+                <div style="flex:1;min-width:0">
+                  <div style="font-family:'IBM Plex Sans',sans-serif;font-size:14.5px;color:#ece7da;line-height:1.4;margin-bottom:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ p.msg }}</div>
+                  <div style="display:flex;align-items:center;gap:11px;flex-wrap:wrap">
+                    <span style="font-family:'IBM Plex Mono',monospace;font-size:11.5px;color:#86857c">{{ p.meta }}</span>
+                    <sc-for list="{{ p.tags }}" as="tg" hint-placeholder-count="2">
+                      <span style="{{ tg.style }}">{{ tg.text }}</span>
+                    </sc-for>
+                  </div>
+                </div>
+                <span style="font-family:'IBM Plex Mono',monospace;font-size:11.5px;color:#6b6a62;white-space:nowrap;flex-shrink:0;padding-top:1px">{{ p.time }}</span>
+              </button>
+            </sc-for>
+          </div>
+        </div>
+      </sc-for>
+    </div>
+  </main>
+  </sc-if>
+
+  <!-- ============================================================= -->
+  <!-- ===== SCREEN 2 · RUN DETAIL ================================= -->
+  <!-- ============================================================= -->
+  <sc-if value="{{ isRun }}" hint-placeholder-val="{{ false }}">
+  <main data-screen-label="Run detail" style="max-width:1180px;margin:0 auto;width:100%">
+
+    <!-- run topbar -->
+    <div style="display:flex;align-items:center;gap:14px;padding:16px 30px;border-bottom:1px solid rgba(236,231,218,0.08)">
+      <button onClick="{{ setBoard }}" style="background:none;border:none;cursor:pointer;font-family:'IBM Plex Mono',monospace;font-size:12.5px;color:#86857c">← the board</button>
+      <span style="font-family:'Spectral',serif;font-size:18px;font-weight:500;color:#ece7da;flex:1">Refactor auth module to JWT tokens</span>
+      <span style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:#86857c">12 min · 4 files · 6 {{ t.moves }} · feat/jwt-auth</span>
+      <span style="font-family:'IBM Plex Mono',monospace;font-size:11.5px;color:#cf8a5e;background:rgba(180,106,78,0.14);padding:4px 12px;border-radius:12px">risk 72</span>
+    </div>
+
+    <!-- tabs -->
+    <div style="display:flex;gap:4px;padding:0 30px;border-bottom:1px solid rgba(236,231,218,0.08)">
+      <button onClick="{{ setTimeline }}" style="background:none;border:none;cursor:pointer;font-family:'IBM Plex Sans',sans-serif;font-size:13px;padding:13px 14px;{{ tabTimeline }}">Timeline <span style="font-family:'IBM Plex Mono',monospace;font-size:11px;color:#6b6a62">6</span></button>
+      <button onClick="{{ setChanges }}" style="background:none;border:none;cursor:pointer;font-family:'IBM Plex Sans',sans-serif;font-size:13px;padding:13px 14px;{{ tabChanges }}">Changes <span style="font-family:'IBM Plex Mono',monospace;font-size:11px;color:#6b6a62">147</span></button>
+      <button onClick="{{ setConv }}" style="background:none;border:none;cursor:pointer;font-family:'IBM Plex Sans',sans-serif;font-size:13px;padding:13px 14px;{{ tabConv }}">Conversation</button>
+      <button onClick="{{ setDiff }}" style="background:none;border:none;cursor:pointer;font-family:'IBM Plex Sans',sans-serif;font-size:13px;padding:13px 14px;{{ tabDiff }}">Diff</button>
+    </div>
+
+    <!-- ===== TAB: CONVERSATION (the review view) ===== -->
+    <sc-if value="{{ isConv }}" hint-placeholder-val="{{ true }}">
+    <div style="display:flex;gap:26px;align-items:flex-start;padding:{{ contentPad }}">
+      <!-- main -->
+      <div style="flex:1;min-width:0">
+        <!-- unexplained banner -->
+        <div style="display:flex;align-items:center;gap:12px;background:rgba(180,106,78,0.1);border:1px solid rgba(180,106,78,0.34);border-radius:8px;padding:13px 18px;margin-bottom:22px">
+          <span style="font-family:'IBM Plex Mono',monospace;font-size:12.5px;color:#cf8a5e;white-space:nowrap">⚠ {{ t.unex1 }}</span>
+          <span style="font-family:'IBM Plex Mono',monospace;font-size:12.5px;color:#a9a79c"><span style="color:#ece7da">.env</span> modified — never mentioned in the conversation</span>
+        </div>
+
+        <!-- interleaved timeline -->
+        <div style="display:flex;flex-direction:column;gap:3px">
+          <!-- user -->
+          <div style="background:rgba(217,164,65,0.06);border:1px solid rgba(217,164,65,0.14);border-left:3px solid var(--accent,#d9a441);border-radius:8px;padding:15px 18px">
+            <div style="font-family:'IBM Plex Mono',monospace;font-size:10.5px;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;color:var(--accent,#d9a441);margin-bottom:7px">You</div>
+            <div style="font-family:'IBM Plex Sans',sans-serif;font-size:14px;line-height:1.6;color:#ece7da">Refactor the auth module to use JWT tokens. Use RS256 signing. Don't break existing session endpoints.</div>
+          </div>
+          <!-- assistant -->
+          <div style="background:#0e0f13;border:1px solid rgba(236,231,218,0.08);border-radius:8px;padding:15px 18px;margin-top:4px">
+            <div style="font-family:'IBM Plex Mono',monospace;font-size:10.5px;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;color:#86857c;margin-bottom:7px">Assistant</div>
+            <div style="font-family:'IBM Plex Sans',sans-serif;font-size:14px;line-height:1.6;color:#a9a79c">I'll start by examining the current session-based auth implementation, then introduce JWT alongside it.</div>
+            <div style="margin-top:11px;border:1px solid rgba(236,231,218,0.08);border-radius:7px;background:#08090b;padding:8px 12px;display:flex;align-items:center;gap:8px">
+              <span style="font-family:'IBM Plex Mono',monospace;font-size:11px;font-weight:600;color:var(--accent,#d9a441)">Read</span>
+              <span style="font-family:'IBM Plex Mono',monospace;font-size:11px;color:#86857c">src/auth/session.rs · 247 lines</span>
+            </div>
+          </div>
+          <!-- move -->
+          <div style="display:flex;align-items:center;gap:12px;padding:11px 16px;margin-top:6px;border-left:2px solid var(--accent,#d9a441);background:rgba(217,164,65,0.05);border-radius:0 8px 8px 0;cursor:pointer">
+            <span style="color:var(--accent,#d9a441);font-size:11px">◆</span>
+            <div style="flex:1;min-width:0"><span style="font-family:'IBM Plex Mono',monospace;font-size:12.5px;color:#ece7da">move 02 · impl JWT signing (RS256)</span></div>
+            <span style="font-family:'IBM Plex Mono',monospace;font-size:11.5px;color:#7fa6b3">+142</span>
+          </div>
+          <!-- move -->
+          <div style="display:flex;align-items:center;gap:12px;padding:11px 16px;margin-top:6px;border-left:2px solid var(--accent,#d9a441);background:rgba(217,164,65,0.05);border-radius:0 8px 8px 0;cursor:pointer">
+            <span style="color:var(--accent,#d9a441);font-size:11px">◆</span>
+            <div style="flex:1;min-width:0"><span style="font-family:'IBM Plex Mono',monospace;font-size:12.5px;color:#ece7da">move 04 · tests failed → fixed token expiry</span></div>
+            <span style="font-family:'IBM Plex Mono',monospace;font-size:11.5px;color:#86857c">+12 <span style="color:#cf8a5e">−9</span></span>
+          </div>
+          <!-- flagged move -->
+          <div style="display:flex;align-items:center;gap:12px;padding:11px 16px;margin-top:6px;border-left:2px solid #b46a4e;background:rgba(180,106,78,0.08);border-radius:0 8px 8px 0;cursor:pointer">
+            <span style="color:#cf8a5e;font-size:11px">◆</span>
+            <div style="flex:1;min-width:0"><span style="font-family:'IBM Plex Mono',monospace;font-size:12.5px;color:#cf8a5e">move 05 · modified .env</span> <span style="font-family:'IBM Plex Mono',monospace;font-size:11px;color:#86857c">— not discussed</span></div>
+            <span style="font-family:'IBM Plex Mono',monospace;font-size:11.5px;color:#7fa6b3">+2</span>
+          </div>
+          <!-- commit -->
+          <div style="display:flex;align-items:center;gap:12px;padding:13px 16px;margin-top:10px;border-left:3px solid var(--accent,#d9a441);background:rgba(217,164,65,0.1);border-radius:0 8px 8px 0">
+            <span style="color:var(--accent,#d9a441);font-size:13px">●</span>
+            <div style="flex:1;min-width:0">
+              <div style="font-family:'IBM Plex Mono',monospace;font-size:11px;color:var(--accent,#d9a441);margin-bottom:2px">a3f1c2d</div>
+              <div style="font-family:'IBM Plex Sans',sans-serif;font-size:13.5px;font-weight:600;color:#ece7da">{{ t.committedLabel }} · feat: implement JWT auth</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- sidebar -->
+      <div style="width:276px;flex-shrink:0;display:flex;flex-direction:column;gap:12px">
+        <div style="background:#0e0f13;border:1px solid rgba(236,231,218,0.08);border-radius:9px;overflow:hidden">
+          <div style="font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:#6b6a62;padding:13px 16px;border-bottom:1px solid rgba(236,231,218,0.06)">Intent</div>
+          <div style="padding:14px 16px">
+            <div style="font-family:'IBM Plex Sans',sans-serif;font-size:14px;font-weight:500;color:#ece7da;margin-bottom:12px">Refactor auth to JWT</div>
+            <sc-for list="{{ intentConstraints }}" as="c" hint-placeholder-count="2">
+              <div style="font-family:'IBM Plex Sans',sans-serif;font-size:12.5px;color:#a9a79c;padding-left:11px;border-left:2px solid rgba(236,231,218,0.16);margin-bottom:7px">{{ c }}</div>
+            </sc-for>
+            <div style="font-family:'IBM Plex Mono',monospace;font-size:11px;color:#6b6a62;margin-top:6px">confidence 0.91</div>
+          </div>
+        </div>
+        <div style="background:#0e0f13;border:1px solid rgba(236,231,218,0.08);border-radius:9px;overflow:hidden">
+          <div style="font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:#6b6a62;padding:13px 16px;border-bottom:1px solid rgba(236,231,218,0.06)">Triage</div>
+          <div style="padding:14px 16px;display:flex;flex-direction:column;gap:12px">
+            <sc-for list="{{ triage }}" as="r" hint-placeholder-count="3">
+              <div style="display:flex;align-items:center;gap:11px;font-family:'IBM Plex Mono',monospace;font-size:12px;color:#a9a79c">
+                <span style="width:62px">{{ r.label }}</span>
+                <div style="flex:1;height:5px;background:rgba(236,231,218,0.08);border-radius:3px;overflow:hidden"><div style="{{ r.barStyle }}"></div></div>
+                <span style="width:22px;text-align:right;color:#ece7da">{{ r.val }}</span>
+              </div>
+            </sc-for>
+          </div>
+        </div>
+        <div style="background:#0e0f13;border:1px solid rgba(236,231,218,0.08);border-radius:9px;overflow:hidden">
+          <div style="font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:#6b6a62;padding:13px 16px;border-bottom:1px solid rgba(236,231,218,0.06)">Details</div>
+          <div style="padding:12px 16px;display:flex;flex-direction:column;gap:8px">
+            <sc-for list="{{ details }}" as="d" hint-placeholder-count="4">
+              <div style="display:flex;justify-content:space-between;gap:10px;font-family:'IBM Plex Mono',monospace;font-size:11.5px"><span style="color:#6b6a62">{{ d.k }}</span><span style="color:#a9a79c;text-align:right">{{ d.v }}</span></div>
+            </sc-for>
+          </div>
+        </div>
+      </div>
+    </div>
+    </sc-if>
+
+    <!-- ===== TAB: TIMELINE (jj moves) ===== -->
+    <sc-if value="{{ isTimeline }}" hint-placeholder-val="{{ false }}">
+    <div style="max-width:840px;margin:0 auto;padding:{{ contentPad }}">
+      <div style="background:#0e0f13;border:1px solid rgba(236,231,218,0.08);border-radius:9px;padding:15px 18px;margin-bottom:22px;font-family:'IBM Plex Sans',sans-serif;font-size:13.5px;line-height:1.55;color:#a9a79c">
+        Refactored auth from session cookies to JWT (RS256 + refresh rotation). 4 files, 8 tests pass. One unexplained {{ t.move }}: <span style="color:#cf8a5e">.env</span> was modified but never discussed.
+      </div>
+      <div style="position:relative;padding-left:30px">
+        <div style="position:absolute;left:7px;top:6px;bottom:6px;width:1.5px;background:rgba(236,231,218,0.12)"></div>
+        <sc-for list="{{ steps }}" as="s" hint-placeholder-count="6">
+          <div style="position:relative;margin-bottom:13px">
+            <div style="{{ s.dotStyle }}"></div>
+            <div onClick="{{ s.onToggle }}" style="background:#0e0f13;border:1px solid rgba(236,231,218,0.08);border-radius:9px;padding:13px 16px;cursor:pointer">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+                <span style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:{{ s.descColor }}">{{ s.desc }}</span>
+                <span style="font-family:'IBM Plex Mono',monospace;font-size:11px;color:#6b6a62;white-space:nowrap">{{ s.time }}</span>
+              </div>
+              <div style="font-family:'IBM Plex Sans',sans-serif;font-size:12.5px;color:{{ s.filesColor }};margin-top:5px">{{ s.files }}</div>
+              <div style="font-family:'IBM Plex Mono',monospace;font-size:11px;color:#86857c;margin-top:6px">{{ s.stats }}</div>
+              <sc-if value="{{ s.open }}" hint-placeholder-val="{{ false }}">
+                <div style="margin-top:11px;padding-top:11px;border-top:1px solid rgba(236,231,218,0.08)">
+                  <div style="font-family:'IBM Plex Sans',sans-serif;font-size:12.5px;line-height:1.55;color:#a9a79c;background:rgba(236,231,218,0.03);border-radius:7px;padding:9px 12px;margin-bottom:7px">{{ s.note }}</div>
+                  <div style="font-family:'IBM Plex Mono',monospace;font-size:11px;color:#7fa6b3">{{ s.tool }}</div>
+                </div>
+              </sc-if>
+            </div>
+          </div>
+        </sc-for>
+      </div>
+    </div>
+    </sc-if>
+
+    <!-- ===== TAB: CHANGES (directory treemap) ===== -->
+    <sc-if value="{{ isChanges }}" hint-placeholder-val="{{ false }}">
+    <div style="max-width:1180px;margin:0 auto;padding:{{ contentPad }}">
+      <!-- intent inline -->
+      <div style="display:flex;gap:18px;align-items:center;background:#0e0f13;border:1px solid rgba(236,231,218,0.08);border-radius:9px;padding:14px 18px;margin-bottom:18px">
+        <div style="font-family:'IBM Plex Sans',sans-serif;font-size:14px;font-weight:500;color:#ece7da;flex:1">Implement JSONL reader with streaming parser, compaction handling, and continuation detection</div>
+        <div style="display:flex;gap:18px">
+          <div style="display:flex;flex-direction:column;align-items:center;gap:2px"><span style="font-family:'Spectral',serif;font-size:21px;color:#cf8a5e">68</span><span style="font-family:'IBM Plex Mono',monospace;font-size:9px;letter-spacing:0.06em;text-transform:uppercase;color:#6b6a62">Risk</span></div>
+          <div style="display:flex;flex-direction:column;align-items:center;gap:2px"><span style="font-family:'Spectral',serif;font-size:21px;color:var(--accent,#d9a441)">52</span><span style="font-family:'IBM Plex Mono',monospace;font-size:9px;letter-spacing:0.06em;text-transform:uppercase;color:#6b6a62">Novel</span></div>
+          <div style="display:flex;flex-direction:column;align-items:center;gap:2px"><span style="font-family:'Spectral',serif;font-size:21px;color:#7fa6b3">87</span><span style="font-family:'IBM Plex Mono',monospace;font-size:9px;letter-spacing:0.06em;text-transform:uppercase;color:#6b6a62">Cover</span></div>
+        </div>
+      </div>
+
+      <!-- activity -->
+      <div style="font-family:'IBM Plex Mono',monospace;font-size:10.5px;letter-spacing:0.14em;text-transform:uppercase;color:#6b6a62;margin-bottom:8px">jj {{ t.move }} activity</div>
+      <div style="display:flex;gap:3px;align-items:flex-end;height:26px;margin-bottom:10px">
+        <sc-for list="{{ activity }}" as="a" hint-placeholder-count="14"><div style="{{ a.style }}"></div></sc-for>
+      </div>
+      <div style="display:flex;gap:14px;margin-bottom:18px">
+        <sc-for list="{{ legend }}" as="l" hint-placeholder-count="5">
+          <span style="display:inline-flex;align-items:center;gap:5px;font-family:'IBM Plex Mono',monospace;font-size:10px;color:#86857c"><span style="{{ l.dot }}"></span>{{ l.label }}</span>
+        </sc-for>
+      </div>
+
+      <!-- unexplained -->
+      <div style="background:#0e0f13;border:1px solid rgba(180,106,78,0.4);border-left:3px solid #b46a4e;border-radius:0 9px 9px 0;padding:12px 16px;margin-bottom:18px">
+        <div style="font-family:'IBM Plex Mono',monospace;font-size:11.5px;font-weight:500;color:#cf8a5e;margin-bottom:8px">{{ t.unex3 }}</div>
+        <sc-for list="{{ unexplained }}" as="u" hint-placeholder-count="3">
+          <div style="display:flex;align-items:center;gap:8px;padding:3px 0">
+            <span style="{{ u.dot }}"></span>
+            <span style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:#ece7da">{{ u.name }}</span>
+            <span style="font-family:'IBM Plex Sans',sans-serif;font-size:11.5px;color:#86857c">{{ u.why }}</span>
+          </div>
+        </sc-for>
+      </div>
+
+      <!-- search + chips -->
+      <div style="display:flex;gap:9px;align-items:center;flex-wrap:wrap;margin-bottom:16px">
+        <input placeholder="Filter files…  e.g. src/reader, .toml, test" style="flex:1;min-width:220px;font-family:'IBM Plex Sans',sans-serif;font-size:12.5px;color:#ece7da;background:rgba(236,231,218,0.04);border:1px solid rgba(236,231,218,0.14);border-radius:7px;padding:7px 12px;outline:none"/>
+        <sc-for list="{{ chips }}" as="c" hint-placeholder-count="5"><span style="{{ c.style }}">{{ c.label }}</span></sc-for>
+      </div>
+
+      <!-- treemap -->
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(232px,1fr));gap:10px">
+        <sc-for list="{{ dirCards }}" as="d" hint-placeholder-count="6">
+          <div style="{{ d.cardStyle }}">
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:9px 12px;border-bottom:1px solid rgba(236,231,218,0.06)">
+              <span style="font-family:'IBM Plex Mono',monospace;font-size:12px;font-weight:500;color:{{ d.nameColor }}">{{ d.name }}</span>
+              <span style="font-family:'IBM Plex Mono',monospace;font-size:10px;color:#6b6a62">{{ d.stats }}</span>
+            </div>
+            <div style="display:flex;gap:1px;height:6px;margin:8px 12px">
+              <sc-for list="{{ d.heat }}" as="h" hint-placeholder-count="6"><span style="{{ h.style }}"></span></sc-for>
+            </div>
+            <div style="padding:4px 12px 10px;max-height:150px;overflow-y:auto">
+              <sc-for list="{{ d.files }}" as="f" hint-placeholder-count="6">
+                <div style="display:flex;align-items:center;gap:7px;padding:2px 0;font-family:'IBM Plex Mono',monospace;font-size:11px;color:{{ f.color }}">
+                  <span style="{{ f.dotStyle }}"></span>
+                  <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ f.n }}</span>
+                  <span style="color:#6b6a62;white-space:nowrap">{{ f.lc }}</span>
+                </div>
+              </sc-for>
+            </div>
+          </div>
+        </sc-for>
+      </div>
+    </div>
+    </sc-if>
+
+    <!-- ===== TAB: DIFF ===== -->
+    <sc-if value="{{ isDiff }}" hint-placeholder-val="{{ false }}">
+    <div style="display:flex;gap:0;padding:{{ contentPad }};align-items:stretch">
+      <div style="width:280px;flex-shrink:0;background:#0e0f13;border:1px solid rgba(236,231,218,0.08);border-radius:9px 0 0 9px;border-right:none;padding:12px 0;overflow:hidden">
+        <div style="font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:#6b6a62;padding:4px 16px 10px">Files · 4</div>
+        <sc-for list="{{ diffTree }}" as="f" hint-placeholder-count="4">
+          <div style="{{ f.rowStyle }}">
+            <span style="{{ f.dotStyle }}"></span>
+            <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ f.n }}</span>
+            <span style="color:#6b6a62;font-size:10px">{{ f.lc }}</span>
+          </div>
+        </sc-for>
+      </div>
+      <div style="flex:1;min-width:0;background:#08090b;border:1px solid rgba(236,231,218,0.08);border-radius:0 9px 9px 0;padding:16px 20px;overflow-x:auto">
+        <div style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:#7fa6b3;margin-bottom:10px">src/auth/jwt.rs <span style="color:#6b6a62">· new file · +142</span></div>
+        <sc-for list="{{ diffLines }}" as="l" hint-placeholder-count="12">
+          <div style="{{ l.style }};font-family:'IBM Plex Mono',monospace;font-size:12px;line-height:1.65">{{ l.t }}</div>
+        </sc-for>
+      </div>
+    </div>
+    </sc-if>
+
+    <!-- sticky review footer -->
+    <div style="position:sticky;bottom:0;z-index:40;display:flex;align-items:center;gap:12px;padding:13px 30px;background:rgba(10,11,13,0.92);backdrop-filter:blur(8px);border-top:1px solid rgba(236,231,218,0.08)">
+      <button style="font-family:'IBM Plex Sans',sans-serif;font-size:13.5px;font-weight:600;color:#0a0b0d;background:#7fa6b3;border:none;padding:9px 22px;border-radius:6px;cursor:pointer;display:flex;align-items:center;gap:7px">Approve <span style="font-family:'IBM Plex Mono',monospace;font-size:10px;opacity:0.6;background:rgba(10,11,13,0.18);padding:1px 5px;border-radius:3px">a</span></button>
+      <button style="font-family:'IBM Plex Sans',sans-serif;font-size:13.5px;color:#ece7da;background:none;border:1px solid rgba(236,231,218,0.22);padding:9px 20px;border-radius:6px;cursor:pointer">Request changes</button>
+      <button style="font-family:'IBM Plex Sans',sans-serif;font-size:13.5px;color:#86857c;background:none;border:1px solid rgba(236,231,218,0.14);padding:9px 20px;border-radius:6px;cursor:pointer;display:flex;align-items:center;gap:7px">Skip <span style="font-family:'IBM Plex Mono',monospace;font-size:10px;opacity:0.6;background:rgba(236,231,218,0.06);padding:1px 5px;border-radius:3px">s</span></button>
+      <div style="flex:1"></div>
+      <span style="font-family:'IBM Plex Mono',monospace;font-size:11.5px;color:#6b6a62">4 files · +270 <span style="color:#cf8a5e">−52</span> · 6 {{ t.moves }} · 12m</span>
+    </div>
+  </main>
+  </sc-if>
+
+  <!-- ============================================================= -->
+  <!-- ===== SCREEN 3 · PRE-PUSH REVIEW =========================== -->
+  <!-- ============================================================= -->
+  <sc-if value="{{ isPrepush }}" hint-placeholder-val="{{ false }}">
+  <main data-screen-label="Pre-push review" style="max-width:920px;margin:0 auto;width:100%;padding:40px 30px 96px;display:flex;flex-direction:column;gap:18px">
+    <div>
+      <h1 style="font-family:'Spectral',serif;font-weight:300;font-size:34px;letter-spacing:-0.02em;color:#ece7da">Pre-push review</h1>
+      <p style="font-family:'IBM Plex Sans',sans-serif;font-size:14px;color:#86857c;margin-top:8px">Every {{ t.move }} your agents made since your last git commit.</p>
+    </div>
+
+    <div style="display:flex;align-items:center;gap:12px;background:#0e0f13;border:1px solid rgba(236,231,218,0.08);border-radius:7px;padding:11px 16px">
+      <span style="font-family:'IBM Plex Mono',monospace;font-size:10.5px;letter-spacing:0.1em;text-transform:uppercase;color:#6b6a62">Scope</span>
+      <span style="font-family:'IBM Plex Mono',monospace;font-size:12.5px;color:#ece7da">feat/jwt-auth → origin/main</span>
+      <span style="flex:1"></span>
+      <span style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:#a9a79c">6 unpushed commits</span>
+    </div>
+
+    <div style="background:#0e0f13;border:1px solid rgba(236,231,218,0.08);border-radius:9px;padding:20px">
+      <div style="font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:#86857c;margin-bottom:10px">Original prompt</div>
+      <div style="background:rgba(217,164,65,0.06);border:1px solid rgba(217,164,65,0.14);border-radius:7px;padding:12px 14px;font-family:'IBM Plex Mono',monospace;font-size:12.5px;line-height:1.55;color:#ece7da;margin-bottom:18px">Refactor the auth module to use JWT tokens. Use RS256 signing. Don't break existing session endpoints.</div>
+
+      <div style="font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:#86857c;margin-bottom:10px">Tasks</div>
+      <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:18px">
+        <sc-for list="{{ ppTasks }}" as="x" hint-placeholder-count="4">
+          <div style="display:flex;align-items:center;gap:11px;background:#14161b;border:1px solid rgba(236,231,218,0.06);border-radius:7px;padding:9px 12px">
+            <span style="{{ x.style }};font-family:'IBM Plex Mono',monospace;font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:0.04em;padding:3px 9px;border-radius:11px;min-width:86px;text-align:center">{{ x.status }}</span>
+            <span style="flex:1;font-family:'IBM Plex Sans',sans-serif;font-size:13.5px;color:#ece7da">{{ x.name }}</span>
+            <span style="font-family:'IBM Plex Mono',monospace;font-size:11.5px;color:#6b6a62">{{ x.files }}</span>
+          </div>
+        </sc-for>
+      </div>
+
+      <div style="font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:#86857c;margin-bottom:10px">Files changed</div>
+      <div style="display:flex;flex-direction:column;gap:5px">
+        <sc-for list="{{ ppFiles }}" as="f" hint-placeholder-count="4">
+          <div style="background:#14161b;border:1px solid rgba(236,231,218,0.06);border-radius:7px;padding:9px 12px">
+            <div style="display:flex;align-items:center;gap:10px">
+              <span style="flex:1;font-family:'IBM Plex Mono',monospace;font-size:12.5px;color:{{ f.pathColor }}">{{ f.p }}</span>
+              <span style="font-family:'IBM Plex Mono',monospace;font-size:11.5px;color:#7fa6b3">{{ f.add }}</span>
+              <span style="font-family:'IBM Plex Mono',monospace;font-size:11.5px;color:#cf8a5e">{{ f.rm }}</span>
+            </div>
+            <div style="font-family:'IBM Plex Sans',sans-serif;font-size:11.5px;color:{{ f.ratColor }};margin-top:4px">{{ f.rationale }}</div>
+          </div>
+        </sc-for>
+      </div>
+    </div>
+
+    <div style="background:#0e0f13;border:1px solid rgba(236,231,218,0.08);border-radius:9px;padding:20px">
+      <div style="font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:#86857c;margin-bottom:6px">Proposed MR description</div>
+      <p style="font-family:'IBM Plex Sans',sans-serif;font-size:12px;color:#6b6a62;margin-bottom:11px">Spliced between the gurgeh markers; your own text is preserved.</p>
+      <pre style="background:#08090b;border:1px solid rgba(236,231,218,0.08);border-radius:7px;padding:14px 16px;font-family:'IBM Plex Mono',monospace;font-size:12px;line-height:1.6;color:#a9a79c;white-space:pre-wrap;word-break:break-word;margin:0">{{ mrText }}</pre>
+    </div>
+
+    <div style="position:sticky;bottom:0;display:flex;gap:12px;align-items:center;background:#0e0f13;border:1px solid rgba(236,231,218,0.1);border-radius:9px;padding:15px 18px;margin-top:4px">
+      <button style="font-family:'IBM Plex Sans',sans-serif;font-size:13.5px;font-weight:600;color:#0a0b0d;background:#7fa6b3;border:none;padding:9px 20px;border-radius:6px;cursor:pointer">Mark understood</button>
+      <button style="font-family:'IBM Plex Sans',sans-serif;font-size:13.5px;font-weight:600;color:#0a0b0d;background:var(--accent,#d9a441);border:none;padding:9px 20px;border-radius:6px;cursor:pointer">Run gurgeh commit</button>
+      <div style="flex:1"></div>
+      <span style="font-family:'IBM Plex Mono',monospace;font-size:11px;color:#6b6a62">gurgeh commit --per-task · git push · gurgeh mr-update</span>
+    </div>
+  </main>
+  </sc-if>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;accentColor&quot;:{&quot;editor&quot;:&quot;color&quot;,&quot;default&quot;:&quot;#d9a441&quot;,&quot;tsType&quot;:&quot;string&quot;,&quot;section&quot;:&quot;Brand&quot;,&quot;options&quot;:[&quot;#d9a441&quot;,&quot;#7fa6b3&quot;,&quot;#ece7da&quot;,&quot;#b46a4e&quot;]},&quot;vocabulary&quot;:{&quot;editor&quot;:&quot;enum&quot;,&quot;default&quot;:&quot;board&quot;,&quot;options&quot;:[&quot;board&quot;,&quot;plain&quot;],&quot;tsType&quot;:&quot;string&quot;,&quot;section&quot;:&quot;Brand&quot;},&quot;density&quot;:{&quot;editor&quot;:&quot;enum&quot;,&quot;default&quot;:&quot;comfortable&quot;,&quot;options&quot;:[&quot;comfortable&quot;,&quot;compact&quot;],&quot;tsType&quot;:&quot;string&quot;,&quot;section&quot;:&quot;Layout&quot;},&quot;showMotif&quot;:{&quot;editor&quot;:&quot;boolean&quot;,&quot;default&quot;:true,&quot;tsType&quot;:&quot;boolean&quot;,&quot;section&quot;:&quot;Brand&quot;}}">
+class Component extends DCLogic {
+  state = { screen: 'board', tab: 'conversation', steps: { 1: true } };
+
+  renderVals() {
+    const amber = this.props.accentColor ?? '#d9a441';
+    const slate = '#7fa6b3', terra = '#b46a4e', terraLt = '#cf8a5e';
+    const ink = '#ece7da', sec = '#a9a79c', mut = '#86857c', faint = '#6b6a62';
+    const ground = '#0a0b0d', panel = '#0e0f13';
+    const bd = 'rgba(236,231,218,0.08)', bd2 = 'rgba(236,231,218,0.14)';
+    const compact = (this.props.density ?? 'comfortable') === 'compact';
+    const motif = this.props.showMotif ?? true;
+    const brand = (this.props.vocabulary ?? 'board') === 'board';
+
+    const t = {
+      boardTitle: brand ? 'The board' : 'What happened',
+      boardSub: brand ? 'Every move your agents made while you were away.' : 'Recent agent activity across your projects.',
+      moves: brand ? 'moves' : 'snapshots',
+      move: brand ? 'move' : 'snapshot',
+      unex1: brand ? '1 unexplained move' : '1 unexplained change',
+      unex3: brand ? '3 unexplained moves' : '3 unexplained changes',
+      committedLabel: brand ? 'Position committed' : 'Git commit',
+    };
+
+    const rootStyle = `--accent:${amber};min-height:100vh;background:${ground};color:${ink};font-family:'IBM Plex Sans',sans-serif;-webkit-font-smoothing:antialiased;`;
+    const boardBg = motif
+      ? `position:absolute;inset:0;pointer-events:none;background:radial-gradient(circle at 50% -12%, color-mix(in oklab, ${amber} 9%, transparent), transparent 46%), radial-gradient(circle, rgba(236,231,218,0.035) 1px, transparent 1.6px) 0 0/30px 30px;`
+      : 'display:none;';
+    const contentPad = compact ? '18px 22px' : '26px 30px';
+
+    const sOn = `color:${ink};border-bottom:1.5px solid ${amber};`;
+    const sOff = `color:${mut};border-bottom:1.5px solid transparent;`;
+    const tabOn = `color:${ink};border-bottom:2px solid ${amber};`;
+    const tabOff = `color:${mut};border-bottom:2px solid transparent;`;
+    const scr = this.state.screen, tab = this.state.tab;
+
+    // ---- Board ----
+    const tagStyle = (kind) => {
+      const base = "display:inline-flex;align-items:center;font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:0.02em;padding:3px 9px;border-radius:11px;white-space:nowrap;line-height:1.3;";
+      const map = {
+        risk: `background:rgba(180,106,78,0.14);color:${terraLt};`,
+        review: `background:transparent;color:${amber};border:1px solid color-mix(in oklab, ${amber} 45%, transparent);`,
+        pending: `background:rgba(127,166,179,0.12);color:${slate};`,
+        ok: `background:rgba(127,166,179,0.14);color:${slate};`,
+        approved: `background:${slate};color:${ground};`,
+        partial: `background:rgba(180,106,78,0.16);color:${terraLt};`,
+        committed: `background:rgba(217,164,65,0.16);color:${amber};`,
+        muted: `background:rgba(236,231,218,0.06);color:${mut};border:1px solid ${bd};`,
+      };
+      return base + (map[kind] || map.muted);
+    };
+    const tg = (text, kind) => ({ text, kind, style: tagStyle(kind) });
+    const groups = [
+      { name: 'gurgeh', count: 5, prompts: [
+        { msg: 'Refactor auth module to JWT tokens', meta: '4/4 tasks · 1 session · 4 files · 12m', time: '2h ago', tags: [tg('risk 72', 'risk'), tg('needs review', 'review')] },
+        { msg: 'Implement JSONL reader with streaming parser + compaction', meta: 'ralph · 80 iterations · 147 files · 23m', time: '5h ago', tags: [tg('ralph', 'muted'), tg('risk 68', 'risk'), tg('pending', 'pending')] },
+        { msg: 'Correlate jj snapshots to tasks by timestamp', meta: '3/3 tasks · 6 files · 7m', time: 'yesterday', tags: [tg('passed', 'ok'), tg('approved', 'approved')] },
+        { msg: 'Wire gurgeh mr-update to GitLab + GitHub forges', meta: '5/6 tasks · 1 failed · 9 files · 18m', time: 'yesterday', tags: [tg('partial', 'partial'), tg('needs review', 'review')] },
+        { msg: 'Rename sweep — Chronicle → Gurgeh across crates', meta: '1 session · 38 files · 9m', time: '2d ago', tags: [tg('passed', 'ok'), tg('committed', 'committed')] },
+      ] },
+      { name: 'heirloom-web', count: 2, prompts: [
+        { msg: 'Build pricing page from PLAN-WEBSITE copy', meta: '2/2 tasks · 5 files · 6m', time: '3d ago', tags: [tg('passed', 'ok'), tg('skipped', 'muted')] },
+        { msg: 'Dark-mode landing hero polish', meta: '1 session · 3 files · 4m', time: '3d ago', tags: [tg('passed', 'ok'), tg('approved', 'approved')] },
+      ] },
+    ];
+    const promptPad = compact ? '11px 14px' : '14px 18px';
+
+    // ---- Conversation ----
+    const triage = [
+      { label: 'Risk', val: 72, color: terra },
+      { label: 'Novelty', val: 45, color: amber },
+      { label: 'Coverage', val: 83, color: slate },
+    ].map(r => ({ ...r, barStyle: `width:${r.val}%;height:100%;background:${r.color};border-radius:3px;` }));
+    const intentConstraints = ["Don't break existing session endpoints", 'Use RS256 signing'];
+    const details = [
+      { k: 'Source', v: 'Claude Code' },
+      { k: 'Duration', v: '12m 34s' },
+      { k: 'Tokens', v: '47.2k · 12.8k' },
+      { k: 'Branch', v: 'feat/jwt-auth' },
+    ];
+
+    // ---- Changes ----
+    const actColor = { impl: amber, test: '#e6c074', fix: terra, read: slate, config: mut };
+    const actSeq = ['read', 'impl', 'impl', 'impl', 'test', 'fix', 'impl', 'test', 'impl', 'config', 'test', 'impl', 'test', 'impl'];
+    const actH = [15, 40, 25, 60, 35, 20, 50, 30, 70, 15, 45, 80, 25, 100];
+    const activity = actSeq.map((k, i) => ({ style: `flex:1;min-width:4px;border-radius:2px 2px 0 0;height:${actH[i]}%;background:${actColor[k]};` }));
+    const legend = [
+      { label: 'impl', color: amber }, { label: 'test', color: '#e6c074' }, { label: 'fix', color: terra }, { label: 'read', color: slate }, { label: 'config', color: mut },
+    ].map(l => ({ ...l, dot: `width:8px;height:8px;border-radius:2px;background:${l.color};` }));
+    const unexplained = [
+      { name: '.cargo/config.toml', why: 'Not mentioned in conversation', c: amber },
+      { name: 'rustfmt.toml', why: 'Not mentioned in conversation', c: amber },
+      { name: '.env.example', why: 'New file, never discussed', c: terra },
+    ].map(u => ({ ...u, dot: `width:6px;height:6px;border-radius:50%;flex-shrink:0;background:${u.c};` }));
+    const chipStyle = (c) => {
+      const b = "font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:4px 12px;border-radius:20px;white-space:nowrap;cursor:pointer;line-height:1.3;";
+      if (c.warn) return b + (c.on ? `background:rgba(180,106,78,0.16);color:${terraLt};border:1px solid color-mix(in oklab, ${terra} 50%, transparent);` : `background:transparent;color:${terraLt};border:1px solid color-mix(in oklab, ${terra} 40%, transparent);`);
+      if (c.on) return b + `background:color-mix(in oklab, ${amber} 18%, transparent);color:${amber};border:1px solid color-mix(in oklab, ${amber} 45%, transparent);`;
+      return b + `background:transparent;color:${sec};border:1px solid ${bd2};`;
+    };
+    const chips = [
+      { label: 'All 147', on: true }, { label: 'Created 23' }, { label: 'Modified 118' }, { label: 'Deleted 6' }, { label: 'Unexplained 3', warn: true },
+    ].map(c => ({ ...c, style: chipStyle(c) }));
+    const hc = (c) => c === 'c' ? slate : c === 'm' ? amber : terra;
+    const heat = (segs) => segs.map(s => ({ style: `flex:${s.f};background:${hc(s.c)};border-radius:1px;` }));
+    const dirCards = [
+      { name: 'src/reader/', stats: '12 files · +1,847 −23', flagged: false,
+        heat: heat([{ f: 3, c: 'c' }, { f: 2, c: 'c' }, { f: 4, c: 'm' }, { f: 3, c: 'm' }, { f: 2, c: 'c' }, { f: 1, c: 'm' }, { f: 1, c: 'm' }, { f: 2, c: 'm' }, { f: 1, c: 'c' }, { f: 3, c: 'c' }]),
+        files: [{ d: 'c', n: 'jsonl.rs', lc: '+342 −8' }, { d: 'c', n: 'assembler.rs', lc: '+267' }, { d: 'c', n: 'watcher.rs', lc: '+215' }, { d: 'c', n: 'compaction.rs', lc: '+203' }, { d: 'c', n: 'continuation.rs', lc: '+178' }, { d: 'c', n: 'types.rs', lc: '+156' }, { d: 'm', n: 'errors.rs', lc: '+54 −15' }] },
+      { name: 'tests/', stats: '8 files · +892', flagged: false,
+        heat: heat([{ f: 3, c: 'c' }, { f: 2, c: 'c' }, { f: 4, c: 'c' }, { f: 2, c: 'c' }, { f: 3, c: 'c' }, { f: 1, c: 'm' }]),
+        files: [{ d: 'c', n: 'integration.rs', lc: '+189' }, { d: 'c', n: 'jsonl_basic.rs', lc: '+143' }, { d: 'c', n: 'watcher.rs', lc: '+134' }, { d: 'c', n: 'jsonl_continuation.rs', lc: '+112' }, { d: 'c', n: 'jsonl_compaction.rs', lc: '+98' }] },
+      { name: 'src/schema/', stats: '4 files · +45 −12', flagged: false,
+        heat: heat([{ f: 2, c: 'm' }, { f: 1, c: 'm' }, { f: 3, c: 'm' }, { f: 1, c: 'm' }]),
+        files: [{ d: 'm', n: 'lib.rs', lc: '+18 −4' }, { d: 'm', n: 'session.rs', lc: '+12 −3' }, { d: 'm', n: 'message.rs', lc: '+8 −2' }, { d: 'm', n: 'tools.rs', lc: '+7 −3' }] },
+      { name: '. (root)', stats: '5 files · +34 −2', flagged: true,
+        heat: heat([{ f: 2, c: 'm' }, { f: 1, c: 'c' }, { f: 1, c: 'd' }, { f: 1, c: 'm' }, { f: 1, c: 'd' }]),
+        files: [{ d: 'm', n: 'Cargo.toml', lc: '+12 −2' }, { d: 'c', n: 'Cargo.lock', lc: '+14' }, { d: 'm', n: '.cargo/config.toml', lc: '+3', flag: true }, { d: 'm', n: 'rustfmt.toml', lc: '+2', flag: true }, { d: 'c', n: '.env.example', lc: '+3', flag: true }] },
+      { name: 'src/storage/', stats: '3 files · +23 −8', flagged: false,
+        heat: heat([{ f: 2, c: 'm' }, { f: 1, c: 'm' }, { f: 1, c: 'm' }]),
+        files: [{ d: 'm', n: 'index.rs', lc: '+12 −4' }, { d: 'm', n: 'mod.rs', lc: '+8 −3' }, { d: 'm', n: 'queries.rs', lc: '+3 −1' }] },
+      { name: 'test-data/jsonl/', stats: '6 files · +423', flagged: false,
+        heat: heat([{ f: 2, c: 'c' }, { f: 3, c: 'c' }, { f: 1, c: 'c' }, { f: 2, c: 'c' }, { f: 4, c: 'c' }, { f: 1, c: 'c' }]),
+        files: [{ d: 'c', n: 'large_session.jsonl', lc: '+134' }, { d: 'c', n: 'compaction.jsonl', lc: '+87' }, { d: 'c', n: 'continuation_a.jsonl', lc: '+63' }, { d: 'c', n: 'continuation_b.jsonl', lc: '+58' }, { d: 'c', n: 'basic.jsonl', lc: '+42' }] },
+    ].map(card => ({
+      ...card,
+      nameColor: card.flagged ? terraLt : ink,
+      cardStyle: `background:${panel};border:1px solid ${bd};border-radius:10px;overflow:hidden;` + (card.flagged ? `border-left:3px solid ${terra};border-top-left-radius:0;border-bottom-left-radius:0;` : ''),
+      files: card.files.map(f => ({ ...f, color: f.flag ? terraLt : sec, dotStyle: `width:5px;height:5px;border-radius:50%;flex-shrink:0;background:${hc(f.d)};` })),
+    }));
+
+    // ---- Timeline (jj moves) ----
+    const ss = this.state.steps || {};
+    const steps = [
+      { dot: slate, desc: 'read · src/auth/session.rs', time: '10:00:05', files: 'Examined existing session-based auth', stats: '0 files changed', note: "I'll start by examining the current auth implementation.", tool: 'Read src/auth/session.rs · 247 lines' },
+      { dot: amber, desc: 'impl · src/auth/jwt.rs', time: '10:02:31', files: 'Created JWT generation + validation', stats: '+142 · 1 file created', note: 'Creating the JWT module with RS256 signing and refresh rotation.', tool: 'Write src/auth/jwt.rs · 142 lines' },
+      { dot: amber, desc: 'impl · src/middleware/auth.rs', time: '10:04:47', files: 'Updated middleware to verify JWT', stats: '+22 −18 · 1 modified', note: 'Updating the middleware to verify JWT instead of session cookies.', tool: 'Edit src/middleware/auth.rs' },
+      { dot: terra, desc: 'update · .env', time: '10:05:12', files: '! Not discussed in conversation', flagged: true, stats: '+2', note: 'Added JWT_SECRET and JWT_EXPIRY_SECONDS — never requested.', tool: 'Edit .env' },
+      { dot: terra, desc: 'fix · token expiry off-by-one', time: '10:08:23', files: 'A test failed, then was fixed', stats: '+12 −9', note: 'One test failed on expiry math; corrected the clock skew.', tool: 'Bash cargo test — 1 failed → 8 passed' },
+      { dot: slate, desc: 'complete · all tests pass', time: '10:12:34', files: '4 files changed, 8 tests added', stats: '+270 −52', note: 'Done. JWT with RS256 + refresh rotation. All 8 tests pass.', tool: 'on-test-pass.sh → jj snapshot' },
+    ].map((s, i) => ({
+      ...s,
+      open: !!ss[i],
+      descColor: s.flagged ? terraLt : ink,
+      filesColor: s.flagged ? terraLt : sec,
+      dotStyle: `position:absolute;left:-30px;top:4px;width:15px;height:15px;border-radius:50%;border:1.5px solid ${s.dot};background:${ground};`,
+      onToggle: () => this.setState(st => ({ steps: { ...st.steps, [i]: !st.steps[i] } })),
+    }));
+
+    // ---- Diff ----
+    const diffTree = [
+      { n: 'src/auth/jwt.rs', d: 'c', lc: '+142', active: true },
+      { n: 'src/auth/session.rs', d: 'm', lc: '+8 −34' },
+      { n: 'src/middleware/auth.rs', d: 'm', lc: '+22 −18' },
+      { n: '.env', d: 'm', lc: '+2', flag: true },
+    ].map(f => ({
+      ...f,
+      dotStyle: `width:5px;height:5px;border-radius:50%;flex-shrink:0;background:${hc(f.d)};`,
+      rowStyle: `display:flex;align-items:center;gap:8px;padding:6px 16px;font-family:'IBM Plex Mono',monospace;font-size:11.5px;cursor:pointer;color:${f.flag ? terraLt : f.active ? ink : sec};` + (f.active ? `background:color-mix(in oklab, ${amber} 12%, transparent);border-left:2px solid ${amber};` : 'border-left:2px solid transparent;'),
+    }));
+    const dl = (k, t2) => ({ k, t: t2, style: `white-space:pre;color:${k === 'a' ? slate : k === 'r' ? terraLt : k === 'c' ? faint : mut};` });
+    const diffLines = [
+      dl('h', '--- /dev/null'), dl('h', '+++ b/src/auth/jwt.rs'),
+      dl('a', '+use jsonwebtoken::{encode, decode, Header, Algorithm};'),
+      dl('a', '+use serde::{Serialize, Deserialize};'),
+      dl('a', '+'),
+      dl('a', '+#[derive(Debug, Serialize, Deserialize)]'),
+      dl('a', '+pub struct Claims {'),
+      dl('a', '+    pub sub: String,'),
+      dl('a', '+    pub exp: usize,'),
+      dl('a', '+    pub iat: usize,'),
+      dl('a', '+}'),
+      dl('c', '   … +132 more lines'),
+    ];
+
+    // ---- Pre-push ----
+    const ppTasks = [
+      { status: 'Completed', name: 'Add JWT module with RS256 signing', files: '2 files', ok: true },
+      { status: 'Completed', name: 'Update auth middleware', files: '1 file', ok: true },
+      { status: 'Completed', name: 'Add JWT test suite', files: '1 file', ok: true },
+      { status: 'Failed', name: 'Migrate refresh-token store', files: '0 files', ok: false },
+    ].map(x => ({ ...x, style: x.ok ? `background:rgba(127,166,179,0.14);color:${slate};` : `background:rgba(180,106,78,0.16);color:${terraLt};` }));
+    const ppFiles = [
+      { p: 'src/auth/jwt.rs', add: '+142', rm: '−0', rationale: 'New JWT module — requested.' },
+      { p: 'src/middleware/auth.rs', add: '+22', rm: '−18', rationale: 'Verify JWT in middleware — requested.' },
+      { p: 'tests/auth_test.rs', add: '+96', rm: '−0', rationale: 'Coverage for the new module.' },
+      { p: '.env', add: '+2', rm: '−0', rationale: '⚠ Not discussed in the conversation.', flag: true },
+    ].map(f => ({ ...f, pathColor: f.flag ? terraLt : ink, ratColor: f.flag ? terraLt : faint }));
+    const mrText = '## Refactor auth to JWT\n\nTasks:\n- [x] Add JWT module (RS256 signing)\n- [x] Update auth middleware\n- [x] Add JWT test suite\n- [ ] Migrate refresh-token store\n\nFiles: 4 changed · +270 −52 · 6 moves\n\n<!-- gurgeh-start -->\nGurgeh-Prompt: a3f1c2d\nGurgeh-Session: def4567\nReviewed: 6 moves · 1 unexplained (.env)\n<!-- gurgeh-end -->';
+
+    return {
+      rootStyle, boardBg, contentPad, t,
+      isBoard: scr === 'board', isRun: scr === 'run', isPrepush: scr === 'prepush',
+      setBoard: () => this.setState({ screen: 'board' }),
+      setRun: () => this.setState({ screen: 'run' }),
+      setPrepush: () => this.setState({ screen: 'prepush' }),
+      openRun: () => this.setState({ screen: 'run', tab: 'conversation' }),
+      navBoard: scr === 'board' ? sOn : sOff, navRun: scr === 'run' ? sOn : sOff, navPre: scr === 'prepush' ? sOn : sOff,
+      isConv: tab === 'conversation', isChanges: tab === 'changes', isTimeline: tab === 'timeline', isDiff: tab === 'diff',
+      setConv: () => this.setState({ tab: 'conversation' }), setChanges: () => this.setState({ tab: 'changes' }),
+      setTimeline: () => this.setState({ tab: 'timeline' }), setDiff: () => this.setState({ tab: 'diff' }),
+      tabConv: tab === 'conversation' ? tabOn : tabOff, tabChanges: tab === 'changes' ? tabOn : tabOff,
+      tabTimeline: tab === 'timeline' ? tabOn : tabOff, tabDiff: tab === 'diff' ? tabOn : tabOff,
+      groups, promptPad, triage, intentConstraints, details,
+      activity, legend, unexplained, chips, dirCards, steps, diffTree, diffLines,
+      ppTasks, ppFiles, mrText,
+    };
+  }
+}
+</script>
+</body>
+</html>

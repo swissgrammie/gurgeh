@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gurgeh — Design system hub</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Spectral:wght@300;400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  :root{
+    --accent:#d9a441;
+    --ground:#0a0b0d;
+    --panel:#0c0d10;
+    --ink:#ece7da;
+    --body:#a9a79c;
+    --muted:#86857c;
+    --faint:#6b6a62;
+    --line:rgba(236,231,218,0.08);
+    --line-strong:rgba(236,231,218,0.1);
+    --sans:'IBM Plex Sans',sans-serif;
+    --serif:'Spectral',serif;
+    --mono:'IBM Plex Mono',monospace;
+  }
+  body{
+    min-height:100vh;background:var(--ground);color:var(--ink);
+    font-family:var(--sans);-webkit-font-smoothing:antialiased;
+  }
+  ::selection{background:var(--accent);color:var(--ground)}
+  ::-webkit-scrollbar{width:8px;height:8px}
+  ::-webkit-scrollbar-thumb{background:rgba(236,231,218,0.14);border-radius:4px}
+  @keyframes gpulse{0%,100%{transform:scale(1);opacity:.5}50%{transform:scale(1.9);opacity:0}}
+  a{text-decoration:none}
+
+  .container{max-width:1140px;margin:0 auto;padding-left:32px;padding-right:32px}
+  .mono-label{font-family:var(--mono);font-size:12px;letter-spacing:0.18em;text-transform:uppercase;color:var(--faint)}
+  .section-title{font-family:var(--serif);font-weight:300;font-size:36px;letter-spacing:-0.015em;color:var(--ink)}
+
+  /* ── Nav ── */
+  nav{position:sticky;top:0;z-index:50;backdrop-filter:blur(10px);background:rgba(10,11,13,0.78);border-bottom:1px solid var(--line)}
+  .nav-inner{padding-top:16px;padding-bottom:16px;display:flex;align-items:center;justify-content:space-between}
+  .nav-brand{display:flex;align-items:center;gap:11px}
+  .wordmark{font-family:var(--serif);font-size:18px;font-weight:500;letter-spacing:0.13em;color:var(--ink)}
+  .wordmark .tld{color:var(--muted);font-family:var(--mono);font-size:12px;letter-spacing:0}
+  .nav-context{font-family:var(--mono);font-size:11px;letter-spacing:0.18em;text-transform:uppercase;color:var(--faint);border-left:1px solid rgba(236,231,218,0.14);padding-left:11px;margin-left:3px}
+  .nav-links{display:flex;align-items:center;gap:30px}
+  .nav-links a{font-family:var(--mono);font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:var(--muted)}
+  .nav-links a:hover{color:var(--ink)}
+
+  /* ── Hero ── */
+  .hero{position:relative;overflow:hidden;border-bottom:1px solid var(--line)}
+  .board-bg{
+    position:absolute;inset:0;pointer-events:none;
+    background:radial-gradient(circle at 50% 30%, color-mix(in oklab, var(--accent) 12%, transparent), transparent 56%),
+               radial-gradient(circle, rgba(236,231,218,0.04) 1px, transparent 1.7px) 0 0/30px 30px;
+  }
+  .hero-inner{position:relative;padding-top:96px;padding-bottom:84px}
+  .hero-mark{position:relative;width:74px;height:74px;display:grid;place-items:center;margin-bottom:34px}
+  .hero-mark .ring{position:absolute;inset:0;border:1px solid rgba(236,231,218,0.16);border-radius:50%}
+  .hero-mark .pulse{position:absolute;width:30px;height:30px;border-radius:50%;background:var(--accent);opacity:0.16;animation:gpulse 3.6s ease-out infinite}
+  .hero-mark .point{position:relative;width:11px;height:11px;border-radius:50%;background:var(--accent);box-shadow:0 0 18px 2px color-mix(in oklab, var(--accent) 55%, transparent)}
+  .hero-kicker{font-family:var(--mono);font-size:12.5px;letter-spacing:0.24em;text-transform:uppercase;color:var(--muted);margin-bottom:24px}
+  .hero h1{font-family:var(--serif);font-weight:300;font-size:clamp(40px,6vw,74px);line-height:1.02;letter-spacing:-0.02em;color:var(--ink);max-width:17ch;text-wrap:balance}
+  .hero p{font-size:18px;line-height:1.65;color:var(--body);max-width:62ch;margin-top:28px}
+  .hero p .em{color:var(--ink)}
+  .hero-ctas{display:flex;gap:14px;margin-top:40px;flex-wrap:wrap}
+  .btn-primary{font-size:14px;font-weight:600;color:var(--ground);background:var(--accent);padding:13px 26px;border-radius:4px}
+  .btn-ghost{font-size:14px;font-weight:500;color:var(--ink);border:1px solid rgba(236,231,218,0.22);padding:13px 26px;border-radius:4px}
+
+  /* ── Artifact tiles ── */
+  .artifacts{padding-top:88px;padding-bottom:72px}
+  .artifacts-head{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:38px}
+  .artifacts-hint{font-family:var(--mono);font-size:12px;color:var(--faint)}
+  .tile-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(460px,1fr));gap:18px}
+  .tile{display:block;background:var(--panel);border:1px solid var(--line-strong);border-radius:12px;overflow:hidden;transition:border-color 150ms ease}
+  .tile:hover{border-color:rgba(217,164,65,0.45)}
+  .tile-featured{border-color:rgba(217,164,65,0.3)}
+  .tile-featured:hover{border-color:rgba(217,164,65,0.6)}
+  .tile-preview{position:relative;height:290px;overflow:hidden;background:var(--ground);border-bottom:1px solid var(--line)}
+  .tile-preview iframe{width:1200px;height:760px;border:0;transform:scale(0.46);transform-origin:top left;pointer-events:none;background:var(--ground)}
+  .tile-body{padding:22px 24px}
+  .tile-tag{font-family:var(--mono);font-size:11px;letter-spacing:0.16em;text-transform:uppercase;color:var(--accent);margin-bottom:10px}
+  .tile-title{font-family:var(--serif);font-size:23px;color:var(--ink);margin-bottom:8px}
+  .tile-desc{font-size:14px;line-height:1.55;color:var(--body)}
+  .tile-desc .em{color:var(--ink)}
+  .tile-open{font-family:var(--mono);font-size:12px;color:var(--muted);margin-top:16px}
+
+  /* brand-book static thumb */
+  .brand-thumb{position:relative;height:290px;overflow:hidden;background:var(--ground);border-bottom:1px solid var(--line);padding:30px;display:flex;flex-direction:column;justify-content:center;gap:18px}
+  .brand-thumb-mark{display:flex;align-items:center;gap:14px}
+  .brand-thumb-word{font-family:var(--serif);font-size:30px;font-weight:500;letter-spacing:0.1em;color:var(--ink)}
+  .brand-thumb-strip{display:flex;border-radius:6px;overflow:hidden;border:1px solid var(--line-strong)}
+  .brand-thumb-strip div{flex:1;height:30px}
+  .brand-thumb-type{display:flex;gap:18px;align-items:baseline}
+
+  /* ── System section ── */
+  .system{border-top:1px solid var(--line);background:var(--panel)}
+  .system-inner{padding-top:84px;padding-bottom:84px}
+  .system-sub{font-size:15px;color:var(--muted);margin:8px 0 40px}
+  .grid-frame{background:var(--line);border:1px solid var(--line);display:grid;gap:1px}
+  .swatch-grid{grid-template-columns:repeat(auto-fit,minmax(140px,1fr));margin-bottom:48px}
+  .swatch{background:var(--ground)}
+  .swatch-chip{height:84px}
+  .swatch-meta{padding:13px 14px}
+  .swatch-name{font-family:var(--serif);font-size:15px;color:var(--ink)}
+  .swatch-hex{font-family:var(--mono);font-size:11px;color:var(--muted);margin-top:5px}
+  .swatch-token{font-family:var(--mono);font-size:10.5px;color:var(--accent);margin-top:2px}
+  .group-label{margin-bottom:18px}
+
+  .type-row{background:var(--ground);padding:26px 28px;display:grid;grid-template-columns:96px 1fr;gap:26px;align-items:center}
+  .type-aa{font-size:52px;color:var(--ink);line-height:1}
+  .type-family{font-size:21px;color:var(--ink);margin-bottom:5px}
+  .type-role{font-family:var(--mono);font-size:11.5px;color:var(--muted);margin-bottom:11px}
+  .type-sample{font-size:16px;color:var(--body)}
+
+  /* ── In the code ── */
+  .code-section{padding-top:88px;padding-bottom:96px}
+  .code-intro{font-size:16px;line-height:1.65;color:var(--body);max-width:64ch;margin:8px 0 42px}
+  .code-intro code{font-family:var(--mono);font-size:14px;color:var(--ink)}
+  .map-table{grid-template-columns:1fr;margin-bottom:36px}
+  .map-row{display:grid;grid-template-columns:1.1fr 1.3fr 28px 1.3fr;gap:16px;background:var(--ground);padding:13px 22px;align-items:center}
+  .map-row.head{background:var(--panel);font-family:var(--mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--faint)}
+  .map-role{font-size:14px;color:var(--ink)}
+  .map-from,.map-to{display:flex;align-items:center;gap:9px;font-family:var(--mono);font-size:12.5px}
+  .map-from{color:var(--muted)}
+  .map-to{color:var(--ink)}
+  .map-arrow{font-family:var(--mono);color:var(--faint);text-align:center}
+  .sw{width:14px;height:14px;border-radius:3px;flex-shrink:0;border:1px solid rgba(236,231,218,0.12)}
+
+  .handoff-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}
+  .handoff{display:block;background:var(--panel);border:1px solid var(--line-strong);border-radius:10px;padding:22px 24px;transition:border-color 150ms ease}
+  .handoff:hover{border-color:rgba(217,164,65,0.45)}
+  .handoff-tag{font-family:var(--mono);font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--accent);margin-bottom:10px}
+  .handoff-path{font-family:var(--mono);font-size:14px;color:var(--ink);margin-bottom:7px}
+  .handoff-desc{font-size:13px;line-height:1.5;color:var(--body)}
+
+  /* ── Footer ── */
+  footer{border-top:1px solid var(--line)}
+  .footer-inner{padding-top:38px;padding-bottom:38px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px}
+  .footer-brand{display:flex;align-items:center;gap:10px}
+  .footer-brand .wordmark{font-size:14px;letter-spacing:0.12em}
+  .footer-brand .wordmark .tld{font-size:11px}
+  .footer-tag{font-family:var(--mono);font-size:11.5px;color:var(--faint);letter-spacing:0.04em}
+</style>
+</head>
+<body>
+
+  <!-- NAV -->
+  <nav>
+    <div class="container nav-inner">
+      <div class="nav-brand">
+        <svg width="21" height="21" viewBox="0 0 22 22" fill="none">
+          <circle cx="11" cy="11" r="7" fill="none" stroke="#ece7da" stroke-width="1" opacity="0.5"></circle>
+          <circle cx="11" cy="11" r="2.5" fill="var(--accent)"></circle>
+        </svg>
+        <span class="wordmark">GURGEH<span class="tld">.ai</span></span>
+        <span class="nav-context">Design system</span>
+      </div>
+      <div class="nav-links">
+        <a href="#artifacts">Artifacts</a>
+        <a href="#system">System</a>
+        <a href="#code">In the code</a>
+      </div>
+    </div>
+  </nav>
+
+  <!-- HERO -->
+  <section class="hero">
+    <div class="board-bg"></div>
+    <div class="container hero-inner">
+      <div class="hero-mark">
+        <div class="ring"></div>
+        <div class="pulse"></div>
+        <div class="point"></div>
+      </div>
+      <div class="hero-kicker">Brand · pitch · product — one system</div>
+      <h1>From the pitch to the product, the same board.</h1>
+      <p>The brand defined in the deck and the brand book now drives the shipped product UI. The app no longer looks like a different company than the one in the pitch — amber on near-black, Spectral and IBM Plex, the board motif, the language of <span class="em">moves</span>. This is the bridge between the design documents and the code in the repo.</p>
+      <div class="hero-ctas">
+        <a href="#artifacts" class="btn-primary">Browse the artifacts</a>
+        <a href="Gurgeh%20Product%20UI.dc.html" class="btn-ghost">Open the product →</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- ARTIFACTS -->
+  <section id="artifacts" class="container artifacts">
+    <div class="artifacts-head">
+      <h2 class="section-title">The artifacts</h2>
+      <span class="artifacts-hint">click any tile to open it live</span>
+    </div>
+    <div class="tile-grid">
+
+      <!-- Landing -->
+      <a href="Gurgeh%20Brand.dc.html" class="tile">
+        <div class="tile-preview">
+          <iframe src="Gurgeh%20Brand.dc.html" loading="lazy" title="Landing"></iframe>
+        </div>
+        <div class="tile-body">
+          <div class="tile-tag">Marketing · landing</div>
+          <div class="tile-title">The landing page</div>
+          <p class="tile-desc">Hero, thesis, capabilities, the move-timeline, and the access CTA — "See every move."</p>
+          <div class="tile-open">Open →</div>
+        </div>
+      </a>
+
+      <!-- Brand book (static system thumb) -->
+      <a href="Gurgeh%20Brand.dc.html" class="tile">
+        <div class="brand-thumb">
+          <div class="brand-thumb-mark">
+            <svg width="34" height="34" viewBox="0 0 22 22" fill="none"><circle cx="11" cy="11" r="7" fill="none" stroke="#ece7da" stroke-width="0.8" opacity="0.5"></circle><circle cx="11" cy="11" r="2.6" fill="var(--accent)"></circle></svg>
+            <span class="brand-thumb-word">GURGEH</span>
+          </div>
+          <div class="brand-thumb-strip">
+            <div style="background:#0a0b0d"></div><div style="background:#0c0d10"></div><div style="background:#ece7da"></div><div style="background:#86857c"></div><div style="background:#d9a441"></div><div style="background:#7fa6b3"></div><div style="background:#b46a4e"></div>
+          </div>
+          <div class="brand-thumb-type">
+            <span style="font-family:var(--serif);font-size:26px;font-weight:300;color:#ece7da">Spectral</span>
+            <span style="font-size:17px;color:#a9a79c">IBM Plex Sans</span>
+            <span style="font-family:var(--mono);font-size:14px;color:#d9a441">Plex Mono</span>
+          </div>
+        </div>
+        <div class="tile-body">
+          <div class="tile-tag">Foundations · v1.0</div>
+          <div class="tile-title">The brand book</div>
+          <p class="tile-desc">Mark, color, type, voice &amp; tone. The rules of play — open it and switch to the <span class="em">Brand</span> tab.</p>
+          <div class="tile-open">Open →</div>
+        </div>
+      </a>
+
+      <!-- Pitch deck -->
+      <a href="Gurgeh%20Pitch%20Deck.dc.html" class="tile">
+        <div class="tile-preview">
+          <iframe src="Gurgeh%20Pitch%20Deck.dc.html" loading="lazy" title="Pitch deck"></iframe>
+        </div>
+        <div class="tile-body">
+          <div class="tile-tag">Narrative · 14 slides</div>
+          <div class="tile-title">The pitch deck</div>
+          <p class="tile-desc">Shift → problem → product → defensibility → ask. The flight recorder for AI coding agents.</p>
+          <div class="tile-open">Open →</div>
+        </div>
+      </a>
+
+      <!-- Product UI -->
+      <a href="Gurgeh%20Product%20UI.dc.html" class="tile tile-featured">
+        <div class="tile-preview">
+          <iframe src="Gurgeh%20Product%20UI.dc.html" loading="lazy" title="Product UI"></iframe>
+        </div>
+        <div class="tile-body">
+          <div class="tile-tag">Product · re-skinned · NEW</div>
+          <div class="tile-title">The product UI</div>
+          <p class="tile-desc">The board, run detail (timeline · changes · conversation · diff), and pre-push review — in brand.</p>
+          <div class="tile-open">Open →</div>
+        </div>
+      </a>
+    </div>
+  </section>
+
+  <!-- SYSTEM -->
+  <section id="system" class="system">
+    <div class="container system-inner">
+      <h2 class="section-title">The system, shared by all three</h2>
+      <p class="system-sub">The same tokens render the pitch, the brand book, and the product.</p>
+
+      <div class="mono-label group-label">Color</div>
+      <div class="grid-frame swatch-grid">
+        <div class="swatch">
+          <div class="swatch-chip" style="background:#0a0b0d"></div>
+          <div class="swatch-meta">
+            <div class="swatch-name">Ground</div>
+            <div class="swatch-hex">#0a0b0d</div>
+            <div class="swatch-token">--ground</div>
+          </div>
+        </div>
+        <div class="swatch">
+          <div class="swatch-chip" style="background:#0c0d10"></div>
+          <div class="swatch-meta">
+            <div class="swatch-name">Panel</div>
+            <div class="swatch-hex">#0c0d10</div>
+            <div class="swatch-token">--panel</div>
+          </div>
+        </div>
+        <div class="swatch">
+          <div class="swatch-chip" style="background:#ece7da"></div>
+          <div class="swatch-meta">
+            <div class="swatch-name">Ivory</div>
+            <div class="swatch-hex">#ece7da</div>
+            <div class="swatch-token">--ink</div>
+          </div>
+        </div>
+        <div class="swatch">
+          <div class="swatch-chip" style="background:#86857c"></div>
+          <div class="swatch-meta">
+            <div class="swatch-name">Muted</div>
+            <div class="swatch-hex">#86857c</div>
+            <div class="swatch-token">--muted</div>
+          </div>
+        </div>
+        <div class="swatch">
+          <div class="swatch-chip" style="background:#d9a441"></div>
+          <div class="swatch-meta">
+            <div class="swatch-name">Amber</div>
+            <div class="swatch-hex">#d9a441</div>
+            <div class="swatch-token">--accent</div>
+          </div>
+        </div>
+        <div class="swatch">
+          <div class="swatch-chip" style="background:#7fa6b3"></div>
+          <div class="swatch-meta">
+            <div class="swatch-name">Slate</div>
+            <div class="swatch-hex">#7fa6b3</div>
+            <div class="swatch-token">--counter</div>
+          </div>
+        </div>
+        <div class="swatch">
+          <div class="swatch-chip" style="background:#b46a4e"></div>
+          <div class="swatch-meta">
+            <div class="swatch-name">Terracotta</div>
+            <div class="swatch-hex">#b46a4e</div>
+            <div class="swatch-token">--risk</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="mono-label group-label">Type</div>
+      <div class="grid-frame" style="grid-template-columns:1fr">
+        <div class="type-row">
+          <div class="type-aa" style="font-family:var(--serif);font-weight:300">Aa</div>
+          <div>
+            <div class="type-family" style="font-family:var(--serif)">Spectral</div>
+            <div class="type-role">Display · headlines · brand voice</div>
+            <div class="type-sample" style="font-family:var(--serif)">See every move. Read the whole board.</div>
+          </div>
+        </div>
+        <div class="type-row">
+          <div class="type-aa" style="font-weight:500">Aa</div>
+          <div>
+            <div class="type-family">IBM Plex Sans</div>
+            <div class="type-role">Interface · body · product UI</div>
+            <div class="type-sample">Every agent change, captured as a move.</div>
+          </div>
+        </div>
+        <div class="type-row">
+          <div class="type-aa" style="font-family:var(--mono);font-weight:400">Aa</div>
+          <div>
+            <div class="type-family" style="font-family:var(--mono)">IBM Plex Mono</div>
+            <div class="type-role">Signal · labels · code · metadata</div>
+            <div class="type-sample" style="font-family:var(--mono)">move 0x1f · edit auth.ts · +12 −4</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- IN THE CODE -->
+  <section id="code" class="container code-section">
+    <h2 class="section-title">Tied to the code</h2>
+    <p class="code-intro">The shipped app (<code>crates/gurgeh-app/static/style.css</code>) was indigo on GitHub-grey with system fonts. Here is exactly what the brand changes, token for token — a drop-in rebrand that keeps every selector the app already uses.</p>
+
+    <div class="grid-frame map-table">
+      <div class="map-row head">
+        <span>Role</span><span>Was (shipped)</span><span></span><span>Now (brand)</span>
+      </div>
+      <div class="map-row">
+        <span class="map-role">App background</span>
+        <span class="map-from"><span class="sw" style="background:#0d1117"></span>#0d1117</span>
+        <span class="map-arrow">→</span>
+        <span class="map-to"><span class="sw" style="background:#0a0b0d"></span>Ground #0a0b0d</span>
+      </div>
+      <div class="map-row">
+        <span class="map-role">Primary accent</span>
+        <span class="map-from"><span class="sw" style="background:#6d8ff8"></span>Indigo #6d8ff8</span>
+        <span class="map-arrow">→</span>
+        <span class="map-to"><span class="sw" style="background:#d9a441"></span>Amber #d9a441</span>
+      </div>
+      <div class="map-row">
+        <span class="map-role">Snapshot marker</span>
+        <span class="map-from"><span class="sw" style="background:#8b5cf6"></span>Purple #8b5cf6</span>
+        <span class="map-arrow">→</span>
+        <span class="map-to"><span class="sw" style="background:#d9a441"></span>Amber #d9a441</span>
+      </div>
+      <div class="map-row">
+        <span class="map-role">Commit marker</span>
+        <span class="map-from"><span class="sw" style="background:#f0883e"></span>Orange #f0883e</span>
+        <span class="map-arrow">→</span>
+        <span class="map-to"><span class="sw" style="background:#ece7da"></span>Ivory #ece7da</span>
+      </div>
+      <div class="map-row">
+        <span class="map-role">Added · passing</span>
+        <span class="map-from"><span class="sw" style="background:#3fb950"></span>Green #3fb950</span>
+        <span class="map-arrow">→</span>
+        <span class="map-to"><span class="sw" style="background:#7fa6b3"></span>Slate #7fa6b3</span>
+      </div>
+      <div class="map-row">
+        <span class="map-role">Risk · removed</span>
+        <span class="map-from"><span class="sw" style="background:#f85149"></span>Red #f85149</span>
+        <span class="map-arrow">→</span>
+        <span class="map-to"><span class="sw" style="background:#b46a4e"></span>Terracotta #b46a4e</span>
+      </div>
+      <div class="map-row">
+        <span class="map-role">UI · body type</span>
+        <span class="map-from">system-ui stack</span>
+        <span class="map-arrow">→</span>
+        <span class="map-to">IBM Plex Sans</span>
+      </div>
+      <div class="map-row">
+        <span class="map-role">Display type</span>
+        <span class="map-from">— (none)</span>
+        <span class="map-arrow">→</span>
+        <span class="map-to">Spectral</span>
+      </div>
+      <div class="map-row">
+        <span class="map-role">Mono · metadata</span>
+        <span class="map-from">ui-monospace</span>
+        <span class="map-arrow">→</span>
+        <span class="map-to">IBM Plex Mono</span>
+      </div>
+    </div>
+
+    <div class="handoff-grid">
+      <a href="code/style.gurgeh.css" class="handoff">
+        <div class="handoff-tag">Drop-in CSS</div>
+        <div class="handoff-path">code/style.gurgeh.css</div>
+        <p class="handoff-desc">The real stylesheet, rebranded. Replaces static/style.css verbatim.</p>
+      </a>
+      <a href="code/BRAND-MAPPING.md" class="handoff">
+        <div class="handoff-tag">Handoff notes</div>
+        <div class="handoff-path">code/BRAND-MAPPING.md</div>
+        <p class="handoff-desc">Every change, the font &lt;link&gt;, and the optional "moves" copy edits.</p>
+      </a>
+      <a href="Gurgeh%20Product%20UI.dc.html" class="handoff">
+        <div class="handoff-tag">Live reference</div>
+        <div class="handoff-path">Gurgeh Product UI</div>
+        <p class="handoff-desc">Every shipped screen, in brand — what the CSS produces.</p>
+      </a>
+    </div>
+  </section>
+
+  <!-- FOOTER -->
+  <footer>
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <svg width="17" height="17" viewBox="0 0 22 22" fill="none"><circle cx="11" cy="11" r="7" fill="none" stroke="#ece7da" stroke-width="1" opacity="0.45"></circle><circle cx="11" cy="11" r="2.5" fill="var(--accent)"></circle></svg>
+        <span class="wordmark">GURGEH<span class="tld">.ai</span></span>
+      </div>
+      <div class="footer-tag">Design system · tied to the product · See every move.</div>
+    </div>
+  </footer>
+
+</body>
+</html>
