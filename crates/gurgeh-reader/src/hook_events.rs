@@ -271,7 +271,7 @@ impl Matcher {
                     .and_then(Value::as_str)
                     .map(str::to_string);
 
-                let command_idx = if tc.tool_name == "Bash" && command.is_some() {
+                let command_idx = if is_bash(&tc.tool_name) && command.is_some() {
                     let positional = next_positional_cmd;
                     next_positional_cmd += 1;
                     match tc
@@ -330,17 +330,35 @@ impl Matcher {
             // hook named a call this transcript doesn't have.
             return None;
         }
-        // Pass 2: (tool_name [, command], occurrence-order).
+        // Pass 2: (tool_name, command-text, occurrence-order) — the full
+        // design key. Command-text equality is strict in both directions: a
+        // Bash event whose payload lost tool_input has no command key and
+        // must stay unmatched rather than attach to an arbitrary command.
+        // (Tools without a command input have None on both sides.)
         let wanted_tool = payload_tool_name(payload)?;
         let wanted_command = payload_command(payload);
         let flat = self.entries.iter().enumerate().position(|(i, entry)| {
             !self.used[i]
-                && entry.1 == wanted_tool
-                && (wanted_command.is_none() || entry.2.as_deref() == wanted_command)
+                && tool_names_match(&entry.1, wanted_tool)
+                && entry.2.as_deref() == wanted_command
         })?;
         self.used[flat] = true;
         Some(self.entries[flat].0)
     }
+}
+
+/// Mirror of `extract_command`'s tool-name predicate (jsonl.rs): the parser
+/// emits `CommandExecution`s for exactly these two spellings, so positional
+/// command pairing must count exactly the same calls.
+fn is_bash(tool_name: &str) -> bool {
+    tool_name == "Bash" || tool_name == "bash"
+}
+
+/// Tool names match exactly, except the two accepted Bash spellings are one
+/// equivalence class (the transcript may record either; hook payloads carry
+/// the canonical name).
+fn tool_names_match(a: &str, b: &str) -> bool {
+    a == b || (is_bash(a) && is_bash(b))
 }
 
 /// "PostToolUse", "post-tool-use", "post_tool_use" → "posttooluse".
@@ -878,6 +896,113 @@ mod tests {
             "observed exit code from the failure event lands on the FIRST command"
         );
         assert_eq!(session.commands[1].exit_code, Some(0));
+    }
+
+    // ── lowercase "bash" — the parser accepts both spellings ────────
+    // extract_command (jsonl.rs) emits CommandExecutions for tool_name
+    // "Bash" AND "bash"; the matcher's positional pairing must mirror that
+    // predicate or a lowercase call desyncs the index and its observed
+    // facts land on the wrong command (or nowhere).
+
+    #[test]
+    fn lowercase_bash_calls_pair_positionally_and_receive_observed_facts() {
+        // Transcript: lowercase "bash" call first, canonical "Bash" second,
+        // identical command text — commands[0] belongs to the lowercase call.
+        let mut session = session_with(
+            vec![
+                bash_command("cargo test", None, None),
+                bash_command("cargo test", None, None),
+            ],
+            vec![
+                {
+                    let mut c = bash_call("cargo test", None);
+                    c.tool_name = "bash".to_string();
+                    c
+                },
+                bash_call("cargo test", None),
+            ],
+        );
+        let spool = spool_of(vec![
+            post_tool_use(serde_json::json!({
+                "tool_name": "bash",
+                "tool_input": {"command": "cargo test"},
+                "tool_output": {"exit_code": 7}
+            })),
+            post_tool_use(serde_json::json!({
+                "tool_name": "Bash",
+                "tool_input": {"command": "cargo test"},
+                "tool_output": {"exit_code": 0}
+            })),
+        ]);
+
+        let report = merge_hook_events(&mut session, &spool);
+
+        assert_eq!(report.matched, 2);
+        assert_eq!(
+            session.commands[0].exit_code,
+            Some(7),
+            "lowercase call's command gets ITS observed code"
+        );
+        assert_eq!(session.commands[1].exit_code, Some(0));
+    }
+
+    #[test]
+    fn bash_spellings_are_equivalent_in_fallback_tool_name_matching() {
+        // Payload says canonical "Bash"; transcript recorded lowercase "bash".
+        let mut session = session_with(
+            vec![bash_command("make", None, None)],
+            vec![{
+                let mut c = bash_call("make", None);
+                c.tool_name = "bash".to_string();
+                c
+            }],
+        );
+        let spool = spool_of(vec![post_tool_use(serde_json::json!({
+            "tool_name": "Bash",
+            "tool_input": {"command": "make"},
+            "tool_output": {"exit_code": 3}
+        }))]);
+
+        let report = merge_hook_events(&mut session, &spool);
+
+        assert_eq!(report.matched, 1);
+        assert_eq!(session.commands[0].exit_code, Some(3));
+        assert_eq!(
+            session.commands[0].exit_code_source,
+            Some(ExitCodeSource::Observed)
+        );
+    }
+
+    // ── degraded payloads must not attach to arbitrary commands ─────
+
+    #[test]
+    fn bash_event_without_tool_input_is_unmatched_not_arbitrarily_attached() {
+        // Design: the fallback key is (tool_name, command-text, order). A
+        // Bash event whose payload lost tool_input has no command-text key —
+        // it must count as unmatched, not attach its exit code to whichever
+        // Bash command happens to be first.
+        let mut session = session_with(
+            vec![bash_command("cargo test", Some(0), None)],
+            vec![bash_call("cargo test", None)],
+        );
+        let spool = spool_of(vec![post_tool_use(serde_json::json!({
+            "tool_name": "Bash",
+            "tool_output": {"exit_code": 9}
+        }))]);
+
+        let report = merge_hook_events(&mut session, &spool);
+
+        assert_eq!(report.matched, 0);
+        assert_eq!(report.unmatched, 1);
+        assert_eq!(
+            session.commands[0].exit_code,
+            Some(0),
+            "no arbitrary attachment"
+        );
+        assert_eq!(
+            session.commands[0].exit_code_source,
+            Some(ExitCodeSource::Inferred)
+        );
     }
 
     // ── outcome is re-derived by the merge itself ───────────────────
