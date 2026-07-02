@@ -1,0 +1,55 @@
+name: Canary
+
+# Weekly live-fire test against the LATEST Claude Code release: run a real
+# headless session in a scratch project with gurgeh hooks installed, then
+# assert transcript parsing + hook-event capture + observed-exit-code merge
+# end-to-end (scripts/canary.sh). This is the tripwire for the undocumented
+# transcript format and the hooks contract — NOT part of PR CI.
+
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Mondays 06:00 UTC
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  canary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build gurgeh
+        run: cargo build -p gurgeh --release
+
+      - name: Install latest Claude Code
+        run: |
+          curl -fsSL https://claude.ai/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Log Claude Code version
+        run: claude --version
+
+      - name: Run canary
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CANARY_HOME: ${{ runner.temp }}/gurgeh-canary
+        run: ./scripts/canary.sh
+
+      - name: Upload evidence (transcript + spool + errors.log)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: canary-evidence
+          include-hidden-files: true
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/gurgeh-canary/.claude/projects/
+            ${{ runner.temp }}/gurgeh-canary/.gurgeh/events/
+            ${{ runner.temp }}/gurgeh-canary/claude-output.txt
