@@ -27,8 +27,17 @@ use serde_json::Value;
 /// Max bytes kept for each of `tool_output.stdout` / `tool_output.stderr`.
 pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 
+/// Max bytes read from stdin per hook invocation (10MB). Beyond this the
+/// payload is dropped and the drop is logged — never buffered unbounded.
+pub const MAX_STDIN_BYTES: usize = 10 * 1024 * 1024;
+
 /// Spool file for events whose session identity could not be determined.
 pub const ORPHAN_FILE_NAME: &str = "_orphan.jsonl";
+
+/// Best-effort diagnostics log inside the events dir. The ONLY place
+/// hook-handler failures are reported (stdout/stderr and exit codes are
+/// off-limits on hook paths).
+pub const ERRORS_LOG_FILE_NAME: &str = "errors.log";
 
 /// Errors from spool writes. Callers on hook-handler paths must map these to
 /// errors.log lines and still exit 0 (Task 3) — never propagate to stdout.
@@ -38,6 +47,10 @@ pub enum HookError {
     InvalidPayload(#[from] serde_json::Error),
     #[error("spool io error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("stdin payload too large ({size}+ bytes, max 10485760) — dropped")]
+    PayloadTooLarge { size: usize },
+    #[error("stdin not valid UTF-8: {0}")]
+    InvalidUtf8(#[from] std::str::Utf8Error),
 }
 
 /// Appends enveloped hook events to per-session JSONL spool files.
@@ -83,6 +96,59 @@ impl SpoolWriter {
         file.write_all(line.as_bytes())?;
         Ok(path)
     }
+}
+
+/// Handle one `gurgeh hook-handler <event>` invocation: read the payload
+/// from `stdin` (capped at [`MAX_STDIN_BYTES`]), spool it, and return the
+/// process exit code — which is ALWAYS 0.
+///
+/// The observational contract (design §Principles): Claude Code interprets
+/// hook stdout and treats nonzero exits as hook failures, so this function
+/// never writes to stdout and never returns nonzero. Every failure becomes
+/// a best-effort line in `<events_dir>/errors.log` and nothing else.
+pub fn run_hook_handler(hook_event: &str, stdin: impl std::io::Read, spool: &SpoolWriter) -> i32 {
+    if let Err(err) = spool_from_reader(hook_event, stdin, spool) {
+        log_error_best_effort(spool.events_dir(), hook_event, &err);
+    }
+    0
+}
+
+/// The fallible interior of [`run_hook_handler`]: read stdin to EOF (capped),
+/// append to the spool.
+fn spool_from_reader(
+    hook_event: &str,
+    stdin: impl std::io::Read,
+    spool: &SpoolWriter,
+) -> Result<(), HookError> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    // Read one byte past the cap so an at-cap payload is distinguishable
+    // from an over-cap one without unbounded buffering.
+    stdin
+        .take(MAX_STDIN_BYTES as u64 + 1)
+        .read_to_end(&mut buf)?;
+    if buf.len() > MAX_STDIN_BYTES {
+        return Err(HookError::PayloadTooLarge { size: buf.len() });
+    }
+    let raw = std::str::from_utf8(&buf)?;
+    spool.append_event(hook_event, raw)?;
+    Ok(())
+}
+
+/// Append `<RFC3339> <event> <error>` to `<events_dir>/errors.log`. Best
+/// effort: if even this fails (e.g. unwritable dir), the error is swallowed —
+/// diagnostics must never take down a hook.
+fn log_error_best_effort(events_dir: &Path, hook_event: &str, err: &HookError) {
+    let attempt = || -> std::io::Result<()> {
+        std::fs::create_dir_all(events_dir)?;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(events_dir.join(ERRORS_LOG_FILE_NAME))?;
+        let line = format!("{} {} {}\n", Utc::now().to_rfc3339(), hook_event, err);
+        file.write_all(line.as_bytes())
+    };
+    let _ = attempt();
 }
 
 /// Spool file name for this payload, keyed by the store's UUIDv5 session id
@@ -131,6 +197,7 @@ fn truncate_tool_output(payload: &mut Value) {
 mod tests {
     use super::*;
     use gurgeh_schema::Session;
+    use std::io::Cursor;
     use tempfile::TempDir;
 
     fn writer() -> (TempDir, SpoolWriter) {
@@ -282,6 +349,135 @@ mod tests {
             .unwrap();
 
         assert!(dir.exists());
+    }
+
+    // ── run_hook_handler: the observational contract (Task 3) ──────────
+    //
+    // The handler NEVER returns nonzero and NEVER writes to stdout —
+    // Claude Code interprets both. Every test below asserts exit code 0;
+    // the stdout half is asserted end-to-end in tests/hook_handler_bin.rs.
+
+    fn errors_log(w: &SpoolWriter) -> PathBuf {
+        w.events_dir().join(ERRORS_LOG_FILE_NAME)
+    }
+
+    #[test]
+    fn handler_valid_payload_spools_and_returns_zero() {
+        let (_tmp, w) = writer();
+        let payload = r#"{"session_id":"abc","cwd":"/p","hook_event_name":"PostToolUse"}"#;
+
+        let code = run_hook_handler("post-tool-use", Cursor::new(payload), &w);
+
+        assert_eq!(code, 0);
+        let expected = Session::new("abc".to_string(), "/p".to_string()).id;
+        let spool_path = w.events_dir().join(format!("{expected}.jsonl"));
+        assert!(spool_path.exists(), "payload must be spooled");
+        let envelope: Value = serde_json::from_str(&read_lines(&spool_path)[0]).unwrap();
+        assert_eq!(envelope["hook_event"], "post-tool-use");
+        assert!(!errors_log(&w).exists(), "no errors.log on the happy path");
+    }
+
+    #[test]
+    fn handler_garbage_stdin_returns_zero_and_logs_error() {
+        let (_tmp, w) = writer();
+
+        let code = run_hook_handler("post-tool-use", Cursor::new("not json {"), &w);
+
+        assert_eq!(code, 0, "garbage stdin must NOT fail the hook");
+        let log = std::fs::read_to_string(errors_log(&w)).unwrap();
+        let line = log.lines().next().expect("one errors.log line");
+        // Line shape: `<RFC3339> <event> <error>`
+        let ts = line.split_whitespace().next().unwrap();
+        chrono::DateTime::parse_from_rfc3339(ts).expect("errors.log line starts with RFC3339");
+        assert!(line.contains("post-tool-use"), "line names the event");
+        // Nothing spooled: only errors.log in the events dir.
+        let spooled: Vec<_> = std::fs::read_dir(w.events_dir())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("jsonl"))
+            .collect();
+        assert!(spooled.is_empty(), "garbage payload must not be spooled");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn handler_unwritable_dir_returns_zero_errors_log_best_effort() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = TempDir::new().unwrap();
+        let locked = tmp.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // events_dir cannot be created — spool write AND errors.log both fail.
+        let w = SpoolWriter::new(locked.join("events"));
+
+        let code = run_hook_handler(
+            "post-tool-use",
+            Cursor::new(r#"{"session_id":"a","cwd":"/p"}"#),
+            &w,
+        );
+
+        assert_eq!(code, 0, "handler NEVER returns nonzero, even on io errors");
+        // Restore permissions so TempDir cleanup succeeds.
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn handler_oversized_stdin_dropped_logged_returns_zero() {
+        let (_tmp, w) = writer();
+        let big = "x".repeat(MAX_STDIN_BYTES + 1);
+
+        let code = run_hook_handler("post-tool-use", Cursor::new(big), &w);
+
+        assert_eq!(code, 0);
+        let log = std::fs::read_to_string(errors_log(&w)).unwrap();
+        assert!(
+            log.contains("too large"),
+            "oversized payload is logged: {log}"
+        );
+        let spooled: Vec<_> = std::fs::read_dir(w.events_dir())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("jsonl"))
+            .collect();
+        assert!(
+            spooled.is_empty(),
+            "oversized payload is dropped, not spooled"
+        );
+    }
+
+    #[test]
+    fn handler_stdin_read_error_returns_zero_and_logs() {
+        struct FailingReader;
+        impl std::io::Read for FailingReader {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("boom"))
+            }
+        }
+        let (_tmp, w) = writer();
+
+        let code = run_hook_handler("session-start", FailingReader, &w);
+
+        assert_eq!(code, 0);
+        let log = std::fs::read_to_string(errors_log(&w)).unwrap();
+        assert!(log.contains("boom"));
+        assert!(log.contains("session-start"));
+    }
+
+    #[test]
+    fn handler_stop_event_just_spools_for_now() {
+        // Task 6 wires single-session ingest into `stop`; until then it
+        // spools exactly like any other event.
+        let (_tmp, w) = writer();
+        let payload = r#"{"session_id":"abc","cwd":"/p","stop_hook_active":false}"#;
+
+        let code = run_hook_handler("stop", Cursor::new(payload), &w);
+
+        assert_eq!(code, 0);
+        let expected = Session::new("abc".to_string(), "/p".to_string()).id;
+        let spool_path = w.events_dir().join(format!("{expected}.jsonl"));
+        let envelope: Value = serde_json::from_str(&read_lines(&spool_path)[0]).unwrap();
+        assert_eq!(envelope["hook_event"], "stop");
+        assert_eq!(envelope["payload"]["stop_hook_active"], false);
     }
 
     #[test]

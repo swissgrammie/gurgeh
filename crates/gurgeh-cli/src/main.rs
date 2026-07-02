@@ -99,6 +99,12 @@ enum Commands {
     },
     /// Re-insert Gurgeh markers into a PR/MR description that has lost them (recovery command)
     MrInit,
+    /// Receive one Claude Code hook payload on stdin and spool it (internal; wired by `gurgeh hooks install`)
+    #[command(hide = true)]
+    HookHandler {
+        /// Hook event name in kebab-case (e.g. post-tool-use, stop)
+        event: String,
+    },
     /// Print version info
     Version,
 }
@@ -131,6 +137,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Commands::Review { port, all, no_open } => cmd_review(port, all, no_open),
         Commands::MrUpdate { status, retry } => cmd_mr_update(status, retry),
         Commands::MrInit => cmd_mr_init(),
+        // Observational hook path: always exits 0, never reaches the
+        // generic error handler in main() (which would exit 1).
+        Commands::HookHandler { event } => std::process::exit(cmd_hook_handler(&event)),
         Commands::Version => {
             println!("gurgeh {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -208,6 +217,21 @@ fn extract_cwd_from_dir(dir: &Path) -> Option<String> {
 }
 
 // ─── Commands ───────────────────────────────────────────────
+
+/// `gurgeh hook-handler <event>`: strictly observational. Reads the hook
+/// payload from stdin, spools it under `~/.gurgeh/events/`, and returns the
+/// exit code — always 0 (see `hooks::run_hook_handler` for the contract).
+/// Never writes to stdout: Claude Code interprets hook stdout.
+fn cmd_hook_handler(event: &str) -> i32 {
+    let Ok(home) = std::env::var("HOME") else {
+        // No home dir → nowhere to spool OR log. Still observational: the
+        // hook must not fail the session over gurgeh's problem.
+        return 0;
+    };
+    let events_dir = PathBuf::from(home).join(".gurgeh").join("events");
+    let spool = gurgeh_cli::hooks::SpoolWriter::new(events_dir);
+    gurgeh_cli::hooks::run_hook_handler(event, std::io::stdin().lock(), &spool)
+}
 
 fn cmd_ingest(all: bool) -> Result<(), Box<dyn std::error::Error>> {
     let store = open_store()?;
