@@ -1,8 +1,18 @@
 [package]
-name = "gurgeh-cli"
+# Package is named `gurgeh` so cargo-dist names the app + installer `gurgeh`
+# (gurgeh-installer.sh, gurgeh-<triple>.tar.xz). The lib target keeps the
+# historical `gurgeh_cli` crate name so internal `use gurgeh_cli::` paths
+# don't churn.
+name = "gurgeh"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Gurgeh: prompt-centric review dashboard for Claude Code sessions"
+
+[lib]
+name = "gurgeh_cli"
+path = "src/lib.rs"
 
 [[bin]]
 name = "gurgeh"

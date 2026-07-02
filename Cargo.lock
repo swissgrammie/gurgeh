@@ -516,11 +516,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gurgeh-app"
-version = "0.1.0"
-
-[[package]]
-name = "gurgeh-cli"
+name = "gurgeh"
 version = "0.1.0"
 dependencies = [
  "axum",
@@ -542,6 +538,10 @@ dependencies = [
  "uuid",
  "wiremock",
 ]
+
+[[package]]
+name = "gurgeh-app"
+version = "0.1.0"
 
 [[package]]
 name = "gurgeh-reader"

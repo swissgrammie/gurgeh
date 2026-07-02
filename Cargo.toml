@@ -22,3 +22,8 @@ uuid = { version = "1", features = ["v4", "v5", "serde"] }
 thiserror = "2"
 rusqlite = { version = "0.32", features = ["bundled"] }
 globset = "0.4"
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"
