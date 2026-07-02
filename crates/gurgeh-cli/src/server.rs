@@ -47,7 +47,19 @@ pub async fn run_server(
     auth_token: String,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let layout = StorageLayout::default_location().ok_or("Could not determine home directory")?;
-    let store = LocalStore::open(layout.root())?;
+    run_server_at_root(addr, project_scope, auth_token, layout.root()).await
+}
+
+/// Serve the dashboard over a store rooted at an explicit directory instead
+/// of the default `~/.gurgeh`. Used by `gurgeh demo`, whose isolated store
+/// lives under `~/.gurgeh/demo`.
+pub async fn run_server_at_root(
+    addr: &str,
+    project_scope: Option<String>,
+    auth_token: String,
+    store_root: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let store = LocalStore::open(store_root)?;
 
     let state = Arc::new(AppState {
         store: Mutex::new(store),

@@ -5,6 +5,7 @@
 //! `gurgeh commit` without spawning the full CLI process.
 
 pub mod commit;
+pub mod demo;
 pub mod forge;
 pub mod github;
 pub mod gitlab;

@@ -62,6 +62,15 @@ enum Commands {
         #[arg(long)]
         no_open: bool,
     },
+    /// Explore Gurgeh on bundled sample sessions — no Claude Code history needed
+    Demo {
+        /// Port to listen on (default avoids colliding with `gurgeh serve`)
+        #[arg(long, default_value = "3456")]
+        port: u16,
+        /// Don't open browser automatically
+        #[arg(long)]
+        no_open: bool,
+    },
     /// Promote jj snapshots to a git commit
     Commit {
         /// Prompt UUID to commit
@@ -151,6 +160,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             message,
         } => commit::cmd_commit(&prompt, per_task, message.as_deref()),
         Commands::Serve { port, all, no_open } => cmd_serve(port, all, no_open),
+        Commands::Demo { port, no_open } => cmd_demo(port, no_open),
         Commands::Review { port, all, no_open } => cmd_review(port, all, no_open),
         Commands::MrUpdate { status, retry } => cmd_mr_update(status, retry),
         Commands::MrInit => cmd_mr_init(),
@@ -692,6 +702,87 @@ fn cmd_serve(port: u16, all: bool, no_open: bool) -> Result<(), Box<dyn std::err
         }
 
         server::run_server(&addr, project_path, token).await
+    })
+}
+
+/// `gurgeh demo`: ingest the bundled sample sessions into the ISOLATED demo
+/// store (`~/.gurgeh/demo` — never the real store) and serve the normal
+/// dashboard over it. Works on a machine with no Claude Code history and no
+/// pre-existing `~/.gurgeh`.
+fn cmd_demo(port: u16, no_open: bool) -> Result<(), Box<dyn std::error::Error>> {
+    use gurgeh_cli::demo;
+
+    let layout = gurgeh_storage::StorageLayout::default_location().ok_or(
+        "Could not determine your home directory (the HOME environment variable is unset), \
+         so there is nowhere to put the demo data. \
+         Fix: set HOME to your home directory and re-run `gurgeh demo`.",
+    )?;
+    let demo_root = demo::demo_root(layout.root());
+
+    let report = demo::prepare_demo_store(&demo_root).map_err(|e| {
+        format!(
+            "Could not prepare the demo data under {}: {}. \
+             The demo store is isolated from your real Gurgeh data, so it is safe to reset. \
+             Fix: check the directory is writable, or delete it and re-run `gurgeh demo`.",
+            demo_root.display(),
+            e
+        )
+    })?;
+
+    println!(
+        "Demo data ready ({} sessions → {} runs, {} prompts; isolated store: {}).",
+        report.sessions,
+        report.runs,
+        report.prompts,
+        demo_root.display()
+    );
+
+    let addr = format!("127.0.0.1:{}", port);
+    // Probe the port before printing a URL or opening a browser, so a busy
+    // port fails with a fix instead of a bare bind error.
+    match std::net::TcpListener::bind(&addr) {
+        Ok(probe) => drop(probe),
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            return Err(format!(
+                "Port {port} is already in use: another program (perhaps a running \
+                 `gurgeh serve` or an earlier `gurgeh demo`) is listening on {addr}. \
+                 Fix: stop that process, or pick a free port with \
+                 `gurgeh demo --port {}`.",
+                port.saturating_add(1)
+            )
+            .into());
+        }
+        Err(e) => {
+            return Err(format!(
+                "Could not listen on {addr}: {e}. \
+                 Fix: pick another port with `gurgeh demo --port <p>`."
+            )
+            .into());
+        }
+    }
+
+    let rt = tokio::runtime::Runtime::new()?;
+    rt.block_on(async {
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let url = format!("http://{}/?token={}", addr, token);
+
+        println!("\nGurgeh demo dashboard: {}", url);
+        println!(
+            "Start with the \"webhook signature verification\" prompt — the agent reported \
+             \"12 passed\", but the hooks observed pytest exit 1 (TestFailure, observed)."
+        );
+
+        if !no_open {
+            let _ = open_browser(&url);
+        }
+
+        server::run_server_at_root(
+            &addr,
+            Some(demo::DEMO_PROJECT_PATH.to_string()),
+            token,
+            &demo_root,
+        )
+        .await
     })
 }
 
