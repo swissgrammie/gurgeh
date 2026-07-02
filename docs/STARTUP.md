@@ -6,7 +6,7 @@ Get Gurgeh installed and configured on a developer workstation in about 10 minut
 
 | Prerequisite | Why | How to verify |
 |---|---|---|
-| Rust 1.70+ | Gurgeh is a Cargo workspace; you build the binary locally | `rustc --version` |
+| Rust 1.70+ (only for Option B, build from source) | Gurgeh is a Cargo workspace; skip this if you use the prebuilt-binary installer | `rustc --version` |
 | `git` 2.30+ | Gurgeh reads git history and parses commit trailers | `git --version` |
 | `jj` (optional but recommended) | jj snapshot history is the per-task substrate Gurgeh correlates | `jj --version` |
 | Claude Code or another agent that writes JSONL session logs | The data Gurgeh ingests | Check that `~/.claude/projects/` exists |
@@ -16,7 +16,19 @@ Gurgeh supports **both GitHub (Pull Requests) and GitLab (Merge Requests).** The
 
 If `jj` isn't installed, Gurgeh still works — it just won't have snapshot-level detail in the conversation view. Snapshots come from jj hooks (`on-stop.sh`, `on-test-pass.sh`); without them, you only see git commits.
 
-## Step 1 — Build and install Gurgeh
+## Step 1 — Install Gurgeh
+
+### Option A — Prebuilt binary (preferred)
+
+```bash
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/swissgrammie/gurgeh/releases/latest/download/gurgeh-installer.sh | sh
+```
+
+The installer detects your platform (macOS arm64/x86_64, Linux x86_64/aarch64), downloads the matching release binary, and puts `gurgeh` on your `PATH`.
+
+> **Private-repo caveat (Phase 0):** The repo is private during Phase 0 — this URL requires collaborator access (`gh auth`) until the public launch. Design partners: ask for access or grab a binary directly from a maintainer.
+
+### Option B — From source (works today for anyone with repo access)
 
 ```bash
 git clone https://github.com/swissgrammie/gurgeh.git
@@ -24,7 +36,9 @@ cd gurgeh
 cargo install --path crates/gurgeh-cli
 ```
 
-The binary lands at `~/.cargo/bin/gurgeh` (the package is named `gurgeh-cli`, but its `[[bin]]` target is `gurgeh`). If `~/.cargo/bin` isn't in your `PATH`, add it. Verify:
+The binary lands at `~/.cargo/bin/gurgeh` (the package is named `gurgeh-cli`, but its `[[bin]]` target is `gurgeh`). If `~/.cargo/bin` isn't in your `PATH`, add it.
+
+### Verify (either option)
 
 ```bash
 gurgeh --version
