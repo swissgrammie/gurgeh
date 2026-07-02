@@ -19,7 +19,7 @@ If `jj` isn't installed, Gurgeh still works — it just won't have snapshot-leve
 ## Step 1 — Build and install Gurgeh
 
 ```bash
-git clone https://github.com/swissgrammie/chronicle.git gurgeh
+git clone https://github.com/swissgrammie/gurgeh.git
 cd gurgeh
 cargo install --path crates/gurgeh-cli
 ```
