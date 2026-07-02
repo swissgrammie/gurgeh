@@ -1,0 +1,323 @@
+//! Hook event spool writer.
+//!
+//! `gurgeh hook-handler <event>` (Task 3) receives raw Claude Code hook
+//! payloads on stdin and appends them — verbatim, enveloped — to a per-session
+//! JSONL spool at `~/.gurgeh/events/<uuidv5-session-id>.jsonl`. The spool is
+//! the observed-execution record that ingest later merges with the transcript
+//! (design: docs/plans/2026-07-02-hooks-capture-spike-design.md).
+//!
+//! Invariants:
+//! - Spool file is keyed by the SAME UUIDv5 derivation the store uses
+//!   (`session:{project}:{source_session_id}`, project = payload `cwd`
+//!   verbatim, exactly how ingest derives it) so spool and store keys align.
+//! - Events with a missing/unparseable `session_id` or `cwd` go to
+//!   `_orphan.jsonl` — never dropped.
+//! - `tool_output.stdout`/`stderr` are capped at 64KB each at capture time,
+//!   with a `<key>_truncated: true` sibling marker.
+//! - One event = one `\n`-terminated line, written with a single `write_all`
+//!   on an `O_APPEND` handle so concurrent writers interleave whole lines.
+
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use chrono::Utc;
+use serde_json::Value;
+
+/// Max bytes kept for each of `tool_output.stdout` / `tool_output.stderr`.
+pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+
+/// Spool file for events whose session identity could not be determined.
+pub const ORPHAN_FILE_NAME: &str = "_orphan.jsonl";
+
+/// Errors from spool writes. Callers on hook-handler paths must map these to
+/// errors.log lines and still exit 0 (Task 3) — never propagate to stdout.
+#[derive(Debug, thiserror::Error)]
+pub enum HookError {
+    #[error("invalid payload JSON: {0}")]
+    InvalidPayload(#[from] serde_json::Error),
+    #[error("spool io error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Appends enveloped hook events to per-session JSONL spool files.
+pub struct SpoolWriter {
+    events_dir: PathBuf,
+}
+
+impl SpoolWriter {
+    /// A writer rooted at `events_dir` (injectable for tests; production uses
+    /// `~/.gurgeh/events`). The directory is created on first append.
+    pub fn new(events_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            events_dir: events_dir.into(),
+        }
+    }
+
+    /// The directory this writer spools into.
+    pub fn events_dir(&self) -> &Path {
+        &self.events_dir
+    }
+
+    /// Parse `raw_payload`, envelope it, and append one line to the
+    /// session's spool file. Returns the path written to.
+    pub fn append_event(&self, hook_event: &str, raw_payload: &str) -> Result<PathBuf, HookError> {
+        let mut payload: Value = serde_json::from_str(raw_payload)?;
+        truncate_tool_output(&mut payload);
+
+        let file_name = session_file_name(&payload).unwrap_or_else(|| ORPHAN_FILE_NAME.to_string());
+
+        let envelope = serde_json::json!({
+            "received_at": Utc::now().to_rfc3339(),
+            "hook_event": hook_event,
+            "payload": payload,
+        });
+        let mut line = serde_json::to_string(&envelope)?;
+        line.push('\n');
+
+        std::fs::create_dir_all(&self.events_dir)?;
+        let path = self.events_dir.join(file_name);
+        let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+        // Single write_all on an O_APPEND handle: concurrent writers
+        // interleave whole lines, never partial ones.
+        file.write_all(line.as_bytes())?;
+        Ok(path)
+    }
+}
+
+/// Spool file name for this payload, keyed by the store's UUIDv5 session id
+/// (`session:{project}:{source_session_id}`, project = `cwd` verbatim — the
+/// same string ingest uses as `project_path`). `None` when identity can't be
+/// determined (caller routes to the orphan file).
+fn session_file_name(payload: &Value) -> Option<String> {
+    let session_id = payload.get("session_id")?.as_str()?;
+    let cwd = payload.get("cwd")?.as_str()?;
+    // Reuse the schema's derivation rather than re-deriving the namespaced
+    // UUIDv5 here — guarantees spool and store keys can never drift.
+    let id = gurgeh_schema::Session::new(session_id.to_string(), cwd.to_string()).id;
+    Some(format!("{id}.jsonl"))
+}
+
+/// Cap `tool_output.stdout` / `tool_output.stderr` at [`MAX_OUTPUT_BYTES`]
+/// each, truncating on a char boundary and setting a `<key>_truncated: true`
+/// sibling. Full text lives in the transcript; the spool's job is exit codes
+/// and timing (also the capture-time-redaction posture).
+fn truncate_tool_output(payload: &mut Value) {
+    let Some(tool_output) = payload
+        .get_mut("tool_output")
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    for key in ["stdout", "stderr"] {
+        let truncated = match tool_output.get_mut(key) {
+            Some(Value::String(s)) if s.len() > MAX_OUTPUT_BYTES => {
+                let mut end = MAX_OUTPUT_BYTES;
+                while !s.is_char_boundary(end) {
+                    end -= 1;
+                }
+                s.truncate(end);
+                true
+            }
+            _ => false,
+        };
+        if truncated {
+            tool_output.insert(format!("{key}_truncated"), Value::Bool(true));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gurgeh_schema::Session;
+    use tempfile::TempDir;
+
+    fn writer() -> (TempDir, SpoolWriter) {
+        let tmp = TempDir::new().unwrap();
+        let w = SpoolWriter::new(tmp.path().join("events"));
+        (tmp, w)
+    }
+
+    fn read_lines(path: &Path) -> Vec<String> {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn append_writes_to_uuidv5_session_file() {
+        let (_tmp, w) = writer();
+        let payload =
+            r#"{"session_id":"abc-123","cwd":"/Users/me/proj","hook_event_name":"PostToolUse"}"#;
+
+        let path = w.append_event("post-tool-use", payload).unwrap();
+
+        // Same derivation the store uses: session:{project}:{source_session_id}
+        // with project = the payload's cwd verbatim (how ingest derives it).
+        let expected = Session::new("abc-123".to_string(), "/Users/me/proj".to_string()).id;
+        assert_eq!(
+            path.file_name().unwrap().to_str().unwrap(),
+            format!("{expected}.jsonl")
+        );
+        assert!(path.exists(), "spool file must exist after append");
+    }
+
+    #[test]
+    fn envelope_shape_and_newline_terminated() {
+        let (_tmp, w) = writer();
+        let payload = r#"{"session_id":"abc","cwd":"/p","tool_name":"Bash"}"#;
+
+        let path = w.append_event("post-tool-use", payload).unwrap();
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.ends_with('\n'), "line must be \\n-terminated");
+        assert_eq!(raw.matches('\n').count(), 1, "exactly one line");
+
+        let envelope: Value = serde_json::from_str(raw.trim_end()).unwrap();
+        // received_at is RFC3339
+        let ts = envelope["received_at"].as_str().unwrap();
+        chrono::DateTime::parse_from_rfc3339(ts).expect("received_at must parse as RFC3339");
+        assert_eq!(envelope["hook_event"], "post-tool-use");
+        // payload is the verbatim parsed value
+        let expected: Value = serde_json::from_str(payload).unwrap();
+        assert_eq!(envelope["payload"], expected);
+    }
+
+    #[test]
+    fn missing_session_id_goes_to_orphan() {
+        let (_tmp, w) = writer();
+        let payload = r#"{"cwd":"/p","hook_event_name":"SessionStart"}"#;
+
+        let path = w.append_event("session-start", payload).unwrap();
+
+        assert_eq!(
+            path.file_name().unwrap().to_str().unwrap(),
+            ORPHAN_FILE_NAME
+        );
+        let envelope: Value = serde_json::from_str(read_lines(&path)[0].as_str()).unwrap();
+        assert_eq!(envelope["payload"]["cwd"], "/p");
+    }
+
+    #[test]
+    fn non_string_session_id_or_missing_cwd_goes_to_orphan() {
+        let (_tmp, w) = writer();
+
+        // session_id present but not a string
+        let p1 = w
+            .append_event("post-tool-use", r#"{"session_id":42,"cwd":"/p"}"#)
+            .unwrap();
+        assert_eq!(p1.file_name().unwrap().to_str().unwrap(), ORPHAN_FILE_NAME);
+
+        // cwd missing → cannot derive project → orphan, not a guess
+        let p2 = w
+            .append_event("post-tool-use", r#"{"session_id":"abc"}"#)
+            .unwrap();
+        assert_eq!(p2.file_name().unwrap().to_str().unwrap(), ORPHAN_FILE_NAME);
+
+        assert_eq!(read_lines(&p2).len(), 2, "both orphan events kept");
+    }
+
+    #[test]
+    fn unparseable_payload_is_error() {
+        let (_tmp, w) = writer();
+        let err = w.append_event("post-tool-use", "not json {").unwrap_err();
+        assert!(matches!(err, HookError::InvalidPayload(_)));
+    }
+
+    #[test]
+    fn truncates_large_stdout_on_char_boundary() {
+        let (_tmp, w) = writer();
+        // 3-byte char so the 64KiB limit (65536, ≡ 1 mod 3) lands mid-char.
+        let big: String = "€".repeat(35_000); // 105_000 bytes > 100KB
+        let payload = serde_json::json!({
+            "session_id": "abc",
+            "cwd": "/p",
+            "tool_output": { "stdout": big, "exit_code": 0 }
+        })
+        .to_string();
+
+        let path = w.append_event("post-tool-use", &payload).unwrap();
+
+        let envelope: Value = serde_json::from_str(read_lines(&path)[0].as_str()).unwrap();
+        let out = &envelope["payload"]["tool_output"];
+        let stored = out["stdout"].as_str().unwrap();
+        assert!(stored.len() <= MAX_OUTPUT_BYTES, "stdout capped at 64KiB");
+        assert!(!stored.is_empty());
+        assert!(stored.chars().all(|c| c == '€'), "no mangled tail char");
+        assert_eq!(out["stdout_truncated"], true);
+        assert_eq!(out["exit_code"], 0, "siblings untouched");
+    }
+
+    #[test]
+    fn truncates_large_stderr_and_leaves_small_stdout_alone() {
+        let (_tmp, w) = writer();
+        let payload = serde_json::json!({
+            "session_id": "abc",
+            "cwd": "/p",
+            "tool_output": { "stdout": "small", "stderr": "x".repeat(100 * 1024) }
+        })
+        .to_string();
+
+        let path = w.append_event("post-tool-use", &payload).unwrap();
+
+        let envelope: Value = serde_json::from_str(read_lines(&path)[0].as_str()).unwrap();
+        let out = &envelope["payload"]["tool_output"];
+        assert_eq!(out["stdout"], "small");
+        assert!(out.get("stdout_truncated").is_none(), "no spurious marker");
+        assert_eq!(out["stderr"].as_str().unwrap().len(), MAX_OUTPUT_BYTES);
+        assert_eq!(out["stderr_truncated"], true);
+    }
+
+    #[test]
+    fn creates_events_dir_on_demand() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("does").join("not").join("exist");
+        let w = SpoolWriter::new(&dir);
+        assert!(!dir.exists());
+
+        w.append_event("session-start", r#"{"session_id":"a","cwd":"/p"}"#)
+            .unwrap();
+
+        assert!(dir.exists());
+    }
+
+    #[test]
+    fn concurrent_appends_produce_intact_lines() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("events");
+        const THREADS: usize = 8;
+        const EVENTS_PER_THREAD: usize = 50;
+
+        std::thread::scope(|scope| {
+            for t in 0..THREADS {
+                let dir = dir.clone();
+                scope.spawn(move || {
+                    let w = SpoolWriter::new(dir);
+                    for i in 0..EVENTS_PER_THREAD {
+                        let payload = serde_json::json!({
+                            "session_id": "shared-session",
+                            "cwd": "/p",
+                            "thread": t,
+                            "seq": i,
+                            "filler": "y".repeat(512),
+                        })
+                        .to_string();
+                        w.append_event("post-tool-use", &payload).unwrap();
+                    }
+                });
+            }
+        });
+
+        let expected = Session::new("shared-session".to_string(), "/p".to_string()).id;
+        let path = dir.join(format!("{expected}.jsonl"));
+        let lines = read_lines(&path);
+        assert_eq!(lines.len(), THREADS * EVENTS_PER_THREAD);
+        for line in &lines {
+            let v: Value = serde_json::from_str(line).expect("every line parses intact");
+            assert_eq!(v["payload"]["session_id"], "shared-session");
+        }
+    }
+}
