@@ -420,10 +420,9 @@ fn cmd_show(id_str: &str) -> Result<(), Box<dyn std::error::Error>> {
         if !sessions.is_empty() {
             println!("\nSessions:");
             for (i, s) in sessions.iter().enumerate() {
-                let idx_label = if s.ralph_iteration_index.is_some() {
-                    format!("#{}", s.ralph_iteration_index.unwrap())
-                } else {
-                    format!("#{}", i)
+                let idx_label = match s.ralph_iteration_index {
+                    Some(idx) => format!("#{}", idx),
+                    None => format!("#{}", i),
                 };
                 println!(
                     "  {} {} {:?} — {} files, {} msgs",
