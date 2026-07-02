@@ -331,6 +331,7 @@ fn assemble_session(
                         input: clean_input.clone(),
                         result: result.clone(),
                         duration_ms: tc.duration_ms,
+                        failed: tc.failed,
                     };
 
                     // Extract file accesses
@@ -482,6 +483,7 @@ fn extract_message_content(message: Option<&Value>, _record_type: &str) -> (Stri
                             input,
                             result: None,
                             duration_ms: None,
+                            failed: None,
                         });
                     }
                     Some("tool_result") => {
@@ -719,6 +721,7 @@ fn extract_command(
         stderr: None,
         timestamp,
         duration_ms: None,
+        exit_code_source: None,
     })
 }
 
@@ -1327,6 +1330,7 @@ mod tests {
             stderr: None,
             timestamp: Utc::now(),
             duration_ms: None,
+            exit_code_source: None,
         }];
         assert_eq!(derive_session_outcome(&commands), SessionOutcome::Success);
 
@@ -1338,6 +1342,7 @@ mod tests {
             stderr: None,
             timestamp: Utc::now(),
             duration_ms: None,
+            exit_code_source: None,
         }];
         assert_eq!(
             derive_session_outcome(&commands),
@@ -1352,6 +1357,7 @@ mod tests {
             stderr: None,
             timestamp: Utc::now(),
             duration_ms: None,
+            exit_code_source: None,
         }];
         assert_eq!(
             derive_session_outcome(&commands),
@@ -1369,6 +1375,7 @@ mod tests {
             stderr: None,
             timestamp: Utc::now(),
             duration_ms: None,
+            exit_code_source: None,
         }];
         assert_eq!(
             derive_session_outcome(&commands),
@@ -1577,6 +1584,7 @@ THIS IS NOT JSON
             input: serde_json::json!({"file_path": ".env", "old_string": "A=1", "new_string": "A=2"}),
             result: Some("File .env updated successfully".to_string()),
             duration_ms: None,
+            failed: None,
         };
         let mut s = session_with_change("Refactor auth to JWT, use RS256", vec![edit_call], ".env");
         mark_discussed_files(&mut s);
@@ -1602,6 +1610,7 @@ THIS IS NOT JSON
             input: serde_json::json!({"file_path": "src/config.rs"}),
             result: Some("(file contents)".to_string()),
             duration_ms: None,
+            failed: None,
         };
         let mut s = session_with_change("Fix startup", vec![read_call], "src/config.rs");
         mark_discussed_files(&mut s);

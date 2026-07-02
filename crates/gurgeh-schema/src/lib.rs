@@ -300,6 +300,10 @@ pub struct ToolCall {
     pub input: serde_json::Value,
     pub result: Option<String>,
     pub duration_ms: Option<u64>,
+    /// Set to `Some(true)` when a PostToolUseFailure hook event matched this call.
+    /// `None` = no failure information (pre-hooks data or no event captured).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -367,6 +371,20 @@ pub struct CommandExecution {
     pub stderr: Option<String>,
     pub timestamp: DateTime<Utc>,
     pub duration_ms: Option<u64>,
+    /// How `exit_code` was determined. `None` = legacy data predating attribution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code_source: Option<ExitCodeSource>,
+}
+
+/// Provenance of a `CommandExecution::exit_code` value.
+///
+/// `Inferred` = parsed/guessed from transcript text; `Observed` = reported by a
+/// Claude Code hook event (authoritative — observed overwrites inferred on merge).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ExitCodeSource {
+    Inferred,
+    Observed,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -753,6 +771,7 @@ mod tests {
             stderr: None,
             timestamp: now,
             duration_ms: Some(1500),
+            exit_code_source: None,
         }];
         session.outcome = SessionOutcome::Success;
         session.token_usage = Some(TokenUsage {
@@ -765,6 +784,111 @@ mod tests {
 
     fn make_minimal_run() -> Run {
         Run::new(RunType::Interactive, "/home/user/project".to_string())
+    }
+
+    #[test]
+    fn test_command_execution_exit_code_source_round_trips() {
+        let cmd = CommandExecution {
+            command: "cargo test".to_string(),
+            exit_code: Some(1),
+            stdout: None,
+            stderr: Some("test failed".to_string()),
+            timestamp: Utc::now(),
+            duration_ms: Some(42),
+            exit_code_source: Some(ExitCodeSource::Observed),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: CommandExecution = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.exit_code_source, Some(ExitCodeSource::Observed));
+        assert_eq!(back.exit_code, Some(1));
+
+        let inferred = CommandExecution {
+            exit_code_source: Some(ExitCodeSource::Inferred),
+            ..cmd
+        };
+        let json = serde_json::to_string(&inferred).unwrap();
+        let back: CommandExecution = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.exit_code_source, Some(ExitCodeSource::Inferred));
+    }
+
+    #[test]
+    fn test_command_execution_none_exit_code_source_omitted_from_json() {
+        let cmd = CommandExecution {
+            command: "ls".to_string(),
+            exit_code: Some(0),
+            stdout: None,
+            stderr: None,
+            timestamp: Utc::now(),
+            duration_ms: None,
+            exit_code_source: None,
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        assert!(
+            !json.contains("exit_code_source"),
+            "None must be skipped when serializing, got: {json}"
+        );
+    }
+
+    #[test]
+    fn test_command_execution_deserializes_legacy_json_without_exit_code_source() {
+        // Pre-existing stored JSON has no exit_code_source field — must load as None.
+        let legacy = r#"{
+            "command": "cargo build",
+            "exit_code": 0,
+            "stdout": "ok",
+            "stderr": null,
+            "timestamp": "2026-01-15T10:30:00Z",
+            "duration_ms": 900
+        }"#;
+        let cmd: CommandExecution = serde_json::from_str(legacy).unwrap();
+        assert_eq!(cmd.exit_code_source, None);
+        assert_eq!(cmd.command, "cargo build");
+        assert_eq!(cmd.exit_code, Some(0));
+    }
+
+    #[test]
+    fn test_tool_call_failed_round_trips() {
+        let call = ToolCall {
+            tool_name: "Bash".to_string(),
+            input: serde_json::json!({"command": "false"}),
+            result: None,
+            duration_ms: Some(10),
+            failed: Some(true),
+        };
+        let json = serde_json::to_string(&call).unwrap();
+        let back: ToolCall = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.failed, Some(true));
+        assert_eq!(back.tool_name, "Bash");
+    }
+
+    #[test]
+    fn test_tool_call_none_failed_omitted_from_json() {
+        let call = ToolCall {
+            tool_name: "Read".to_string(),
+            input: serde_json::json!({"file_path": "/tmp/x"}),
+            result: Some("contents".to_string()),
+            duration_ms: None,
+            failed: None,
+        };
+        let json = serde_json::to_string(&call).unwrap();
+        assert!(
+            !json.contains("failed"),
+            "None must be skipped when serializing, got: {json}"
+        );
+    }
+
+    #[test]
+    fn test_tool_call_deserializes_legacy_json_without_failed() {
+        // Pre-existing stored JSON has no failed field — must load as None.
+        let legacy = r#"{
+            "tool_name": "Bash",
+            "input": {"command": "echo hi"},
+            "result": "hi",
+            "duration_ms": 5
+        }"#;
+        let call: ToolCall = serde_json::from_str(legacy).unwrap();
+        assert_eq!(call.failed, None);
+        assert_eq!(call.tool_name, "Bash");
     }
 
     #[test]

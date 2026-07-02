@@ -396,6 +396,7 @@ mod tests {
             stderr: None,
             timestamp: started_at + Duration::minutes(2),
             duration_ms: None,
+            exit_code_source: None,
         });
         s.outcome = SessionOutcome::Success;
         s

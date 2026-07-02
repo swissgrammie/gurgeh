@@ -391,6 +391,7 @@ mod tests {
             stderr: None,
             timestamp: started_at + Duration::minutes(2),
             duration_ms: None,
+            exit_code_source: None,
         });
         s.outcome = SessionOutcome::Success;
         s
@@ -593,6 +594,7 @@ mod tests {
             stderr: None,
             timestamp: Utc::now(),
             duration_ms: None,
+            exit_code_source: None,
         });
         s2.commands.push(CommandExecution {
             command: "cargo test".to_string(),
@@ -601,6 +603,7 @@ mod tests {
             stderr: None,
             timestamp: Utc::now(),
             duration_ms: None,
+            exit_code_source: None,
         });
 
         let refs: Vec<&Session> = vec![&s1, &s2];
