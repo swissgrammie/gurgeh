@@ -105,12 +105,7 @@ pub fn cmd_commit(
     if !commit_output.status.success() {
         let stderr = String::from_utf8_lossy(&commit_output.stderr);
         let stdout = String::from_utf8_lossy(&commit_output.stdout);
-        return Err(format!(
-            "git commit failed:\n{}\n{}",
-            stdout.trim(),
-            stderr.trim()
-        )
-        .into());
+        return Err(format!("git commit failed:\n{}\n{}", stdout.trim(), stderr.trim()).into());
     }
 
     // Get the commit SHA
@@ -123,7 +118,9 @@ pub fn cmd_commit(
         return Err("Failed to get commit SHA via git rev-parse HEAD".into());
     }
 
-    let sha = String::from_utf8_lossy(&sha_output.stdout).trim().to_string();
+    let sha = String::from_utf8_lossy(&sha_output.stdout)
+        .trim()
+        .to_string();
 
     // 8. Update the prompt's git_commit field in storage
     prompt.git_commit = Some(GitCommitRef {
@@ -160,24 +157,15 @@ pub fn perform_per_task_commits(
     repo_path: &str,
 ) -> Result<Vec<GitCommitRef>, Box<dyn std::error::Error>> {
     if prompt.tasks.is_empty() {
-        return Err(
-            "Prompt has no tasks; cannot use --per-task. Run without --per-task.".into(),
-        );
+        return Err("Prompt has no tasks; cannot use --per-task. Run without --per-task.".into());
     }
 
     // Fail-with-error on overlapping files (AM-04 decision in eng review).
-    let overlaps =
-        gurgeh_reader::detect_task_file_overlaps(&prompt.tasks, &prompt.jj_snapshots);
+    let overlaps = gurgeh_reader::detect_task_file_overlaps(&prompt.tasks, &prompt.jj_snapshots);
     if !overlaps.is_empty() {
         let lines: Vec<String> = overlaps
             .iter()
-            .map(|o| {
-                format!(
-                    "  - {} claimed by {} tasks",
-                    o.path,
-                    o.task_ids.len()
-                )
-            })
+            .map(|o| format!("  - {} claimed by {} tasks", o.path, o.task_ids.len()))
             .collect();
         return Err(format!(
             "Cannot use --per-task: the following file(s) are claimed by multiple tasks:\n{}\n\nRe-run `gurgeh commit` without --per-task, or have the agent split the work so tasks do not share files.",
@@ -242,9 +230,7 @@ pub fn perform_per_task_commits(
             .current_dir(repo_path)
             .status()?;
         if !add_status.success() {
-            return Err(
-                format!("git add failed for task {}", task.name).into(),
-            );
+            return Err(format!("git add failed for task {}", task.name).into());
         }
 
         // Per-task commit message with Gurgeh-Task trailer.
@@ -403,12 +389,7 @@ mod tests {
     fn read_log_messages(repo: &Path, count: usize) -> Vec<String> {
         // %B = full message body, separated by NUL for safe parsing.
         let output = Command::new("git")
-            .args(&[
-                "log",
-                "-z",
-                &format!("-{}", count),
-                "--format=%B",
-            ])
+            .args(["log", "-z", &format!("-{}", count), "--format=%B"])
             .current_dir(repo)
             .output()
             .expect("git log");
@@ -450,10 +431,15 @@ mod tests {
             snap("s3", &["third.rs"]),
         ];
 
-        let commits = perform_per_task_commits(&prompt, path_str)
-            .expect("per-task commits should succeed");
+        let commits =
+            perform_per_task_commits(&prompt, path_str).expect("per-task commits should succeed");
 
-        assert_eq!(commits.len(), 3, "expected 3 commits, got {}", commits.len());
+        assert_eq!(
+            commits.len(),
+            3,
+            "expected 3 commits, got {}",
+            commits.len()
+        );
     }
 
     /// AM-03 #2: Each commit has the correct Gurgeh-Task trailer.
@@ -553,18 +539,15 @@ mod tests {
         write_file(path, "shared.rs", "shared\n");
 
         let mut prompt = make_prompt(path_str);
-        prompt.tasks = vec![
-            task("task a", 1000, "s-a"),
-            task("task b", 2000, "s-b"),
-        ];
+        prompt.tasks = vec![task("task a", 1000, "s-a"), task("task b", 2000, "s-b")];
         // Both tasks claim the same file via their snapshots.
-        prompt.jj_snapshots = vec![
-            snap("s-a", &["shared.rs"]),
-            snap("s-b", &["shared.rs"]),
-        ];
+        prompt.jj_snapshots = vec![snap("s-a", &["shared.rs"]), snap("s-b", &["shared.rs"])];
 
         let result = perform_per_task_commits(&prompt, path_str);
-        assert!(result.is_err(), "overlap must fail-with-error, not silently succeed");
+        assert!(
+            result.is_err(),
+            "overlap must fail-with-error, not silently succeed"
+        );
 
         let err_msg = result.unwrap_err().to_string();
         assert!(

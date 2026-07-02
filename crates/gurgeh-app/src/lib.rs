@@ -47,9 +47,9 @@ mod tests {
 
     #[test]
     fn test_time_ago_hours_with_minutes() {
-        assert_eq!(time_ago(3600), "1h ago");         // exactly 1h, 0m
-        assert_eq!(time_ago(3660), "1h 1m ago");      // 1h 1m
-        assert_eq!(time_ago(7200), "2h ago");          // exactly 2h
+        assert_eq!(time_ago(3600), "1h ago"); // exactly 1h, 0m
+        assert_eq!(time_ago(3660), "1h 1m ago"); // 1h 1m
+        assert_eq!(time_ago(7200), "2h ago"); // exactly 2h
         assert_eq!(time_ago(7200 + 44 * 60), "2h 44m ago"); // 2h 44m
     }
 
@@ -79,8 +79,14 @@ mod tests {
     #[test]
     fn test_app_js_contains_matching_time_ago_logic() {
         // Verify the frontend timeAgo function includes hours+minutes format
-        assert!(APP_JS.contains("${h}h ${m}m ago"), "app.js should format hours with minutes");
-        assert!(APP_JS.contains("${h}h ago"), "app.js should handle exact hours");
+        assert!(
+            APP_JS.contains("${h}h ${m}m ago"),
+            "app.js should format hours with minutes"
+        );
+        assert!(
+            APP_JS.contains("${h}h ago"),
+            "app.js should handle exact hours"
+        );
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -143,11 +149,22 @@ mod tests {
         // ReviewCurrentResponse / ReviewPrompt / ReviewTask / ReviewFile
         // in gurgeh-schema. If the schema renames a field, both the
         // schema and these tests fail in lockstep — that is the point.
-        assert!(APP_JS.contains("user_message"), "app.js should render ReviewPrompt.user_message");
-        assert!(APP_JS.contains("proposed_mr_description"),
-            "app.js should render ReviewCurrentResponse.proposed_mr_description");
-        assert!(APP_JS.contains("lines_added"), "app.js should render ReviewFile.lines_added");
-        assert!(APP_JS.contains("lines_removed"), "app.js should render ReviewFile.lines_removed");
+        assert!(
+            APP_JS.contains("user_message"),
+            "app.js should render ReviewPrompt.user_message"
+        );
+        assert!(
+            APP_JS.contains("proposed_mr_description"),
+            "app.js should render ReviewCurrentResponse.proposed_mr_description"
+        );
+        assert!(
+            APP_JS.contains("lines_added"),
+            "app.js should render ReviewFile.lines_added"
+        );
+        assert!(
+            APP_JS.contains("lines_removed"),
+            "app.js should render ReviewFile.lines_removed"
+        );
     }
 
     #[test]
@@ -155,12 +172,26 @@ mod tests {
         // TaskStatus enum from gurgeh-schema has 5 variants:
         // pending / in_progress / completed / failed / unknown.
         // The UI must surface human-readable labels for each.
-        assert!(APP_JS.contains("Completed"), "app.js should label completed tasks");
-        assert!(APP_JS.contains("In Progress") || APP_JS.contains("in_progress"),
-            "app.js should label in-progress tasks");
-        assert!(APP_JS.contains("Pending"), "app.js should label pending tasks");
-        assert!(APP_JS.contains("Failed"), "app.js should label failed tasks");
-        assert!(APP_JS.contains("Unknown"), "app.js should label unknown tasks");
+        assert!(
+            APP_JS.contains("Completed"),
+            "app.js should label completed tasks"
+        );
+        assert!(
+            APP_JS.contains("In Progress") || APP_JS.contains("in_progress"),
+            "app.js should label in-progress tasks"
+        );
+        assert!(
+            APP_JS.contains("Pending"),
+            "app.js should label pending tasks"
+        );
+        assert!(
+            APP_JS.contains("Failed"),
+            "app.js should label failed tasks"
+        );
+        assert!(
+            APP_JS.contains("Unknown"),
+            "app.js should label unknown tasks"
+        );
     }
 
     #[test]
@@ -168,22 +199,32 @@ mod tests {
         // Two buttons per the design doc: "Mark understood" (no-op
         // placeholder for the wedge) and "Run gurgeh commit" (shows
         // a copyable command sequence — no in-browser action).
-        assert!(APP_JS.contains("Mark understood"),
-            "app.js should have a 'Mark understood' button");
-        assert!(APP_JS.contains("Run gurgeh commit"),
-            "app.js should have a 'Run gurgeh commit' button");
+        assert!(
+            APP_JS.contains("Mark understood"),
+            "app.js should have a 'Mark understood' button"
+        );
+        assert!(
+            APP_JS.contains("Run gurgeh commit"),
+            "app.js should have a 'Run gurgeh commit' button"
+        );
     }
 
     #[test]
     fn test_app_js_shows_copyable_commit_commands() {
         // The "Run gurgeh commit" button must surface the literal
         // commands the engineer copies into their terminal.
-        assert!(APP_JS.contains("gurgeh commit"),
-            "app.js should show the `gurgeh commit` command literal");
-        assert!(APP_JS.contains("--per-task"),
-            "app.js should show the --per-task flag for per-task commits");
-        assert!(APP_JS.contains("gurgeh mr-update") || APP_JS.contains("mr-update"),
-            "app.js should show the `gurgeh mr-update` follow-up command");
+        assert!(
+            APP_JS.contains("gurgeh commit"),
+            "app.js should show the `gurgeh commit` command literal"
+        );
+        assert!(
+            APP_JS.contains("--per-task"),
+            "app.js should show the --per-task flag for per-task commits"
+        );
+        assert!(
+            APP_JS.contains("gurgeh mr-update") || APP_JS.contains("mr-update"),
+            "app.js should show the `gurgeh mr-update` follow-up command"
+        );
     }
 
     #[test]
@@ -204,14 +245,22 @@ mod tests {
     fn test_app_js_dashboard_routes_still_intact() {
         // Regression guard: review-mode work must not break the existing
         // dashboard. Mirror of test_app_js_contains_matching_time_ago_logic.
-        assert!(APP_JS.contains("route('/'"),
-            "dashboard root route still registered");
-        assert!(APP_JS.contains("/prompts/:id"),
-            "prompt detail route still registered");
-        assert!(APP_JS.contains("showDashboard"),
-            "showDashboard renderer still defined");
-        assert!(APP_JS.contains("showConversation"),
-            "showConversation renderer still defined");
+        assert!(
+            APP_JS.contains("route('/'"),
+            "dashboard root route still registered"
+        );
+        assert!(
+            APP_JS.contains("/prompts/:id"),
+            "prompt detail route still registered"
+        );
+        assert!(
+            APP_JS.contains("showDashboard"),
+            "showDashboard renderer still defined"
+        );
+        assert!(
+            APP_JS.contains("showConversation"),
+            "showConversation renderer still defined"
+        );
     }
 
     #[test]
@@ -219,10 +268,14 @@ mod tests {
         // Review mode reuses the existing INDEX_HTML; the SPA shell does
         // not need a separate template. Pin the existing structure so
         // we notice if review work accidentally modifies the shell.
-        assert!(INDEX_HTML.contains(r#"id="main-content""#),
-            "main-content container still present");
-        assert!(INDEX_HTML.contains(r#"src="/static/app.js""#),
-            "app.js script tag still wired");
+        assert!(
+            INDEX_HTML.contains(r#"id="main-content""#),
+            "main-content container still present"
+        );
+        assert!(
+            INDEX_HTML.contains(r#"src="/static/app.js""#),
+            "app.js script tag still wired"
+        );
     }
 
     #[test]
@@ -230,11 +283,17 @@ mod tests {
         // CSS must define the review-mode container and the per-element
         // visual classes the JS adds (file-diff added/removed colors,
         // task-status indicators).
-        assert!(STYLE_CSS.contains(".review-mode"),
-            "style.css should style the .review-mode container");
-        assert!(STYLE_CSS.contains(".review-file-added") || STYLE_CSS.contains(".lines-added"),
-            "style.css should color lines added (green)");
-        assert!(STYLE_CSS.contains(".review-file-removed") || STYLE_CSS.contains(".lines-removed"),
-            "style.css should color lines removed (red)");
+        assert!(
+            STYLE_CSS.contains(".review-mode"),
+            "style.css should style the .review-mode container"
+        );
+        assert!(
+            STYLE_CSS.contains(".review-file-added") || STYLE_CSS.contains(".lines-added"),
+            "style.css should color lines added (green)"
+        );
+        assert!(
+            STYLE_CSS.contains(".review-file-removed") || STYLE_CSS.contains(".lines-removed"),
+            "style.css should color lines removed (red)"
+        );
     }
 }

@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use gurgeh_schema::{
     AggregateFileChange, ChangeType, MessageRole, Run, RunOutcome, RunStats, RunTeamInfo, RunType,
-    Session, SessionOutcome, TeammateInfo, TeamRole,
+    Session, SessionOutcome, TeamRole, TeammateInfo,
 };
 
 /// Group a list of Sessions into Runs.
@@ -85,9 +85,7 @@ fn detect_ralph_runs(sessions: &mut [Session]) -> Vec<Run> {
         let prev = &sessions[prev_idx];
         let curr = &sessions[idx];
 
-        let gap = curr
-            .started_at
-            .signed_duration_since(prev.ended_at);
+        let gap = curr.started_at.signed_duration_since(prev.ended_at);
 
         let same_prompt = get_first_user_text(prev) == get_first_user_text(curr);
 
@@ -129,15 +127,9 @@ fn finalize_ralph_run(group_indices: &mut [usize], sessions: &mut [Session]) -> 
         sessions[session_idx].ralph_iteration_index = Some(iteration_idx as u32);
     }
 
-    let session_ids: Vec<Uuid> = group_indices
-        .iter()
-        .map(|&i| sessions[i].id)
-        .collect();
+    let session_ids: Vec<Uuid> = group_indices.iter().map(|&i| sessions[i].id).collect();
 
-    let session_refs: Vec<&Session> = group_indices
-        .iter()
-        .map(|&i| &sessions[i])
-        .collect();
+    let session_refs: Vec<&Session> = group_indices.iter().map(|&i| &sessions[i]).collect();
 
     populate_run(&mut run, &session_ids, &session_refs);
     run
@@ -330,15 +322,17 @@ fn compute_aggregate_files(sessions: &[&Session]) -> Vec<AggregateFileChange> {
     for (session_idx, session) in sessions.iter().enumerate() {
         let _ = session_idx;
         for fc in &session.files_changed {
-            let entry = map.entry(fc.path.clone()).or_insert_with(|| AggregateFileChange {
-                path: fc.path.clone(),
-                change_type: fc.change_type.clone(),
-                touch_count: 0,
-                session_ids: Vec::new(),
-                total_lines_added: 0,
-                total_lines_removed: 0,
-                discussed_in_conversation: None,
-            });
+            let entry = map
+                .entry(fc.path.clone())
+                .or_insert_with(|| AggregateFileChange {
+                    path: fc.path.clone(),
+                    change_type: fc.change_type.clone(),
+                    touch_count: 0,
+                    session_ids: Vec::new(),
+                    total_lines_added: 0,
+                    total_lines_removed: 0,
+                    discussed_in_conversation: None,
+                });
 
             entry.touch_count += 1;
             entry.session_ids.push(session.id);
@@ -452,10 +446,7 @@ mod tests {
 
         // First batch: 3 sessions, 5 min apart
         for i in 0..3 {
-            sessions.push(make_ralph_session(
-                base + Duration::minutes(i * 5),
-                prompt,
-            ));
+            sessions.push(make_ralph_session(base + Duration::minutes(i * 5), prompt));
         }
 
         // Gap of 3 hours
@@ -538,7 +529,7 @@ mod tests {
 
     #[test]
     fn test_run_outcome_all_failed() {
-        let sessions = vec![
+        let sessions = [
             make_simple_session(SessionOutcome::TestFailure),
             make_simple_session(SessionOutcome::BuildFailure),
         ];
@@ -733,6 +724,9 @@ mod tests {
         let runs1 = group_sessions_into_runs(&mut sessions1, "/project");
         let runs2 = group_sessions_into_runs(&mut sessions2, "/project");
 
-        assert_eq!(runs1[0].id, runs2[0].id, "interactive run ID must be deterministic");
+        assert_eq!(
+            runs1[0].id, runs2[0].id,
+            "interactive run ID must be deterministic"
+        );
     }
 }

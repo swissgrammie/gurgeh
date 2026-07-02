@@ -157,12 +157,8 @@ impl Forge {
         expected_etag: Option<&str>,
     ) -> Result<(), ForgeError> {
         match self {
-            Forge::GitLab(c) => Ok(c
-                .patch_mr_description(id, new_body, expected_etag)
-                .await?),
-            Forge::GitHub(c) => Ok(c
-                .patch_pr_description(id, new_body, expected_etag)
-                .await?),
+            Forge::GitLab(c) => Ok(c.patch_mr_description(id, new_body, expected_etag).await?),
+            Forge::GitHub(c) => Ok(c.patch_pr_description(id, new_body, expected_etag).await?),
         }
     }
 }
@@ -245,9 +241,13 @@ mod tests {
             .mount(&server)
             .await;
 
-        let client =
-            GithubClient::new(server.uri(), "t".to_string(), "h".to_string(), "c".to_string())
-                .unwrap();
+        let client = GithubClient::new(
+            server.uri(),
+            "t".to_string(),
+            "h".to_string(),
+            "c".to_string(),
+        )
+        .unwrap();
         let forge = Forge::GitHub(client);
 
         let mr = forge.locate_mr_by_branch("feat/x").await.unwrap().unwrap();
@@ -273,9 +273,13 @@ mod tests {
             .mount(&server)
             .await;
 
-        let client =
-            GithubClient::new(server.uri(), "t".to_string(), "h".to_string(), "c".to_string())
-                .unwrap();
+        let client = GithubClient::new(
+            server.uri(),
+            "t".to_string(),
+            "h".to_string(),
+            "c".to_string(),
+        )
+        .unwrap();
         let forge = Forge::GitHub(client);
 
         let desc = forge.fetch_description(7).await.unwrap();

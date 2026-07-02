@@ -92,8 +92,7 @@ impl StorageLayout {
 /// dirs — see [`claude_project_dir_name`] for that.
 pub fn project_hash(project_path: &str) -> String {
     project_path
-        .replace('/', "-")
-        .replace(' ', "-")
+        .replace(['/', ' '], "-")
         .trim_start_matches('-')
         .to_string()
 }
@@ -108,7 +107,7 @@ pub fn project_hash(project_path: &str) -> String {
 /// `project_hash` is the wrong one and silently returns a path that
 /// doesn't exist.
 pub fn claude_project_dir_name(project_path: &str) -> String {
-    project_path.replace('/', "-").replace(' ', "-")
+    project_path.replace(['/', ' '], "-")
 }
 
 fn dirs_home() -> Option<PathBuf> {
@@ -122,7 +121,10 @@ mod tests {
     #[test]
     fn test_project_hash() {
         assert_eq!(project_hash("/home/user/project"), "home-user-project");
-        assert_eq!(project_hash("/Users/example/code/gurgeh"), "Users-example-code-gurgeh");
+        assert_eq!(
+            project_hash("/Users/example/code/gurgeh"),
+            "Users-example-code-gurgeh"
+        );
         // Spaces are encoded as hyphens, matching Claude Code's encoding
         assert_eq!(
             project_hash("/Users/example/Downloads/gurgeh 4"),
@@ -133,9 +135,15 @@ mod tests {
     #[test]
     fn test_layout_paths() {
         let layout = StorageLayout::new("/tmp/test-gurgeh");
-        assert_eq!(layout.sessions_dir(), PathBuf::from("/tmp/test-gurgeh/sessions"));
+        assert_eq!(
+            layout.sessions_dir(),
+            PathBuf::from("/tmp/test-gurgeh/sessions")
+        );
         assert_eq!(layout.runs_dir(), PathBuf::from("/tmp/test-gurgeh/runs"));
-        assert_eq!(layout.index_db_path(), PathBuf::from("/tmp/test-gurgeh/index.db"));
+        assert_eq!(
+            layout.index_db_path(),
+            PathBuf::from("/tmp/test-gurgeh/index.db")
+        );
 
         let hash = "home-user-project";
         let id = uuid::Uuid::new_v4();

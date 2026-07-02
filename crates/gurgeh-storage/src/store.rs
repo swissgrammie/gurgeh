@@ -65,12 +65,7 @@ impl LocalStore {
 
     // ── Atomic write helpers ─────────────────────────────────
 
-    fn atomic_write_json(
-        &self,
-        tmp_path: &Path,
-        final_path: &Path,
-        data: &[u8],
-    ) -> Result<u64> {
+    fn atomic_write_json(&self, tmp_path: &Path, final_path: &Path, data: &[u8]) -> Result<u64> {
         // Ensure parent directory exists
         if let Some(parent) = final_path.parent() {
             fs::create_dir_all(parent).map_err(|e| StorageError::DirectoryCreation {
@@ -281,7 +276,9 @@ impl LocalStore {
         // Also approve all sessions belonging to this prompt
         let session_ids = self.index.get_session_ids_for_prompt(id)?;
         for sid in session_ids {
-            let _ = self.index.update_session_review_status_single(sid, "approved");
+            let _ = self
+                .index
+                .update_session_review_status_single(sid, "approved");
             self.update_session_review_on_disk(sid, &ph, ReviewStatus::Approved, reviewer)?;
         }
         Ok(())
@@ -297,7 +294,9 @@ impl LocalStore {
         // Also skip all sessions belonging to this prompt
         let session_ids = self.index.get_session_ids_for_prompt(id)?;
         for sid in session_ids {
-            let _ = self.index.update_session_review_status_single(sid, "skipped");
+            let _ = self
+                .index
+                .update_session_review_status_single(sid, "skipped");
             self.update_session_review_on_disk(sid, &ph, ReviewStatus::Skipped, reviewer)?;
         }
         Ok(())
@@ -507,10 +506,7 @@ impl SessionStore for LocalStore {
                 fs::read_dir(&prompts_dir).map_err(|e| StorageError::io(&prompts_dir, e))?
             {
                 let project_entry = project_entry.map_err(|e| StorageError::io(&prompts_dir, e))?;
-                let project_hash_name = project_entry
-                    .file_name()
-                    .to_string_lossy()
-                    .to_string();
+                let project_hash_name = project_entry.file_name().to_string_lossy().to_string();
 
                 if !project_entry
                     .file_type()
@@ -524,8 +520,7 @@ impl SessionStore for LocalStore {
                 for file_entry in
                     fs::read_dir(&project_dir).map_err(|e| StorageError::io(&project_dir, e))?
                 {
-                    let file_entry =
-                        file_entry.map_err(|e| StorageError::io(&project_dir, e))?;
+                    let file_entry = file_entry.map_err(|e| StorageError::io(&project_dir, e))?;
                     let path = file_entry.path();
                     if path.extension().and_then(|e| e.to_str()) != Some("json") {
                         continue;
@@ -535,7 +530,8 @@ impl SessionStore for LocalStore {
                     let size = data.len() as u64;
                     match serde_json::from_slice::<Prompt>(&data) {
                         Ok(prompt) => {
-                            self.index.upsert_prompt(&prompt, &project_hash_name, size)?;
+                            self.index
+                                .upsert_prompt(&prompt, &project_hash_name, size)?;
                         }
                         Err(_) => continue,
                     }
@@ -550,10 +546,7 @@ impl SessionStore for LocalStore {
                 fs::read_dir(&runs_dir).map_err(|e| StorageError::io(&runs_dir, e))?
             {
                 let project_entry = project_entry.map_err(|e| StorageError::io(&runs_dir, e))?;
-                let project_hash_name = project_entry
-                    .file_name()
-                    .to_string_lossy()
-                    .to_string();
+                let project_hash_name = project_entry.file_name().to_string_lossy().to_string();
 
                 if !project_entry
                     .file_type()
@@ -567,8 +560,7 @@ impl SessionStore for LocalStore {
                 for file_entry in
                     fs::read_dir(&project_dir).map_err(|e| StorageError::io(&project_dir, e))?
                 {
-                    let file_entry =
-                        file_entry.map_err(|e| StorageError::io(&project_dir, e))?;
+                    let file_entry = file_entry.map_err(|e| StorageError::io(&project_dir, e))?;
                     let path = file_entry.path();
                     if path.extension().and_then(|e| e.to_str()) != Some("json") {
                         continue;
@@ -595,10 +587,7 @@ impl SessionStore for LocalStore {
             {
                 let project_entry =
                     project_entry.map_err(|e| StorageError::io(&sessions_dir, e))?;
-                let project_hash_name = project_entry
-                    .file_name()
-                    .to_string_lossy()
-                    .to_string();
+                let project_hash_name = project_entry.file_name().to_string_lossy().to_string();
 
                 if !project_entry
                     .file_type()
@@ -612,8 +601,7 @@ impl SessionStore for LocalStore {
                 for file_entry in
                     fs::read_dir(&project_dir).map_err(|e| StorageError::io(&project_dir, e))?
                 {
-                    let file_entry =
-                        file_entry.map_err(|e| StorageError::io(&project_dir, e))?;
+                    let file_entry = file_entry.map_err(|e| StorageError::io(&project_dir, e))?;
                     let path = file_entry.path();
                     if path.extension().and_then(|e| e.to_str()) != Some("json") {
                         continue;
@@ -638,7 +626,12 @@ impl SessionStore for LocalStore {
 }
 
 fn ensure_dirs(layout: &StorageLayout) -> Result<()> {
-    for dir in [layout.root(), &layout.sessions_dir(), &layout.runs_dir(), &layout.prompts_dir()] {
+    for dir in [
+        layout.root(),
+        &layout.sessions_dir(),
+        &layout.runs_dir(),
+        &layout.prompts_dir(),
+    ] {
         fs::create_dir_all(dir).map_err(|e| StorageError::DirectoryCreation {
             path: dir.to_path_buf(),
             source: e,

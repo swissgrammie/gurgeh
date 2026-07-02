@@ -122,17 +122,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         } => cmd_list(sessions, all, limit),
         Commands::Show { id } => cmd_show(&id),
         Commands::Diff { id } => cmd_diff(&id),
-        Commands::Commit { prompt, per_task, message } => commit::cmd_commit(&prompt, per_task, message.as_deref()),
-        Commands::Serve {
-            port,
-            all,
-            no_open,
-        } => cmd_serve(port, all, no_open),
-        Commands::Review {
-            port,
-            all,
-            no_open,
-        } => cmd_review(port, all, no_open),
+        Commands::Commit {
+            prompt,
+            per_task,
+            message,
+        } => commit::cmd_commit(&prompt, per_task, message.as_deref()),
+        Commands::Serve { port, all, no_open } => cmd_serve(port, all, no_open),
+        Commands::Review { port, all, no_open } => cmd_review(port, all, no_open),
         Commands::MrUpdate { status, retry } => cmd_mr_update(status, retry),
         Commands::MrInit => cmd_mr_init(),
         Commands::Version => {
@@ -191,12 +187,7 @@ fn extract_cwd_from_dir(dir: &Path) -> Option<String> {
     let mut jsonl_files: Vec<_> = std::fs::read_dir(dir)
         .ok()?
         .filter_map(|e| e.ok())
-        .filter(|e| {
-            e.path()
-                .extension()
-                .and_then(|ext| ext.to_str())
-                == Some("jsonl")
-        })
+        .filter(|e| e.path().extension().and_then(|ext| ext.to_str()) == Some("jsonl"))
         .collect();
     jsonl_files.sort_by_key(|e| e.file_name());
 
@@ -204,12 +195,10 @@ fn extract_cwd_from_dir(dir: &Path) -> Option<String> {
         if let Ok(file) = std::fs::File::open(entry.path()) {
             use std::io::{BufRead, BufReader};
             let reader = BufReader::new(file);
-            for line in reader.lines().take(20) {
-                if let Ok(line) = line {
-                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
-                        if let Some(cwd) = v.get("cwd").and_then(|c| c.as_str()) {
-                            return Some(cwd.to_string());
-                        }
+            for line in reader.lines().take(20).flatten() {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+                    if let Some(cwd) = v.get("cwd").and_then(|c| c.as_str()) {
+                        return Some(cwd.to_string());
                     }
                 }
             }
@@ -298,11 +287,7 @@ fn cmd_list(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let store = open_store()?;
 
-    let project_filter = if all {
-        None
-    } else {
-        Some(cwd_project_path()?)
-    };
+    let project_filter = if all { None } else { Some(cwd_project_path()?) };
 
     if sessions {
         let filter = SessionFilter {
@@ -407,7 +392,8 @@ fn cmd_show(id_str: &str) -> Result<(), Box<dyn std::error::Error>> {
             run.unexplained_files.len()
         );
         println!(
-            "Lines: +{} -{}", run.stats.total_lines_added, run.stats.total_lines_removed
+            "Lines: +{} -{}",
+            run.stats.total_lines_added, run.stats.total_lines_removed
         );
         println!(
             "Tokens: {} in / {} out",
@@ -416,7 +402,10 @@ fn cmd_show(id_str: &str) -> Result<(), Box<dyn std::error::Error>> {
         println!("Review: {:?}", run.review.status);
 
         if let Some(prompt) = &run.ralph_prompt {
-            println!("\nRalph prompt: {}", prompt.lines().next().unwrap_or("(empty)"));
+            println!(
+                "\nRalph prompt: {}",
+                prompt.lines().next().unwrap_or("(empty)")
+            );
         }
 
         if !run.unexplained_files.is_empty() {
@@ -542,11 +531,7 @@ fn cmd_diff(id_str: &str) -> Result<(), Box<dyn std::error::Error>> {
 fn cmd_serve(port: u16, all: bool, no_open: bool) -> Result<(), Box<dyn std::error::Error>> {
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async {
-        let project_path = if all {
-            None
-        } else {
-            Some(cwd_project_path()?)
-        };
+        let project_path = if all { None } else { Some(cwd_project_path()?) };
 
         let addr = format!("127.0.0.1:{}", port);
         let token = uuid::Uuid::new_v4().simple().to_string();
@@ -570,9 +555,7 @@ fn cmd_serve(port: u16, all: bool, no_open: bool) -> Result<(), Box<dyn std::err
 fn cmd_mr_update(status: bool, retry: bool) -> Result<(), Box<dyn std::error::Error>> {
     use gurgeh_cli::forge::Forge;
     use gurgeh_cli::mr_update;
-    use gurgeh_cli::remote::{
-        resolve_backend, write_repo_config, RemoteBackend, ResolveError,
-    };
+    use gurgeh_cli::remote::{resolve_backend, write_repo_config, RemoteBackend, ResolveError};
 
     let store = open_store()?;
     let repo_path = cwd_project_path()?;
@@ -591,10 +574,7 @@ fn cmd_mr_update(status: bool, retry: bool) -> Result<(), Box<dyn std::error::Er
             // Local-only repo OR unrecognized remote: prompt the user.
             let chosen = prompt_user_for_backend(&reason)?;
             write_repo_config(&repo_path, chosen)?;
-            println!(
-                "Saved backend choice to {}/.gurgeh/config.toml",
-                &repo_path
-            );
+            println!("Saved backend choice to {}/.gurgeh/config.toml", &repo_path);
             chosen
         }
         Err(e) => return Err(format!("backend resolution failed: {}", e).into()),
@@ -616,8 +596,7 @@ fn cmd_mr_update(status: bool, retry: bool) -> Result<(), Box<dyn std::error::Er
     }
 
     // Default flow: apply Gurgeh intent to this branch's MR/PR.
-    let outcome =
-        rt.block_on(mr_update::run_mr_update(&repo_path, &forge, &store))?;
+    let outcome = rt.block_on(mr_update::run_mr_update(&repo_path, &forge, &store))?;
     for line in outcome.format_for_cli() {
         println!("{}", line);
     }
@@ -628,11 +607,7 @@ fn cmd_mr_update(status: bool, retry: bool) -> Result<(), Box<dyn std::error::Er
 fn cmd_review(port: u16, all: bool, no_open: bool) -> Result<(), Box<dyn std::error::Error>> {
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async {
-        let project_path = if all {
-            None
-        } else {
-            Some(cwd_project_path()?)
-        };
+        let project_path = if all { None } else { Some(cwd_project_path()?) };
 
         let addr = format!("127.0.0.1:{}", port);
         let token = uuid::Uuid::new_v4().simple().to_string();
@@ -662,8 +637,7 @@ fn cmd_mr_init() -> Result<(), Box<dyn std::error::Error>> {
         Ok(b) => b,
         Err(ResolveError::Ambiguous(_)) => {
             return Err(
-                "Cannot determine forge backend. Run `gurgeh mr-update` first to set it up."
-                    .into(),
+                "Cannot determine forge backend. Run `gurgeh mr-update` first to set it up.".into(),
             );
         }
         Err(e) => return Err(format!("backend resolution failed: {}", e).into()),

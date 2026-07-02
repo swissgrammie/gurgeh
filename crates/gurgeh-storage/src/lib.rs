@@ -5,10 +5,10 @@ pub mod layout;
 pub mod store;
 
 pub use error::{Result, StorageError};
-pub use filter::{PromptFilter, PromptSortField, RunFilter, RunSortField, SessionFilter, SortOrder};
-pub use index::{
-    PendingMrUpdate, PromptIndexEntry, RunIndexEntry, SessionIndexEntry, SqliteIndex,
+pub use filter::{
+    PromptFilter, PromptSortField, RunFilter, RunSortField, SessionFilter, SortOrder,
 };
+pub use index::{PendingMrUpdate, PromptIndexEntry, RunIndexEntry, SessionIndexEntry, SqliteIndex};
 pub use layout::{claude_project_dir_name, project_hash, StorageLayout};
 pub use store::{LocalStore, SessionStore};
 
@@ -19,19 +19,12 @@ mod tests {
     use uuid::Uuid;
 
     fn make_session(project_path: &str, outcome: SessionOutcome) -> Session {
-        let mut s = Session::new(
-            format!("src-{}", Uuid::new_v4()),
-            project_path.to_string(),
-        );
+        let mut s = Session::new(format!("src-{}", Uuid::new_v4()), project_path.to_string());
         s.outcome = outcome;
         s
     }
 
-    fn make_run(
-        project_path: &str,
-        run_type: RunType,
-        sessions: &[&Session],
-    ) -> Run {
+    fn make_run(project_path: &str, run_type: RunType, sessions: &[&Session]) -> Run {
         let mut run = Run::new(run_type, project_path.to_string());
         run.session_ids = sessions.iter().map(|s| s.id).collect();
         run.stats.session_count = sessions.len() as u32;
@@ -300,9 +293,7 @@ mod tests {
         }
         store.save_run(&run).unwrap();
 
-        let count = store
-            .approve_passing_sessions(run.id, "graham")
-            .unwrap();
+        let count = store.approve_passing_sessions(run.id, "graham").unwrap();
         assert_eq!(count, 38);
 
         // Verify: passing sessions approved, failing still pending
@@ -467,7 +458,11 @@ mod tests {
         store.save_session(&session).unwrap(); // second save
 
         let all = store.list_sessions(SessionFilter::default()).unwrap();
-        assert_eq!(all.len(), 1, "saving the same session twice must not create duplicates");
+        assert_eq!(
+            all.len(),
+            1,
+            "saving the same session twice must not create duplicates"
+        );
         assert_eq!(all[0].id, session.id);
     }
 
@@ -484,7 +479,11 @@ mod tests {
         store.save_run(&run).unwrap(); // second save
 
         let all = store.list_runs(RunFilter::default()).unwrap();
-        assert_eq!(all.len(), 1, "saving the same run twice must not create duplicates");
+        assert_eq!(
+            all.len(),
+            1,
+            "saving the same run twice must not create duplicates"
+        );
         assert_eq!(all[0].id, run.id);
     }
 
@@ -526,7 +525,10 @@ mod tests {
 
         let entries = store.list_prompts(PromptFilter::default()).unwrap();
         assert_eq!(entries.len(), 1, "re-ingest must not duplicate prompts");
-        assert_eq!(entries[0].review_status, "approved", "index must keep approved status");
+        assert_eq!(
+            entries[0].review_status, "approved",
+            "index must keep approved status"
+        );
     }
 
     #[test]
@@ -623,7 +625,10 @@ mod tests {
         store.mark_pending_mr_succeeded(id).unwrap();
 
         let pending = store.list_pending_mr_updates("/repos/x").unwrap();
-        assert!(pending.is_empty(), "succeeded entries must not appear in pending list");
+        assert!(
+            pending.is_empty(),
+            "succeeded entries must not appear in pending list"
+        );
     }
 
     #[test]

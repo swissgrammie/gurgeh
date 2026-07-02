@@ -228,9 +228,11 @@ pub fn resolve_backend_for(
             if let Some(backend) = detect_backend_from_remote(url) {
                 return Ok(backend);
             }
-            Err(ResolveError::Ambiguous(AmbiguousReason::UnrecognizedRemote {
-                url: url.to_string(),
-            }))
+            Err(ResolveError::Ambiguous(
+                AmbiguousReason::UnrecognizedRemote {
+                    url: url.to_string(),
+                },
+            ))
         }
         None => Err(ResolveError::Ambiguous(AmbiguousReason::NoRemote)),
     }
@@ -384,7 +386,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_str().unwrap();
         write_repo_config(root, RemoteBackend::GitLab).unwrap();
-        let cfg = read_repo_config(root).unwrap().expect("config should exist");
+        let cfg = read_repo_config(root)
+            .unwrap()
+            .expect("config should exist");
         assert_eq!(cfg.remote.backend, RemoteBackend::GitLab);
     }
 
@@ -393,7 +397,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_str().unwrap();
         write_repo_config(root, RemoteBackend::GitHub).unwrap();
-        let cfg = read_repo_config(root).unwrap().expect("config should exist");
+        let cfg = read_repo_config(root)
+            .unwrap()
+            .expect("config should exist");
         assert_eq!(cfg.remote.backend, RemoteBackend::GitHub);
     }
 
@@ -455,8 +461,7 @@ mod tests {
     fn resolve_falls_back_to_remote_when_no_config() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_str().unwrap();
-        let result =
-            resolve_backend_for(root, Some("https://github.com/owner/repo.git")).unwrap();
+        let result = resolve_backend_for(root, Some("https://github.com/owner/repo.git")).unwrap();
         assert_eq!(result, RemoteBackend::GitHub);
     }
 
@@ -490,9 +495,8 @@ mod tests {
         let dot = dir.path().join(".gurgeh");
         std::fs::create_dir_all(&dot).unwrap();
         std::fs::write(dot.join("config.toml"), "[not valid").unwrap();
-        let err =
-            resolve_backend_for(dir.path().to_str().unwrap(), Some("https://github.com/o/r"))
-                .unwrap_err();
+        let err = resolve_backend_for(dir.path().to_str().unwrap(), Some("https://github.com/o/r"))
+            .unwrap_err();
         assert!(matches!(err, ResolveError::Config(_)));
     }
 }

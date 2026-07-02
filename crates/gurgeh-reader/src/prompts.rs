@@ -326,15 +326,17 @@ fn compute_aggregate_files(sessions: &[&Session]) -> Vec<AggregateFileChange> {
 
     for session in sessions {
         for fc in &session.files_changed {
-            let entry = map.entry(fc.path.clone()).or_insert_with(|| AggregateFileChange {
-                path: fc.path.clone(),
-                change_type: fc.change_type.clone(),
-                touch_count: 0,
-                session_ids: Vec::new(),
-                total_lines_added: 0,
-                total_lines_removed: 0,
-                discussed_in_conversation: None,
-            });
+            let entry = map
+                .entry(fc.path.clone())
+                .or_insert_with(|| AggregateFileChange {
+                    path: fc.path.clone(),
+                    change_type: fc.change_type.clone(),
+                    touch_count: 0,
+                    session_ids: Vec::new(),
+                    total_lines_added: 0,
+                    total_lines_removed: 0,
+                    discussed_in_conversation: None,
+                });
 
             entry.touch_count += 1;
             entry.session_ids.push(session.id);
@@ -462,9 +464,7 @@ mod tests {
         assert_eq!(ralph_prompts[0].outcome, PromptOutcome::AllPassed);
         assert_eq!(
             ralph_prompts[0].prompt_type,
-            PromptType::RalphLoop {
-                iteration_count: 5
-            }
+            PromptType::RalphLoop { iteration_count: 5 }
         );
     }
 
@@ -502,15 +502,11 @@ mod tests {
         assert_eq!(ralph_prompts[1].session_ids.len(), 2);
         assert_eq!(
             ralph_prompts[0].prompt_type,
-            PromptType::RalphLoop {
-                iteration_count: 3
-            }
+            PromptType::RalphLoop { iteration_count: 3 }
         );
         assert_eq!(
             ralph_prompts[1].prompt_type,
-            PromptType::RalphLoop {
-                iteration_count: 2
-            }
+            PromptType::RalphLoop { iteration_count: 2 }
         );
     }
 
@@ -707,6 +703,9 @@ mod tests {
         let mut ids_b: Vec<Uuid> = prompts_b.iter().map(|p| p.id).collect();
         ids_a.sort();
         ids_b.sort();
-        assert_eq!(ids_a, ids_b, "same sessions must always produce the same prompt IDs");
+        assert_eq!(
+            ids_a, ids_b,
+            "same sessions must always produce the same prompt IDs"
+        );
     }
 }

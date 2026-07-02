@@ -31,10 +31,12 @@ impl AppState {
         &self,
         f: impl FnOnce(&LocalStore) -> gurgeh_storage::Result<T>,
     ) -> Result<T, (StatusCode, String)> {
-        let store = self
-            .store
-            .lock()
-            .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Lock poisoned".to_string()))?;
+        let store = self.store.lock().map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Lock poisoned".to_string(),
+            )
+        })?;
         f(&store).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
     }
 }
@@ -44,8 +46,7 @@ pub async fn run_server(
     project_scope: Option<String>,
     auth_token: String,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let layout =
-        StorageLayout::default_location().ok_or("Could not determine home directory")?;
+    let layout = StorageLayout::default_location().ok_or("Could not determine home directory")?;
     let store = LocalStore::open(layout.root())?;
 
     let state = Arc::new(AppState {
@@ -90,7 +91,10 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/prompts", get(list_prompts))
         .route("/api/prompts/{id}", get(get_prompt))
         .route("/api/prompts/{id}/sessions", get(get_prompt_sessions))
-        .route("/api/prompts/{id}/conversation", get(get_prompt_conversation))
+        .route(
+            "/api/prompts/{id}/conversation",
+            get(get_prompt_conversation),
+        )
         .route("/api/sessions/{id}", get(get_session))
         .route("/api/review/current", get(get_review_current))
         .route("/static/style.css", get(serve_css))
@@ -338,9 +342,7 @@ async fn list_runs(
     State(state): State<Arc<AppState>>,
     Query(params): Query<RunQueryParams>,
 ) -> ApiResult<Vec<RunListEntry>> {
-    let project_path = params
-        .project_path
-        .or_else(|| state.project_scope.clone());
+    let project_path = params.project_path.or_else(|| state.project_scope.clone());
 
     let filter = RunFilter {
         project_path,
@@ -386,8 +388,8 @@ async fn get_run(
     let run = state
         .with_store(|s| s.get_run(uuid))?
         .ok_or_else(|| not_found("Run"))?;
-    let json =
-        serde_json::to_value(&run).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let json = serde_json::to_value(&run)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json))
 }
 
@@ -401,7 +403,9 @@ async fn get_run_sessions(
         ..Default::default()
     };
     let entries = state.with_store(|s| s.list_sessions(filter))?;
-    Ok(Json(entries.into_iter().map(to_session_list_entry).collect()))
+    Ok(Json(
+        entries.into_iter().map(to_session_list_entry).collect(),
+    ))
 }
 
 async fn get_run_diff(
@@ -617,7 +621,10 @@ async fn patch_run_review(
         }
         _ => Err((
             StatusCode::BAD_REQUEST,
-            format!("Unknown action: {}. Use approve, skip, or flag.", body.action),
+            format!(
+                "Unknown action: {}. Use approve, skip, or flag.",
+                body.action
+            ),
         )),
     }
 }
@@ -644,9 +651,7 @@ async fn list_prompts(
     State(state): State<Arc<AppState>>,
     Query(params): Query<PromptQueryParams>,
 ) -> ApiResult<Vec<PromptListEntry>> {
-    let project_path = params
-        .project_path
-        .or_else(|| state.project_scope.clone());
+    let project_path = params.project_path.or_else(|| state.project_scope.clone());
 
     let filter = PromptFilter {
         project_path,
@@ -744,9 +749,7 @@ async fn get_prompt_conversation(
             let tool_calls: Vec<serde_json::Value> = msg
                 .tool_calls
                 .iter()
-                .map(|tc| {
-                    serde_json::to_value(tc).unwrap_or(serde_json::Value::Null)
-                })
+                .map(|tc| serde_json::to_value(tc).unwrap_or(serde_json::Value::Null))
                 .collect();
 
             timeline.push((
@@ -829,10 +832,7 @@ async fn patch_prompt_review(
         }
         _ => Err((
             StatusCode::BAD_REQUEST,
-            format!(
-                "Unknown action: {}. Use approve or skip.",
-                body.action
-            ),
+            format!("Unknown action: {}. Use approve or skip.", body.action),
         )),
     }
 }
@@ -937,17 +937,23 @@ pub fn default_empty_review_scope() -> ReviewScope {
 }
 
 async fn serve_css() -> impl IntoResponse {
-    ([
-        (header::CONTENT_TYPE, "text/css"),
-        (header::CACHE_CONTROL, "no-cache"),
-    ], gurgeh_app::STYLE_CSS)
+    (
+        [
+            (header::CONTENT_TYPE, "text/css"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        gurgeh_app::STYLE_CSS,
+    )
 }
 
 async fn serve_js() -> impl IntoResponse {
-    ([
-        (header::CONTENT_TYPE, "application/javascript"),
-        (header::CACHE_CONTROL, "no-cache"),
-    ], gurgeh_app::APP_JS)
+    (
+        [
+            (header::CONTENT_TYPE, "application/javascript"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        gurgeh_app::APP_JS,
+    )
 }
 
 // ─── Parse helpers ──────────────────────────────────────────
@@ -1018,8 +1024,7 @@ mod tests {
 
     fn make_test_state(project_scope: Option<String>) -> Arc<AppState> {
         let dir = tempfile::tempdir().expect("tempdir");
-        let store =
-            LocalStore::open_with_memory_index(dir.path()).expect("open store");
+        let store = LocalStore::open_with_memory_index(dir.path()).expect("open store");
         // Leak the tempdir to keep its files alive for the duration of the test;
         // tests are short-lived and the OS reclaims on process exit.
         let _ = Box::leak(Box::new(dir));
@@ -1055,13 +1060,11 @@ mod tests {
         let state = make_test_state(Some("/__gurgeh_does_not_exist__".to_string()));
         let Json(resp): Json<ReviewCurrentResponse> = get_review_current(State(state)).await;
         let json = serde_json::to_string(&resp).expect("serialize");
-        let parsed: ReviewCurrentResponse =
-            serde_json::from_str(&json).expect("round-trip parse");
+        let parsed: ReviewCurrentResponse = serde_json::from_str(&json).expect("round-trip parse");
         assert_eq!(parsed, resp);
 
         // Verify the JSON object has the contract's top-level keys.
-        let value: serde_json::Value =
-            serde_json::from_str(&json).expect("parse as Value");
+        let value: serde_json::Value = serde_json::from_str(&json).expect("parse as Value");
         assert!(value.get("scope").is_some());
         assert!(value.get("prompts").is_some());
         assert!(value.get("proposed_mr_description").is_some());
@@ -1069,11 +1072,7 @@ mod tests {
 
     // ── Local auth: per-launch token + Origin check (CG4) ──
 
-    async fn patch_status(
-        router: axum::Router,
-        uri: &str,
-        headers: &[(&str, &str)],
-    ) -> StatusCode {
+    async fn patch_status(router: axum::Router, uri: &str, headers: &[(&str, &str)]) -> StatusCode {
         use tower::ServiceExt;
         let mut req = axum::http::Request::builder().method("PATCH").uri(uri);
         for (k, v) in headers {
@@ -1081,7 +1080,9 @@ mod tests {
         }
         let req = req
             .header("content-type", "application/json")
-            .body(axum::body::Body::from(r#"{"action":"approve","reviewer":"t"}"#))
+            .body(axum::body::Body::from(
+                r#"{"action":"approve","reviewer":"t"}"#,
+            ))
             .unwrap();
         router.oneshot(req).await.unwrap().status()
     }
@@ -1111,7 +1112,11 @@ mod tests {
             &[("x-gurgeh-token", token.as_str())],
         )
         .await;
-        assert_ne!(status, StatusCode::UNAUTHORIZED, "valid token must pass auth");
+        assert_ne!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "valid token must pass auth"
+        );
         assert_ne!(status, StatusCode::FORBIDDEN);
     }
 

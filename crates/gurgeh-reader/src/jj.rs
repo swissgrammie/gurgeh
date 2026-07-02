@@ -51,8 +51,7 @@ pub fn extract_session_changes(
         start_str, end_str
     );
 
-    let template =
-        r#"change_id ++ "\t" ++ commit_id ++ "\t" ++ description.first_line() ++ "\t" ++ committer.timestamp() ++ "\n""#;
+    let template = r#"change_id ++ "\t" ++ commit_id ++ "\t" ++ description.first_line() ++ "\t" ++ committer.timestamp() ++ "\n""#;
 
     let output = run_jj_command(
         repo_path,
@@ -136,10 +135,7 @@ fn extract_change_diff(repo_path: &str, change_id: &str) -> Result<(Vec<String>,
 // ─────────────────────────────────────────────────────────────
 
 /// Compute the aggregate diff for a run (from first change before run start to last change).
-pub fn aggregate_run_diff(
-    repo_path: &str,
-    all_changes: &[JjChange],
-) -> Result<Vec<DiffHunk>> {
+pub fn aggregate_run_diff(repo_path: &str, all_changes: &[JjChange]) -> Result<Vec<DiffHunk>> {
     if all_changes.is_empty() || !is_jj_available(repo_path) {
         return Ok(Vec::new());
     }
@@ -165,10 +161,7 @@ pub fn aggregate_run_diff(
 
 /// Compute per-commit diffs for a set of jj changes.
 /// Returns a vec of (JjChange metadata, hunks) tuples, one per commit.
-pub fn per_commit_diffs(
-    repo_path: &str,
-    all_changes: &[JjChange],
-) -> Result<Vec<CommitDiff>> {
+pub fn per_commit_diffs(repo_path: &str, all_changes: &[JjChange]) -> Result<Vec<CommitDiff>> {
     if all_changes.is_empty() || !is_jj_available(repo_path) {
         return Ok(Vec::new());
     }
@@ -178,11 +171,8 @@ pub fn per_commit_diffs(
 
     let mut results = Vec::new();
     for change in &sorted {
-        let output = run_jj_command(
-            repo_path,
-            &["diff", "-r", &change.change_id, "--git"],
-        )
-        .unwrap_or_default();
+        let output = run_jj_command(repo_path, &["diff", "-r", &change.change_id, "--git"])
+            .unwrap_or_default();
         let hunks = parse_git_diff_into_hunks(&output).unwrap_or_default();
 
         results.push(CommitDiff {
@@ -286,8 +276,7 @@ pub fn attribute_team_changes(
             continue;
         }
 
-        let mut matched_owners: std::collections::HashSet<Uuid> =
-            std::collections::HashSet::new();
+        let mut matched_owners: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
 
         for file in &change.files {
             for (session_id, glob_set) in &matchers {
@@ -332,8 +321,7 @@ fn fallback_attribution(
     let mut best: Option<(Uuid, i64)> = None;
     for session in sessions {
         if session.started_at <= change.timestamp && change.timestamp <= session.ended_at {
-            let mid = session.started_at
-                + (session.ended_at - session.started_at) / 2;
+            let mid = session.started_at + (session.ended_at - session.started_at) / 2;
             let distance = (change.timestamp - mid).num_seconds().abs();
             if best.is_none() || distance < best.unwrap().1 {
                 best = Some((session.id, distance));
@@ -554,11 +542,7 @@ new file mode 100644
     #[test]
     fn test_extract_changes_no_jj() {
         // Should return empty vec, not error
-        let result = extract_session_changes(
-            "/nonexistent/path",
-            Utc::now(),
-            Utc::now(),
-        );
+        let result = extract_session_changes("/nonexistent/path", Utc::now(), Utc::now());
         assert!(result.is_ok());
         assert!(result.unwrap().is_empty());
     }

@@ -7,7 +7,9 @@ use gurgeh_schema::{
 };
 
 use crate::error::{Result, StorageError};
-use crate::filter::{PromptFilter, PromptSortField, RunFilter, RunSortField, SessionFilter, SortOrder};
+use crate::filter::{
+    PromptFilter, PromptSortField, RunFilter, RunSortField, SessionFilter, SortOrder,
+};
 
 /// Lightweight row returned from session index queries.
 #[derive(Debug, Clone)]
@@ -203,9 +205,9 @@ impl SqliteIndex {
 
         // Migration: add prompt_id column to sessions table for existing DBs.
         // Ignore error if column already exists.
-        let _ = self.conn.execute_batch(
-            "ALTER TABLE sessions ADD COLUMN prompt_id TEXT;",
-        );
+        let _ = self
+            .conn
+            .execute_batch("ALTER TABLE sessions ADD COLUMN prompt_id TEXT;");
         let _ = self.conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_sessions_prompt ON sessions(prompt_id);",
         );
@@ -294,8 +296,10 @@ impl SqliteIndex {
         );
 
         let mut stmt = self.conn.prepare(&sql)?;
-        let params: Vec<&dyn rusqlite::types::ToSql> =
-            bind_values.iter().map(|v| v as &dyn rusqlite::types::ToSql).collect();
+        let params: Vec<&dyn rusqlite::types::ToSql> = bind_values
+            .iter()
+            .map(|v| v as &dyn rusqlite::types::ToSql)
+            .collect();
         let rows = stmt.query_map(params.as_slice(), row_to_session_entry)?;
 
         let mut entries = Vec::new();
@@ -315,12 +319,7 @@ impl SqliteIndex {
 
     // ── Run index operations ─────────────────────────────────
 
-    pub fn upsert_run(
-        &self,
-        run: &Run,
-        project_hash: &str,
-        size_bytes: u64,
-    ) -> Result<()> {
+    pub fn upsert_run(&self, run: &Run, project_hash: &str, size_bytes: u64) -> Result<()> {
         let outcome_str = run_outcome_to_str(&run.outcome);
         let run_type_str = run_type_to_str(&run.run_type);
 
@@ -396,8 +395,10 @@ impl SqliteIndex {
         );
 
         let mut stmt = self.conn.prepare(&sql)?;
-        let params: Vec<&dyn rusqlite::types::ToSql> =
-            bind_values.iter().map(|v| v as &dyn rusqlite::types::ToSql).collect();
+        let params: Vec<&dyn rusqlite::types::ToSql> = bind_values
+            .iter()
+            .map(|v| v as &dyn rusqlite::types::ToSql)
+            .collect();
         let rows = stmt.query_map(params.as_slice(), row_to_run_entry)?;
 
         let mut entries = Vec::new();
@@ -408,10 +409,8 @@ impl SqliteIndex {
     }
 
     pub fn delete_run(&self, id: Uuid) -> Result<()> {
-        self.conn.execute(
-            "DELETE FROM runs WHERE id = ?1",
-            params![id.to_string()],
-        )?;
+        self.conn
+            .execute("DELETE FROM runs WHERE id = ?1", params![id.to_string()])?;
         Ok(())
     }
 
@@ -502,8 +501,10 @@ impl SqliteIndex {
         );
 
         let mut stmt = self.conn.prepare(&sql)?;
-        let params: Vec<&dyn rusqlite::types::ToSql> =
-            bind_values.iter().map(|v| v as &dyn rusqlite::types::ToSql).collect();
+        let params: Vec<&dyn rusqlite::types::ToSql> = bind_values
+            .iter()
+            .map(|v| v as &dyn rusqlite::types::ToSql)
+            .collect();
         let rows = stmt.query_map(params.as_slice(), row_to_prompt_entry)?;
 
         let mut entries = Vec::new();
@@ -514,10 +515,8 @@ impl SqliteIndex {
     }
 
     pub fn delete_prompt(&self, id: Uuid) -> Result<()> {
-        self.conn.execute(
-            "DELETE FROM prompts WHERE id = ?1",
-            params![id.to_string()],
-        )?;
+        self.conn
+            .execute("DELETE FROM prompts WHERE id = ?1", params![id.to_string()])?;
         Ok(())
     }
 
@@ -544,8 +543,13 @@ impl SqliteIndex {
         let mut ids = Vec::new();
         for row in rows {
             let id_str = row?;
-            let id = Uuid::parse_str(&id_str)
-                .map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e)))?;
+            let id = Uuid::parse_str(&id_str).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            })?;
             ids.push(id);
         }
         Ok(ids)
@@ -553,7 +557,11 @@ impl SqliteIndex {
 
     // ── Review batch operations ──────────────────────────────
 
-    pub fn update_session_review_status_single(&self, session_id: Uuid, status: &str) -> Result<()> {
+    pub fn update_session_review_status_single(
+        &self,
+        session_id: Uuid,
+        status: &str,
+    ) -> Result<()> {
         self.conn.execute(
             "UPDATE sessions SET review_status = ?1 WHERE id = ?2",
             params![status, session_id.to_string()],
@@ -580,11 +588,7 @@ impl SqliteIndex {
         Ok(count as u32)
     }
 
-    pub fn update_passing_sessions_review(
-        &self,
-        run_id: Uuid,
-        status: &str,
-    ) -> Result<u32> {
+    pub fn update_passing_sessions_review(&self, run_id: Uuid, status: &str) -> Result<u32> {
         let count = self.conn.execute(
             "UPDATE sessions SET review_status = ?1 WHERE run_id = ?2 AND outcome = 'success'",
             params![status, run_id.to_string()],
@@ -592,11 +596,7 @@ impl SqliteIndex {
         Ok(count as u32)
     }
 
-    pub fn update_failing_sessions_review(
-        &self,
-        run_id: Uuid,
-        status: &str,
-    ) -> Result<u32> {
+    pub fn update_failing_sessions_review(&self, run_id: Uuid, status: &str) -> Result<u32> {
         let count = self.conn.execute(
             "UPDATE sessions SET review_status = ?1
              WHERE run_id = ?2 AND outcome IN ('test_failure', 'build_failure')",
@@ -617,8 +617,13 @@ impl SqliteIndex {
         let mut ids = Vec::new();
         for row in rows {
             let id_str = row?;
-            let id = Uuid::parse_str(&id_str)
-                .map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e)))?;
+            let id = Uuid::parse_str(&id_str).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            })?;
             ids.push(id);
         }
         Ok(ids)
@@ -627,9 +632,8 @@ impl SqliteIndex {
     // ── Index management ─────────────────────────────────────
 
     pub fn clear_all(&self) -> Result<()> {
-        self.conn.execute_batch(
-            "DELETE FROM sessions; DELETE FROM runs; DELETE FROM prompts;",
-        )?;
+        self.conn
+            .execute_batch("DELETE FROM sessions; DELETE FROM runs; DELETE FROM prompts;")?;
         Ok(())
     }
 

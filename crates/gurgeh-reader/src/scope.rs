@@ -92,10 +92,7 @@ pub fn resolve_upstream_baseline(repo_path: &str) -> Result<(String, String), Sc
             "run `git fetch origin` or set {} to a ref that exists locally (tried `{}`)",
             UPSTREAM_REF_ENV, upstream_ref
         );
-        return Err(ScopeError::NoUpstreamBaseline {
-            upstream_ref,
-            hint,
-        });
+        return Err(ScopeError::NoUpstreamBaseline { upstream_ref, hint });
     }
 
     let sha = String::from_utf8_lossy(&merge_base.stdout)
@@ -107,10 +104,7 @@ pub fn resolve_upstream_baseline(repo_path: &str) -> Result<(String, String), Sc
             "run `git fetch origin` or set {} (merge-base produced no output)",
             UPSTREAM_REF_ENV
         );
-        return Err(ScopeError::NoUpstreamBaseline {
-            upstream_ref,
-            hint,
-        });
+        return Err(ScopeError::NoUpstreamBaseline { upstream_ref, hint });
     }
 
     Ok((upstream_ref, sha))
@@ -122,10 +116,7 @@ pub fn resolve_upstream_baseline(repo_path: &str) -> Result<(String, String), Sc
 /// commit SHA. Order is reverse-chronological (most recent first), matching
 /// `git log` defaults; callers that need chronological order should reverse
 /// the vec.
-pub fn list_unpushed_commits(
-    repo_path: &str,
-    baseline: &str,
-) -> Result<Vec<String>, ScopeError> {
+pub fn list_unpushed_commits(repo_path: &str, baseline: &str) -> Result<Vec<String>, ScopeError> {
     let range = format!("{}..HEAD", baseline);
     let stdout = run_git(repo_path, &["rev-list", &range])?;
     Ok(stdout
@@ -362,11 +353,14 @@ mod tests {
         )
         .trim()
         .to_string();
-        run(path, &["update-ref", "refs/remotes/upstream/main", &head_sha]);
+        run(
+            path,
+            &["update-ref", "refs/remotes/upstream/main", &head_sha],
+        );
 
         std::env::set_var(UPSTREAM_REF_ENV, "upstream/main");
-        let (upstream, sha) = resolve_upstream_baseline(path.to_str().unwrap())
-            .expect("env override must work");
+        let (upstream, sha) =
+            resolve_upstream_baseline(path.to_str().unwrap()).expect("env override must work");
         assert_eq!(upstream, "upstream/main");
         assert_eq!(sha, head_sha);
         std::env::remove_var(UPSTREAM_REF_ENV);
@@ -470,8 +464,7 @@ mod tests {
         // top commit, which is enough to change its SHA.
         run(path, &["commit", "--amend", "--no-edit", "--allow-empty"]);
 
-        let after =
-            collect_promoted_prompt_ids(path.to_str().unwrap(), &baseline).expect("after");
+        let after = collect_promoted_prompt_ids(path.to_str().unwrap(), &baseline).expect("after");
         // The set is keyed on the trailer values, NOT the SHAs, so it must
         // still contain both prompt UUIDs.
         assert_eq!(after.len(), 2);
@@ -499,8 +492,7 @@ mod tests {
             path,
             &format!("feat: combo\n\nGurgeh-Prompt: {a}, {b}\nGurgeh-Session: s\n"),
         );
-        let ids =
-            collect_promoted_prompt_ids(path.to_str().unwrap(), &baseline).expect("collect");
+        let ids = collect_promoted_prompt_ids(path.to_str().unwrap(), &baseline).expect("collect");
         assert_eq!(ids.len(), 2);
         assert!(ids.contains(&Uuid::parse_str(a).unwrap()));
         assert!(ids.contains(&Uuid::parse_str(b).unwrap()));
@@ -524,8 +516,7 @@ mod tests {
             path,
             "feat: legacy\n\nGurgeh-Prompt: not-a-uuid\nGurgeh-Session: s\n",
         );
-        let ids =
-            collect_promoted_prompt_ids(path.to_str().unwrap(), &baseline).expect("collect");
+        let ids = collect_promoted_prompt_ids(path.to_str().unwrap(), &baseline).expect("collect");
         assert!(ids.is_empty());
     }
 
@@ -546,8 +537,10 @@ mod tests {
         let root = repo_root(path.to_str().unwrap()).expect("root");
         // Compare via canonicalize because git also canonicalizes (resolves
         // /private/var ↔ /var on macOS, /tmp symlinks, etc.).
-        let resolved =
-            std::fs::canonicalize(&root).expect("canon root").to_string_lossy().to_string();
+        let resolved = std::fs::canonicalize(&root)
+            .expect("canon root")
+            .to_string_lossy()
+            .to_string();
         assert_eq!(resolved, canonical_str);
     }
 }

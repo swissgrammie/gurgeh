@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use gurgeh_reader::{group_sessions_into_prompts, group_sessions_into_runs, merge_jj_into_sessions, parse_jsonl_file};
+use gurgeh_reader::{
+    group_sessions_into_prompts, group_sessions_into_runs, merge_jj_into_sessions, parse_jsonl_file,
+};
 use gurgeh_storage::{LocalStore, SessionStore};
 
 pub struct IngestResult {

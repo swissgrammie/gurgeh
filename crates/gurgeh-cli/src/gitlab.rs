@@ -237,11 +237,7 @@ impl GitlabClient {
             self.base_url, self.project_id, iid
         );
         let body = serde_json::json!({ "description": new_description });
-        let mut req = self
-            .http
-            .put(&url)
-            .bearer_auth(&self.token)
-            .json(&body);
+        let mut req = self.http.put(&url).bearer_auth(&self.token).json(&body);
         if let Some(etag) = expected_etag {
             req = req.header(reqwest::header::IF_MATCH, etag);
         }
@@ -625,7 +621,10 @@ mod tests {
 
         let client = make_client(&server.uri());
         let result = client.locate_mr_by_branch("feature/y").await.expect("ok");
-        assert!(result.is_none(), "empty array must map to None, not an error");
+        assert!(
+            result.is_none(),
+            "empty array must map to None, not an error"
+        );
     }
 
     #[tokio::test]
@@ -875,7 +874,11 @@ mod tests {
         let client = make_client(&server.uri());
         match client.patch_mr_description(7, "x", None).await {
             Err(GitlabError::Network(msg)) => {
-                assert!(msg.contains("502"), "must include status code; got: {}", msg);
+                assert!(
+                    msg.contains("502"),
+                    "must include status code; got: {}",
+                    msg
+                );
             }
             other => panic!("expected Network, got {:?}", other),
         }

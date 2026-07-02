@@ -14,7 +14,8 @@
 //! No persistent queue yet (sub-step 5b). On failure, surfaces a clear error;
 //! the user re-runs after fixing the issue.
 
-const MARKER_START: &str = "<!-- gurgeh-start: do not edit between these markers; gurgeh will overwrite -->";
+const MARKER_START: &str =
+    "<!-- gurgeh-start: do not edit between these markers; gurgeh will overwrite -->";
 const MARKER_END: &str = "<!-- gurgeh-end -->";
 
 /// Public re-exports of the marker strings for sibling modules
@@ -34,10 +35,7 @@ pub const MARKER_END_PUB: &str = MARKER_END;
 /// - If the existing description has only the start marker (corrupted), this
 ///   helper returns Err so the caller can surface a clear "run gurgeh mr-init"
 ///   message to the user.
-pub fn splice_into_markers(
-    existing: &str,
-    gurgeh_block: &str,
-) -> Result<String, MarkerError> {
+pub fn splice_into_markers(existing: &str, gurgeh_block: &str) -> Result<String, MarkerError> {
     let existing_trimmed = existing.trim();
 
     if existing_trimmed.is_empty() {
@@ -74,7 +72,11 @@ pub fn splice_into_markers(
     }
 
     // No markers — append at the end with a blank line separator.
-    let separator = if existing.ends_with('\n') { "\n" } else { "\n\n" };
+    let separator = if existing.ends_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    };
     Ok(format!(
         "{}{}{}\n\n{}\n\n{}\n",
         existing, separator, MARKER_START, gurgeh_block, MARKER_END
@@ -145,9 +147,7 @@ pub enum MrUpdateError {
     #[error("MR description marker error: {0}")]
     Marker(#[from] MarkerError),
 
-    #[error(
-        "Could not determine current branch (detached HEAD?). Check out a branch and re-run."
-    )]
+    #[error("Could not determine current branch (detached HEAD?). Check out a branch and re-run.")]
     DetachedHead,
 
     #[error("Gurgeh-Prompt {id} on a commit but no matching prompt in storage. Run `gurgeh ingest` to refresh.")]
@@ -197,12 +197,9 @@ pub async fn run_mr_update(
     }
     prompts.sort_by_key(|p| p.started_at);
 
-    let review_prompts: Vec<gurgeh_schema::ReviewPrompt> = prompts
-        .iter()
-        .map(crate::review::project_prompt)
-        .collect();
-    let gurgeh_block =
-        crate::review::render_mr_description(&review_prompts, chrono::Utc::now());
+    let review_prompts: Vec<gurgeh_schema::ReviewPrompt> =
+        prompts.iter().map(crate::review::project_prompt).collect();
+    let gurgeh_block = crate::review::render_mr_description(&review_prompts, chrono::Utc::now());
 
     // 3. Locate the MR / PR via the forge.
     let branch = scope::current_branch(repo_path).ok_or(MrUpdateError::DetachedHead)?;
@@ -213,13 +210,7 @@ pub async fn run_mr_update(
             // No MR yet — queue the description so a future `--retry` (after
             // the user creates the MR in their forge) picks it up. Skip if
             // a pending entry for this branch already exists.
-            let _ = enqueue_if_absent(
-                store,
-                repo_path,
-                &branch,
-                forge.kind(),
-                &gurgeh_block,
-            );
+            enqueue_if_absent(store, repo_path, &branch, forge.kind(), &gurgeh_block);
             return Ok(MrUpdateOutcome::NoMrYet { branch });
         }
     };
@@ -251,13 +242,7 @@ pub async fn run_mr_update(
         Err(crate::forge::ForgeError::Network(msg)) => {
             // Transient: queue for retry. Don't enqueue on Unauthorized,
             // NotFound, or Marker errors — those need user action.
-            let _ = enqueue_if_absent(
-                store,
-                repo_path,
-                &branch,
-                forge.kind(),
-                &gurgeh_block,
-            );
+            enqueue_if_absent(store, repo_path, &branch, forge.kind(), &gurgeh_block);
             Err(MrUpdateError::Forge(crate::forge::ForgeError::Network(msg)))
         }
         Err(e) => Err(MrUpdateError::Forge(e)),
@@ -270,9 +255,7 @@ pub async fn run_mr_update(
 
 /// Render the queue as a small text table. Empty input returns a single
 /// friendly line so `gurgeh mr-update --status` always says something.
-pub fn format_pending_queue(
-    entries: &[gurgeh_storage::PendingMrUpdate],
-) -> String {
+pub fn format_pending_queue(entries: &[gurgeh_storage::PendingMrUpdate]) -> String {
     if entries.is_empty() {
         return "No pending MR/PR updates queued for this repo. ✓".to_string();
     }
@@ -282,7 +265,7 @@ pub fn format_pending_queue(
         entries.len(),
         if entries.len() == 1 { "" } else { "s" }
     ));
-    out.push_str("\n");
+    out.push('\n');
     for e in entries {
         let label = match e.forge_backend.as_str() {
             "github" => "PR",
@@ -291,7 +274,10 @@ pub fn format_pending_queue(
         out.push_str(&format!("  {} on branch `{}`\n", label, e.branch));
         out.push_str(&format!("    created at:  {}\n", e.created_at));
         if let Some(ref t) = e.last_attempt_at {
-            out.push_str(&format!("    last try:    {} (attempt #{})\n", t, e.attempts));
+            out.push_str(&format!(
+                "    last try:    {} (attempt #{})\n",
+                t, e.attempts
+            ));
         }
         if let Some(ref err) = e.last_error {
             // Truncate long errors to keep the table readable.
@@ -302,11 +288,9 @@ pub fn format_pending_queue(
             };
             out.push_str(&format!("    last error:  {}\n", truncated));
         }
-        out.push_str("\n");
+        out.push('\n');
     }
-    out.push_str(
-        "Run `gurgeh mr-update --retry` to retry these against the forge.\n",
-    );
+    out.push_str("Run `gurgeh mr-update --retry` to retry these against the forge.\n");
     out
 }
 
@@ -353,7 +337,10 @@ impl RetryReport {
                         crate::remote::RemoteBackend::GitHub => format!("PR #{}", id),
                         crate::remote::RemoteBackend::GitLab => format!("MR !{}", id),
                     };
-                    lines.push(format!("✓ {} on branch `{}` → {}", label, o.branch, web_url));
+                    lines.push(format!(
+                        "✓ {} on branch `{}` → {}",
+                        label, o.branch, web_url
+                    ));
                     succeeded += 1;
                 }
                 RetryResult::StillNoMr => {
@@ -408,10 +395,7 @@ pub async fn retry_pending(
                     forge.kind().as_str()
                 )),
             });
-            let _ = store.mark_pending_mr_failed_attempt(
-                entry.id,
-                "forge backend mismatch",
-            );
+            let _ = store.mark_pending_mr_failed_attempt(entry.id, "forge backend mismatch");
             continue;
         }
 
@@ -420,8 +404,8 @@ pub async fn retry_pending(
                 if matches!(result, RetryResult::Succeeded { .. }) {
                     let _ = store.mark_pending_mr_succeeded(entry.id);
                 } else if matches!(result, RetryResult::StillNoMr) {
-                    let _ = store
-                        .mark_pending_mr_failed_attempt(entry.id, "still no MR for branch");
+                    let _ =
+                        store.mark_pending_mr_failed_attempt(entry.id, "still no MR for branch");
                 }
                 outcomes.push(RetryOutcome {
                     branch: entry.branch.clone(),
@@ -623,14 +607,14 @@ mod tests {
     // env / disk.
     // ─────────────────────────────────────────────────────────────
 
-    use std::path::Path;
-    use std::process::Command;
     use chrono::{TimeZone, Utc};
     use gurgeh_schema::{
-        AggregateFileChange, ChangeType, JjChange, Prompt, PromptOutcome, PromptStats,
-        PromptType, ReviewState, Task, TaskStatus,
+        AggregateFileChange, ChangeType, JjChange, Prompt, PromptOutcome, PromptStats, PromptType,
+        ReviewState, Task, TaskStatus,
     };
     use gurgeh_storage::LocalStore;
+    use std::path::Path;
+    use std::process::Command;
     use tempfile::TempDir;
     use uuid::Uuid;
     use wiremock::matchers::{method, path_regex, query_param};
@@ -842,7 +826,9 @@ mod tests {
         // 3. patch_mr_description responds 200 OK
         Mock::given(method("PUT"))
             .and(path_regex(r"^/api/v4/projects/42/merge_requests/7$"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"description":"updated"}"#))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(r#"{"description":"updated"}"#),
+            )
             .mount(&server)
             .await;
 
@@ -996,10 +982,7 @@ mod tests {
 
         let forge = make_gitlab_forge(&server);
         let report = retry_pending(repo_path, &forge, &store).await.unwrap();
-        assert!(matches!(
-            report.outcomes[0].result,
-            RetryResult::StillNoMr
-        ));
+        assert!(matches!(report.outcomes[0].result, RetryResult::StillNoMr));
 
         // Entry still pending, attempt count incremented.
         let pending = store.list_pending_mr_updates(repo_path).unwrap();
@@ -1118,10 +1101,7 @@ mod tests {
             ))
             .mount(&server)
             .await;
-        let corrupted = format!(
-            "intro\n\n{}\n\nstale (no end marker)",
-            super::MARKER_START
-        );
+        let corrupted = format!("intro\n\n{}\n\nstale (no end marker)", super::MARKER_START);
         Mock::given(method("GET"))
             .and(path_regex(r"^/api/v4/projects/42/merge_requests/4$"))
             .respond_with(ResponseTemplate::new(200).set_body_string(format!(

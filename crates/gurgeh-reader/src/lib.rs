@@ -14,6 +14,9 @@ pub mod tasks;
 
 // Re-exports for convenience
 pub use error::{ReaderError, Result};
+pub use git::{
+    build_commit_message, build_per_task_commit_message, is_git_available, parse_gurgeh_trailers,
+};
 pub use jj::{
     aggregate_run_diff, attribute_team_changes, extract_session_changes, is_jj_available,
     merge_jj_into_sessions, per_commit_diffs, CommitDiff,
@@ -21,9 +24,6 @@ pub use jj::{
 pub use jsonl::{
     check_specs_for_files, extract_spec_references, parse_jsonl_file, parse_jsonl_reader,
     read_sessions_index,
-};
-pub use git::{
-    build_commit_message, build_per_task_commit_message, is_git_available, parse_gurgeh_trailers,
 };
 pub use prompts::group_sessions_into_prompts;
 pub use runs::group_sessions_into_runs;

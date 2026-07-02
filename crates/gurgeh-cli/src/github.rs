@@ -134,7 +134,10 @@ impl GithubClient {
             HeaderValue::from_str(&format!("Bearer {}", self.token))
                 .map_err(|e| GithubError::Other(format!("bad token header: {}", e)))?,
         );
-        h.insert(ACCEPT, HeaderValue::from_static("application/vnd.github+json"));
+        h.insert(
+            ACCEPT,
+            HeaderValue::from_static("application/vnd.github+json"),
+        );
         h.insert(USER_AGENT, HeaderValue::from_static(USER_AGENT_VALUE));
         h.insert(
             "X-GitHub-Api-Version",
@@ -150,10 +153,7 @@ impl GithubClient {
     ) -> Result<Option<PullRequest>, GithubError> {
         // GitHub's `head` filter expects `<owner>:<branch>` for cross-repo PRs.
         let head_filter = format!("{}:{}", self.owner, head_branch);
-        let url = format!(
-            "{}/repos/{}/{}/pulls",
-            self.base_url, self.owner, self.repo
-        );
+        let url = format!("{}/repos/{}/{}/pulls", self.base_url, self.owner, self.repo);
         let resp = self
             .http
             .get(&url)
@@ -447,7 +447,10 @@ mod tests {
             ("GITHUB_TOKEN", Some("ghp_xxxx")),
             ("GURGEH_GITHUB_OWNER", Some("heirloom")),
             ("GURGEH_GITHUB_REPO", Some("gurgeh")),
-            ("GURGEH_GITHUB_API_URL", Some("https://github.example.com/api/v3")),
+            (
+                "GURGEH_GITHUB_API_URL",
+                Some("https://github.example.com/api/v3"),
+            ),
         ]);
         let client = GithubClient::from_env().unwrap();
         assert_eq!(client.base_url, "https://github.example.com/api/v3");
@@ -501,7 +504,11 @@ mod tests {
             .mount(&server)
             .await;
         let client = make_client(&server);
-        assert!(client.locate_pr_by_branch("feat/x").await.unwrap().is_none());
+        assert!(client
+            .locate_pr_by_branch("feat/x")
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]
@@ -618,7 +625,9 @@ mod tests {
         // Then the client refetches via GET
         Mock::given(method("GET"))
             .and(path("/repos/heirloom/gurgeh/pulls/3"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"body":"latest-from-server"}"#))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(r#"{"body":"latest-from-server"}"#),
+            )
             .mount(&server)
             .await;
         let client = make_client(&server);
@@ -643,7 +652,10 @@ mod tests {
             .mount(&server)
             .await;
         let client = make_client(&server);
-        let err = client.patch_pr_description(3, "new", None).await.unwrap_err();
+        let err = client
+            .patch_pr_description(3, "new", None)
+            .await
+            .unwrap_err();
         assert!(matches!(err, GithubError::Unauthorized));
     }
 
@@ -656,7 +668,10 @@ mod tests {
             .mount(&server)
             .await;
         let client = make_client(&server);
-        let err = client.patch_pr_description(3, "new", None).await.unwrap_err();
+        let err = client
+            .patch_pr_description(3, "new", None)
+            .await
+            .unwrap_err();
         assert!(matches!(err, GithubError::Network(_)));
     }
 }

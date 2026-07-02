@@ -148,8 +148,7 @@ pub fn project_prompt(prompt: &Prompt) -> ReviewPrompt {
         .tasks
         .iter()
         .map(|t| {
-            let snap_ids: HashSet<&str> =
-                t.snapshot_ids.iter().map(|s| s.as_str()).collect();
+            let snap_ids: HashSet<&str> = t.snapshot_ids.iter().map(|s| s.as_str()).collect();
             let mut files: HashSet<String> = HashSet::new();
             for snap in &prompt.jj_snapshots {
                 if snap_ids.contains(snap.change_id.as_str()) {
@@ -319,8 +318,8 @@ mod tests {
     use tempfile::TempDir;
 
     use gurgeh_schema::{
-        AggregateFileChange, ChangeType, JjChange, Prompt, PromptOutcome, PromptStats,
-        PromptType, ReviewState, Task, TaskStatus,
+        AggregateFileChange, ChangeType, JjChange, Prompt, PromptOutcome, PromptStats, PromptType,
+        ReviewState, Task, TaskStatus,
     };
     use gurgeh_storage::LocalStore;
 
@@ -444,8 +443,7 @@ mod tests {
     /// Open an in-memory store rooted at a temp dir.
     fn make_store() -> (TempDir, LocalStore) {
         let dir = tempfile::tempdir().expect("tempdir");
-        let store =
-            LocalStore::open_with_memory_index(dir.path()).expect("open store");
+        let store = LocalStore::open_with_memory_index(dir.path()).expect("open store");
         (dir, store)
     }
 
@@ -577,9 +575,7 @@ mod tests {
         assert!(!resp
             .proposed_mr_description
             .contains("<!-- gurgeh-start -->"));
-        assert!(!resp
-            .proposed_mr_description
-            .contains("<!-- gurgeh-end -->"));
+        assert!(!resp.proposed_mr_description.contains("<!-- gurgeh-end -->"));
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -624,7 +620,10 @@ mod tests {
         assert!(mr.contains("### Prompt 1 of 2"));
         assert!(mr.contains("### Prompt 2 of 2"));
         // Comma-joined trailer.
-        assert!(mr.contains(", "), "multi-prompt trailer must be comma-joined");
+        assert!(
+            mr.contains(", "),
+            "multi-prompt trailer must be comma-joined"
+        );
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -670,10 +669,17 @@ mod tests {
 
         // Now amend the commit (changes the SHA — simulates a rebase), then
         // re-run; the trailer is still parsed off the new SHA.
-        run_git(repo.path(), &["commit", "--amend", "--no-edit", "--allow-empty"]);
+        run_git(
+            repo.path(),
+            &["commit", "--amend", "--no-edit", "--allow-empty"],
+        );
 
         let after = build_review_current_response(repo_path, &store).expect("after");
-        assert_eq!(after.prompts.len(), 1, "rebase must not surface promoted prompt again");
+        assert_eq!(
+            after.prompts.len(),
+            1,
+            "rebase must not surface promoted prompt again"
+        );
         assert_eq!(after.prompts[0].user_message, "add tests for X");
     }
 
@@ -711,8 +717,14 @@ mod tests {
         assert_eq!(resp.prompts.len(), 1);
         let rp = &resp.prompts[0];
         assert_eq!(rp.tasks.len(), 2);
-        assert_eq!(rp.tasks[0].files, vec!["a.rs".to_string(), "shared.rs".to_string()]);
-        assert_eq!(rp.tasks[1].files, vec!["b.rs".to_string(), "shared.rs".to_string()]);
+        assert_eq!(
+            rp.tasks[0].files,
+            vec!["a.rs".to_string(), "shared.rs".to_string()]
+        );
+        assert_eq!(
+            rp.tasks[1].files,
+            vec!["b.rs".to_string(), "shared.rs".to_string()]
+        );
         // Prompt-level files unioned, with line counts from files_changed.
         assert_eq!(rp.files.len(), 3);
     }

@@ -47,10 +47,7 @@ pub fn detect_task_file_overlaps(tasks: &[Task], snapshots: &[JjChange]) -> Vec<
             if let Some(snap) = snap_by_id.get(snap_id.as_str()) {
                 for file in &snap.files {
                     if seen_files_for_this_task.insert(file.as_str()) {
-                        file_to_tasks
-                            .entry(file.clone())
-                            .or_default()
-                            .push(task.id);
+                        file_to_tasks.entry(file.clone()).or_default().push(task.id);
                     }
                 }
             }
@@ -140,10 +137,7 @@ pub fn order_tasks_chronologically(tasks: &[Task]) -> Vec<&Task> {
 /// Assign jj change_ids to tasks by timestamp.
 ///
 /// A snapshot belongs to whichever task started most recently before it.
-pub fn correlate_snapshots_to_tasks(
-    tasks: &mut [Task],
-    snapshots: &[(String, DateTime<Utc>)],
-) {
+pub fn correlate_snapshots_to_tasks(tasks: &mut [Task], snapshots: &[(String, DateTime<Utc>)]) {
     if tasks.is_empty() {
         return;
     }
@@ -179,10 +173,7 @@ pub fn correlate_snapshots_to_tasks(
 
 // ─── Priority 1: TodoWrite / TaskCreate tool calls ───────────────────────
 
-fn extract_from_tool_calls(
-    conversation: &[ConversationMessage],
-    prompt_id: Uuid,
-) -> Vec<Task> {
+fn extract_from_tool_calls(conversation: &[ConversationMessage], prompt_id: Uuid) -> Vec<Task> {
     let mut tasks = Vec::new();
 
     for msg in conversation {
@@ -196,10 +187,7 @@ fn extract_from_tool_calls(
                             .unwrap_or("Unnamed task")
                             .to_string();
 
-                        let status = match todo
-                            .get("status")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
+                        let status = match todo.get("status").and_then(|v| v.as_str()).unwrap_or("")
                         {
                             "completed" => TaskStatus::Completed,
                             "in_progress" | "in-progress" => TaskStatus::InProgress,
@@ -228,10 +216,7 @@ fn extract_from_tool_calls(
 
 // ─── Priority 2: Numbered plans ─────────────────────────────────────────
 
-fn extract_from_numbered_plans(
-    conversation: &[ConversationMessage],
-    prompt_id: Uuid,
-) -> Vec<Task> {
+fn extract_from_numbered_plans(conversation: &[ConversationMessage], prompt_id: Uuid) -> Vec<Task> {
     for msg in conversation {
         if msg.role != MessageRole::Assistant {
             continue;
@@ -480,7 +465,8 @@ mod tests {
 
     #[test]
     fn test_numbered_plan_extraction() {
-        let text = "Here's my plan:\n1. Parse the input files\n2. Transform the data\n3. Write the output";
+        let text =
+            "Here's my plan:\n1. Parse the input files\n2. Transform the data\n3. Write the output";
         let conversation = vec![make_assistant_msg(text, ts(2000))];
         let tasks = extract_tasks(&conversation, prompt_id());
 
@@ -533,9 +519,10 @@ mod tests {
 
     #[test]
     fn test_transition_next_ill() {
-        let conversation = vec![
-            make_assistant_msg("Next, I'll implement the parser.", ts(3000)),
-        ];
+        let conversation = vec![make_assistant_msg(
+            "Next, I'll implement the parser.",
+            ts(3000),
+        )];
         let tasks = extract_tasks(&conversation, prompt_id());
 
         assert_eq!(tasks.len(), 1);
@@ -559,10 +546,7 @@ mod tests {
 
         let conversation = vec![
             make_msg_with_tool_calls(ts(1000), vec![tool_call]),
-            make_assistant_msg(
-                "Plan:\n1. From numbered list\n2. Another item",
-                ts(2000),
-            ),
+            make_assistant_msg("Plan:\n1. From numbered list\n2. Another item", ts(2000)),
         ];
 
         let tasks = extract_tasks(&conversation, prompt_id());

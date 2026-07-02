@@ -18,7 +18,6 @@ use gurgeh_storage::{LocalStore, StorageLayout};
 
 /// Open the default Gurgeh local store at `~/.gurgeh/`.
 pub fn open_store() -> Result<LocalStore, Box<dyn std::error::Error>> {
-    let layout =
-        StorageLayout::default_location().ok_or("Could not determine home directory")?;
+    let layout = StorageLayout::default_location().ok_or("Could not determine home directory")?;
     Ok(LocalStore::open(layout.root())?)
 }

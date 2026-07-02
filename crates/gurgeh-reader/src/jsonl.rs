@@ -93,8 +93,10 @@ pub fn parse_jsonl_reader<R: BufRead>(reader: R, project_path: &str) -> Result<S
 }
 
 fn parse_raw_record(line: &str, line_num: usize) -> Result<RawRecord> {
-    let v: Value =
-        serde_json::from_str(line).map_err(|e| ReaderError::JsonParse { line: line_num, source: e })?;
+    let v: Value = serde_json::from_str(line).map_err(|e| ReaderError::JsonParse {
+        line: line_num,
+        source: e,
+    })?;
 
     let record_type = v
         .get("type")
@@ -161,10 +163,7 @@ fn parse_raw_record(line: &str, line_num: usize) -> Result<RawRecord> {
         .and_then(|b| b.as_bool())
         .unwrap_or(false);
 
-    let cwd = v
-        .get("cwd")
-        .and_then(|c| c.as_str())
-        .map(|s| s.to_string());
+    let cwd = v.get("cwd").and_then(|c| c.as_str()).map(|s| s.to_string());
 
     let slug = v
         .get("slug")
@@ -205,11 +204,9 @@ fn assemble_session(
 
     // Extract slug and repo_root
     for rec in records {
-        if rec.record_type == "system" {
-            if rec.subtype.is_none() {
-                if let Some(ref s) = rec.slug {
-                    session.slug = Some(s.clone());
-                }
+        if rec.record_type == "system" && rec.subtype.is_none() {
+            if let Some(ref s) = rec.slug {
+                session.slug = Some(s.clone());
             }
         }
         // Use cwd from first record that has it (most records carry cwd)
@@ -285,10 +282,7 @@ fn assemble_session(
                         .and_then(|m| m.get("preTokens"))
                         .and_then(|t| t.as_u64());
 
-                    let last_msg_uuid = rec
-                        .logical_parent_uuid
-                        .clone()
-                        .unwrap_or_default();
+                    let last_msg_uuid = rec.logical_parent_uuid.clone().unwrap_or_default();
 
                     compactions.push(CompactionEvent {
                         timestamp: rec.timestamp,
@@ -434,10 +428,7 @@ fn detect_session_id(records: &[RawRecord]) -> String {
 // Message content extraction
 // ─────────────────────────────────────────────────────────────
 
-fn extract_message_content(
-    message: Option<&Value>,
-    _record_type: &str,
-) -> (String, Vec<ToolCall>) {
+fn extract_message_content(message: Option<&Value>, _record_type: &str) -> (String, Vec<ToolCall>) {
     let Some(msg) = message else {
         return (String::new(), Vec::new());
     };
@@ -483,10 +474,7 @@ fn extract_message_content(
                             .unwrap_or("")
                             .to_string();
                         if let Some(obj) = input.as_object_mut() {
-                            obj.insert(
-                                "__tool_use_id__".to_string(),
-                                Value::String(tool_id),
-                            );
+                            obj.insert("__tool_use_id__".to_string(), Value::String(tool_id));
                         }
 
                         tool_calls.push(ToolCall {
@@ -550,9 +538,7 @@ fn extract_file_access(
             .or_else(|| input.get("path"))
             .and_then(|p| p.as_str())
         {
-            let entry = map
-                .entry(path.to_string())
-                .or_insert((0, timestamp));
+            let entry = map.entry(path.to_string()).or_insert((0, timestamp));
             entry.0 += 1;
             if timestamp < entry.1 {
                 entry.1 = timestamp;
@@ -561,11 +547,7 @@ fn extract_file_access(
     }
 }
 
-fn extract_file_change(
-    tool_name: &str,
-    input: &Value,
-    map: &mut HashMap<String, FileChange>,
-) {
+fn extract_file_change(tool_name: &str, input: &Value, map: &mut HashMap<String, FileChange>) {
     match tool_name {
         "Write" | "write" => {
             if let Some(path) = input
@@ -573,10 +555,7 @@ fn extract_file_change(
                 .or_else(|| input.get("path"))
                 .and_then(|p| p.as_str())
             {
-                let content = input
-                    .get("content")
-                    .and_then(|c| c.as_str())
-                    .unwrap_or("");
+                let content = input.get("content").and_then(|c| c.as_str()).unwrap_or("");
                 let lines = content.lines().count() as u32;
 
                 let entry = map.entry(path.to_string()).or_insert_with(|| FileChange {
@@ -695,7 +674,11 @@ fn extract_bash_file_ops(cmd: &str, map: &mut HashMap<String, FileChange>) {
         if window[0] == ">" || window[0] == ">>" {
             let target = window[1];
             if !target.starts_with('-') {
-                let ct = if window[0] == ">" { ChangeType::Created } else { ChangeType::Modified };
+                let ct = if window[0] == ">" {
+                    ChangeType::Created
+                } else {
+                    ChangeType::Modified
+                };
                 insert(target, ct, None);
             }
         }
@@ -789,7 +772,11 @@ fn has_nonzero_failed_mention(lower: &str) -> bool {
             // No numeric count before "failed" (e.g. "test result: failed.")
             return true;
         }
-        if lower[start..end].parse::<u64>().map(|n| n > 0).unwrap_or(true) {
+        if lower[start..end]
+            .parse::<u64>()
+            .map(|n| n > 0)
+            .unwrap_or(true)
+        {
             return true;
         }
         search_from = idx + "failed".len();
@@ -942,10 +929,7 @@ pub fn derive_session_outcome(commands: &[CommandExecution]) -> SessionOutcome {
     }
 
     // Find last test command
-    let last_test = commands
-        .iter()
-        .rev()
-        .find(|c| is_test_command(&c.command));
+    let last_test = commands.iter().rev().find(|c| is_test_command(&c.command));
 
     if let Some(cmd) = last_test {
         return match cmd.exit_code {
@@ -956,10 +940,7 @@ pub fn derive_session_outcome(commands: &[CommandExecution]) -> SessionOutcome {
     }
 
     // Find last build command
-    let last_build = commands
-        .iter()
-        .rev()
-        .find(|c| is_build_command(&c.command));
+    let last_build = commands.iter().rev().find(|c| is_build_command(&c.command));
 
     if let Some(cmd) = last_build {
         return match cmd.exit_code {
@@ -1039,8 +1020,7 @@ fn text_mentions_path(text: &str, path: &str) -> bool {
     }
     let path_components: Vec<&str> = path.split('/').filter(|c| !c.is_empty()).collect();
     let bytes = text.as_bytes();
-    let is_path_char =
-        |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-');
+    let is_path_char = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-');
 
     let mut from = 0;
     while let Some(rel) = text[from..].find(filename) {
@@ -1060,8 +1040,7 @@ fn text_mentions_path(text: &str, path: &str) -> bool {
         // of a longer name (e.g. "config.rs" inside "reconfig.rsync").
         if tok_end == end {
             let token = &text[tok_start..tok_end];
-            let tok_components: Vec<&str> =
-                token.split('/').filter(|c| !c.is_empty()).collect();
+            let tok_components: Vec<&str> = token.split('/').filter(|c| !c.is_empty()).collect();
             let k = tok_components.len().min(path_components.len());
             if k > 0
                 && tok_components[tok_components.len() - k..]
@@ -1098,10 +1077,7 @@ fn text_mentions_path(text: &str, path: &str) -> bool {
 
 /// Enhanced unexplained detection: also check referenced spec files.
 /// Call this after initial parsing to layer in spec-based detection.
-pub fn check_specs_for_files(
-    session: &mut Session,
-    spec_contents: &HashMap<String, String>,
-) {
+pub fn check_specs_for_files(session: &mut Session, spec_contents: &HashMap<String, String>) {
     for file_change in &mut session.files_changed {
         if file_change.discussed_in_conversation == Some(true) {
             continue; // Already explained
@@ -1161,8 +1137,7 @@ fn extract_spec_paths_from_text(text: &str, refs: &mut Vec<String>) {
     // Match /specs/*.md patterns
     for word in text.split_whitespace() {
         let clean = word.trim_matches(|c: char| c == '(' || c == ')' || c == '"' || c == '\'');
-        if clean.contains("/specs/") && clean.ends_with(".md")
-            && !refs.contains(&clean.to_string())
+        if clean.contains("/specs/") && clean.ends_with(".md") && !refs.contains(&clean.to_string())
         {
             refs.push(clean.to_string());
         }
@@ -1174,9 +1149,7 @@ fn extract_spec_paths_from_text(text: &str, refs: &mut Vec<String>) {
 // ─────────────────────────────────────────────────────────────
 
 /// Read sessions-index.json metadata.
-pub fn read_sessions_index(
-    index_path: &Path,
-) -> Result<HashMap<String, SessionIndexEntry>> {
+pub fn read_sessions_index(index_path: &Path) -> Result<HashMap<String, SessionIndexEntry>> {
     let content = std::fs::read_to_string(index_path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             ReaderError::FileNotFound(index_path.display().to_string())
@@ -1290,10 +1263,7 @@ mod tests {
         let path = test_data_path("sample-session-basic.jsonl");
         let session = parse_jsonl_file(&path, "/home/user/project").unwrap();
 
-        assert!(
-            !session.files_read.is_empty(),
-            "should have file reads"
-        );
+        assert!(!session.files_read.is_empty(), "should have file reads");
         let read = session
             .files_read
             .iter()
@@ -1389,10 +1359,7 @@ mod tests {
         );
 
         // Test: no commands → Incomplete
-        assert_eq!(
-            derive_session_outcome(&[]),
-            SessionOutcome::Incomplete
-        );
+        assert_eq!(derive_session_outcome(&[]), SessionOutcome::Incomplete);
 
         // Test: non-test commands → Incomplete
         let commands = vec![CommandExecution {
@@ -1558,7 +1525,10 @@ THIS IS NOT JSON
         let sa = parse_jsonl_reader(Cursor::new(input_a.as_bytes()), "/project").unwrap();
         let sb = parse_jsonl_reader(Cursor::new(input_b.as_bytes()), "/project").unwrap();
 
-        assert_ne!(sa.id, sb.id, "different source sessions must produce different IDs");
+        assert_ne!(
+            sa.id, sb.id,
+            "different source sessions must produce different IDs"
+        );
     }
 
     #[test]
@@ -1576,11 +1546,7 @@ THIS IS NOT JSON
 
     // ── Unexplained-changes semantics (correctness gate CG3) ──
 
-    fn session_with_change(
-        prose: &str,
-        tool_calls: Vec<ToolCall>,
-        changed_path: &str,
-    ) -> Session {
+    fn session_with_change(prose: &str, tool_calls: Vec<ToolCall>, changed_path: &str) -> Session {
         let mut s = Session::new("t".to_string(), "/project".to_string());
         s.conversation.push(ConversationMessage {
             index: 0,
@@ -1672,7 +1638,11 @@ THIS IS NOT JSON
 
     #[test]
     fn test_bare_filename_mention_explains_file() {
-        let mut s = session_with_change("Now update lib.rs with the new module", vec![], "y/src/lib.rs");
+        let mut s = session_with_change(
+            "Now update lib.rs with the new module",
+            vec![],
+            "y/src/lib.rs",
+        );
         mark_discussed_files(&mut s);
         assert_eq!(s.files_changed[0].discussed_in_conversation, Some(true));
     }
@@ -1680,7 +1650,8 @@ THIS IS NOT JSON
     #[test]
     fn test_parent_dir_name_alone_does_not_explain() {
         // "src" appearing in prose must not explain every file under src/.
-        let mut s = session_with_change("The src layout looks fine", vec![], "src/secret_helper.rs");
+        let mut s =
+            session_with_change("The src layout looks fine", vec![], "src/secret_helper.rs");
         mark_discussed_files(&mut s);
         assert_eq!(s.files_changed[0].discussed_in_conversation, Some(false));
     }
@@ -1717,7 +1688,10 @@ THIS IS NOT JSON
     fn test_bash_sed_inplace_detected_as_file_change() {
         let mut map = HashMap::new();
         extract_bash_file_ops("sed -i '' s/a/b/ src/config.rs", &mut map);
-        assert!(map.contains_key("src/config.rs"), "sed -i must register a modification");
+        assert!(
+            map.contains_key("src/config.rs"),
+            "sed -i must register a modification"
+        );
         assert_eq!(map["src/config.rs"].change_type, ChangeType::Modified);
     }
 
@@ -1725,7 +1699,10 @@ THIS IS NOT JSON
     fn test_bash_redirect_detected_as_file_change() {
         let mut map = HashMap::new();
         extract_bash_file_ops("echo hello > out.txt", &mut map);
-        assert!(map.contains_key("out.txt"), "output redirect must register a change");
+        assert!(
+            map.contains_key("out.txt"),
+            "output redirect must register a change"
+        );
         let mut map2 = HashMap::new();
         extract_bash_file_ops("cargo test >> logs/test.log", &mut map2);
         assert!(map2.contains_key("logs/test.log"));
@@ -1745,14 +1722,18 @@ THIS IS NOT JSON
     fn test_bash_rm_with_flags_detected() {
         let mut map = HashMap::new();
         extract_bash_file_ops("rm -rf build/ cache.db", &mut map);
-        assert!(map.contains_key("cache.db"), "rm -rf targets must register as deletions");
+        assert!(
+            map.contains_key("cache.db"),
+            "rm -rf targets must register as deletions"
+        );
         assert_eq!(map["cache.db"].change_type, ChangeType::Deleted);
     }
 
     #[test]
     fn test_cargo_failure_output_with_passed_substring_is_failure() {
         // Real cargo failure output always contains "passed" — must not parse as success.
-        let result = "test result: FAILED. 5 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out";
+        let result =
+            "test result: FAILED. 5 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out";
         assert_eq!(parse_exit_code_from_result(Some(result)), Some(1));
     }
 

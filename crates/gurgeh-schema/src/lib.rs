@@ -72,7 +72,11 @@ impl Run {
     pub fn deterministic_id(session_ids: &[Uuid]) -> Uuid {
         let mut sorted: Vec<Uuid> = session_ids.to_vec();
         sorted.sort();
-        let combined: String = sorted.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(",");
+        let combined: String = sorted
+            .iter()
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
         Uuid::new_v5(&GURGEH_NS, format!("run:{}", combined).as_bytes())
     }
 }
@@ -194,8 +198,7 @@ pub struct Session {
 
 /// Namespace UUID for Gurgeh deterministic IDs (randomly generated, fixed).
 const GURGEH_NS: Uuid = Uuid::from_bytes([
-    0x7a, 0x3b, 0xc1, 0x0e, 0x4f, 0x2d, 0x4a, 0x8b,
-    0x9c, 0x1d, 0x5e, 0x6f, 0x7a, 0x8b, 0x9c, 0x0d,
+    0x7a, 0x3b, 0xc1, 0x0e, 0x4f, 0x2d, 0x4a, 0x8b, 0x9c, 0x1d, 0x5e, 0x6f, 0x7a, 0x8b, 0x9c, 0x0d,
 ]);
 
 impl Session {
@@ -466,7 +469,11 @@ impl Prompt {
     pub fn deterministic_id(session_ids: &[Uuid]) -> Uuid {
         let mut sorted: Vec<Uuid> = session_ids.to_vec();
         sorted.sort();
-        let combined: String = sorted.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(",");
+        let combined: String = sorted
+            .iter()
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
         Uuid::new_v5(&GURGEH_NS, format!("prompt:{}", combined).as_bytes())
     }
 }
@@ -706,12 +713,18 @@ mod tests {
     use super::*;
 
     fn make_minimal_session() -> Session {
-        Session::new("test-session-001".to_string(), "/home/user/project".to_string())
+        Session::new(
+            "test-session-001".to_string(),
+            "/home/user/project".to_string(),
+        )
     }
 
     fn make_full_session() -> Session {
         let now = Utc::now();
-        let mut session = Session::new("full-session-001".to_string(), "/home/user/project".to_string());
+        let mut session = Session::new(
+            "full-session-001".to_string(),
+            "/home/user/project".to_string(),
+        );
         session.slug = Some("implement-auth".to_string());
         session.repo_root = Some("/home/user/project".to_string());
         session.branch = Some("main".to_string());
@@ -824,7 +837,10 @@ mod tests {
 
         let pid1 = Prompt::deterministic_id(&[id_a, id_b]);
         let pid2 = Prompt::deterministic_id(&[id_b, id_a]);
-        assert_eq!(pid1, pid2, "same session set must produce same prompt id regardless of order");
+        assert_eq!(
+            pid1, pid2,
+            "same session set must produce same prompt id regardless of order"
+        );
         assert_eq!(pid1.get_version().unwrap(), uuid::Version::Sha1);
     }
 
@@ -832,7 +848,10 @@ mod tests {
     fn test_prompt_deterministic_id_differs_from_run_id_for_same_sessions() {
         // A Prompt and a Run over the same session set must not collide.
         let id_a = Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap();
-        assert_ne!(Prompt::deterministic_id(&[id_a]), Run::deterministic_id(&[id_a]));
+        assert_ne!(
+            Prompt::deterministic_id(&[id_a]),
+            Run::deterministic_id(&[id_a])
+        );
     }
 
     #[test]
@@ -881,7 +900,10 @@ mod tests {
         assert_eq!(deserialized.source_session_id, session.source_session_id);
         assert_eq!(deserialized.outcome, session.outcome);
         assert_eq!(deserialized.slug, session.slug);
-        assert_eq!(deserialized.files_changed.len(), session.files_changed.len());
+        assert_eq!(
+            deserialized.files_changed.len(),
+            session.files_changed.len()
+        );
         assert_eq!(deserialized.conversation.len(), session.conversation.len());
     }
 
@@ -1181,7 +1203,10 @@ mod tests {
     // ── v2 Prompt/Task type tests ──
 
     fn make_minimal_prompt() -> Prompt {
-        Prompt::new("Add authentication".to_string(), "/home/user/project".to_string())
+        Prompt::new(
+            "Add authentication".to_string(),
+            "/home/user/project".to_string(),
+        )
     }
 
     #[test]
@@ -1259,7 +1284,10 @@ mod tests {
     fn test_prompt_type_serde() {
         let types = vec![
             (PromptType::Interactive, r#""interactive""#),
-            (PromptType::RalphLoop { iteration_count: 5 }, r#"{"ralph_loop":{"iteration_count":5}}"#),
+            (
+                PromptType::RalphLoop { iteration_count: 5 },
+                r#"{"ralph_loop":{"iteration_count":5}}"#,
+            ),
             (PromptType::AgentTeam, r#""agent_team""#),
         ];
         for (pt, expected) in &types {
@@ -1274,9 +1302,15 @@ mod tests {
     fn test_prompt_outcome_serde() {
         let outcomes = vec![
             PromptOutcome::AllPassed,
-            PromptOutcome::PartialFailure { passed: 3, failed: 1 },
+            PromptOutcome::PartialFailure {
+                passed: 3,
+                failed: 1,
+            },
             PromptOutcome::AllFailed,
-            PromptOutcome::InProgress { completed: 2, total: 5 },
+            PromptOutcome::InProgress {
+                completed: 2,
+                total: 5,
+            },
             PromptOutcome::Unknown,
         ];
         for o in outcomes {

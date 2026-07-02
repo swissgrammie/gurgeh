@@ -46,12 +46,10 @@ impl MrInitOutcome {
                 "Next: run `gurgeh mr-update` to populate the section.".to_string(),
             ],
             MrInitOutcome::AlreadyPresent { id, web_url, forge } => vec![
-                format!(
-                    "Gurgeh markers already present in {}",
-                    label(forge, *id)
-                ),
+                format!("Gurgeh markers already present in {}", label(forge, *id)),
                 format!("  {}", web_url),
-                "No change made. If you intended to refresh the content, run `gurgeh mr-update`.".to_string(),
+                "No change made. If you intended to refresh the content, run `gurgeh mr-update`."
+                    .to_string(),
             ],
             MrInitOutcome::NoMrYet { branch } => vec![
                 format!("No MR/PR exists for branch `{}` yet.", branch),
@@ -74,12 +72,9 @@ pub enum MrInitError {
 ///
 /// Idempotent: if both markers are already present, returns `AlreadyPresent`
 /// without modifying the description.
-pub async fn run_mr_init(
-    repo_path: &str,
-    forge: &Forge,
-) -> Result<MrInitOutcome, MrInitError> {
-    let branch = gurgeh_reader::scope::current_branch(repo_path)
-        .ok_or(MrInitError::DetachedHead)?;
+pub async fn run_mr_init(repo_path: &str, forge: &Forge) -> Result<MrInitOutcome, MrInitError> {
+    let branch =
+        gurgeh_reader::scope::current_branch(repo_path).ok_or(MrInitError::DetachedHead)?;
 
     let mr = forge.locate_mr_by_branch(&branch).await?;
     let mr = match mr {
@@ -223,9 +218,10 @@ mod tests {
             .await;
         Mock::given(method("GET"))
             .and(path_regex(r"^/api/v4/projects/42/merge_requests/8$"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(
-                r#"{"description":"Author intro paragraph."}"#,
-            ))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(r#"{"description":"Author intro paragraph."}"#),
+            )
             .mount(&server)
             .await;
         Mock::given(method("PUT"))
