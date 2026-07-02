@@ -45,7 +45,7 @@ gurgeh --version
 gurgeh --help
 ```
 
-You should see the subcommand list: `ingest`, `list`, `show`, `diff`, `serve`, `commit`, `review`, `mr-update`, `version`.
+You should see the subcommand list: `ingest`, `list`, `show`, `diff`, `serve`, `commit`, `review`, `mr-update`, `mr-init`, `hooks`, `version`.
 
 ## Step 2 — Run `gurgeh ingest` once
 
@@ -252,6 +252,36 @@ chmod +x .claude/hooks/*.sh
 These hooks call `jj describe` and `jj new` automatically when an agent finishes a task or when tests pass. Without them, you'll only see the agent's final state, not intermediate snapshots.
 
 (If those example hook files don't exist in this repo yet, copy from the AGENTS.md documentation — that's the canonical reference.)
+
+## Step 7 — Turn on live capture (recommended)
+
+In each repo where you use Claude Code:
+
+```bash
+gurgeh hooks install          # requires an existing .claude/ dir
+gurgeh hooks install --create # creates .claude/ if the repo has none
+```
+
+This wires six Claude Code hook events (`SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure`, `Stop`, `SessionEnd`) into `<repo>/.claude/settings.json`, each running `gurgeh hook-handler <event>`. Any hooks you already have (e.g. the jj hooks from Step 6) are preserved — install merges, and running it twice is a no-op.
+
+What you get:
+
+- **Real exit codes.** Bash results are captured as observed events (spooled to `~/.gurgeh/events/`), so command outcomes come from the actual exit code, not text inference. In the stored session you'll see `exit_code_source: observed`.
+- **Fresh dashboard on every turn.** The `Stop` hook ingests the session the moment the agent finishes responding — no manual `gurgeh ingest` needed for hook-enabled repos.
+
+The hooks are purely observational: they always exit 0, never write to the agent's stdout, and cannot affect your session. Capture problems are logged to `~/.gurgeh/events/errors.log` instead of interrupting anything.
+
+Verify:
+
+```bash
+gurgeh hooks status
+```
+
+You should see all six events reported as wired. To remove only Gurgeh's entries (other hooks untouched):
+
+```bash
+gurgeh hooks uninstall
+```
 
 ## Common first-time issues
 

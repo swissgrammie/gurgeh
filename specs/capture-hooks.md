@@ -1,5 +1,7 @@
 # Claude Code Hooks Integration
 
+> **Superseded by `docs/plans/2026-07-02-hooks-capture-spike-design.md` (implemented).** That design doc — including its empirical addendum on real payload shapes — is the authority; this spec predates the prompt-centric model and the PostToolUse exit-code discovery and is kept for historical context only.
+
 > Hooks that trigger Gurgeh's processing pipeline on session lifecycle events.
 
 ## Overview
