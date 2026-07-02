@@ -232,12 +232,24 @@ fn extract_cwd_from_transcript(path: &Path) -> Option<String> {
 }
 
 /// Ingest all JSONL files from a Claude Code project directory.
+///
+/// `events_dir` is the hook-event spool directory (`~/.gurgeh/events` in
+/// production): each parsed session's spool is merged exactly as the
+/// Stop-hook path does, so a batch re-ingest can never regress observed
+/// exit codes back to inferred ones.
 pub fn ingest_project(
     store: &LocalStore,
     project_path: &str,
     project_dir: &Path,
+    events_dir: &Path,
 ) -> Result<IngestResult, Box<dyn std::error::Error>> {
     let mut sessions = Vec::new();
+
+    // The lock must cover everything from file discovery onward: the parsed
+    // file set becomes the prune live-set, so a session whose Stop-hook
+    // ingest lands between our parse and our prune would otherwise be
+    // pruned into an orphan.
+    let _lock = acquire_project_ingest_lock(store, project_path)?;
 
     // Find all .jsonl files
     let jsonl_files = find_jsonl_files(project_dir)?;
@@ -250,11 +262,17 @@ pub fn ingest_project(
         });
     }
 
-    // Parse each JSONL file into a Session
+    // Parse each JSONL file into a Session, merging its hook-event spool
+    // (observed execution facts) exactly like the Stop-hook path.
     for path in &jsonl_files {
         match parse_jsonl_file(path, project_path) {
-            Ok(session) => {
+            Ok(mut session) => {
                 if !session.source_session_id.is_empty() {
+                    let spool_path = events_dir.join(format!("{}.jsonl", session.id));
+                    if spool_path.exists() {
+                        let spool = gurgeh_reader::read_spool(&spool_path);
+                        gurgeh_reader::merge_hook_events(&mut session, &spool);
+                    }
                     sessions.push(session);
                 }
             }
@@ -290,10 +308,6 @@ pub fn ingest_project(
     let prompt_count = prompts.len() as u32;
     let unexplained_count: u32 = runs.iter().map(|r| r.unexplained_files.len() as u32).sum();
 
-    // Store sessions and runs. Same critical section as the Stop-hook path:
-    // hold the project ingest lock across save+prune so a concurrent
-    // single-session ingest can't be orphaned by our prune (or vice versa).
-    let _lock = acquire_project_ingest_lock(store, project_path)?;
     for session in &sessions {
         store.save_session(session)?;
     }
@@ -656,6 +670,59 @@ mod tests {
         // Both sessions point at the live prompt.
         let live = h.store.get_prompt(prompts[0].id).unwrap().unwrap();
         assert_eq!(live.session_ids.len(), 2);
+    }
+
+    // ── batch ingest honors the spool too (observed-wins everywhere) ─
+    // `gurgeh ingest` re-parses transcripts from scratch; if it skips the
+    // spool, every batch re-ingest silently overwrites hook-observed exit
+    // codes with text-inferred ones — observed data must never regress to
+    // inferred, whichever ingest path ran last.
+
+    #[test]
+    fn batch_ingest_merges_spool_observed_exit_codes() {
+        let h = harness();
+        // A "project dir" holding the fixture transcript, as ~/.claude/projects would.
+        let project_dir = TempDir::new().unwrap();
+        std::fs::copy(
+            fixture_transcript(),
+            project_dir.path().join("session.jsonl"),
+        )
+        .unwrap();
+        // Spool: the hook observed exit 2 for the fixture's Bash call whose
+        // stdout text looks like success (inferred 0).
+        let spool_line = serde_json::json!({
+            "received_at": "2026-07-02T10:00:00Z",
+            "hook_event": "post-tool-use",
+            "payload": {
+                "session_id": FIXTURE_SOURCE_ID,
+                "cwd": FIXTURE_PROJECT,
+                "hook_event_name": "PostToolUse",
+                "tool_use_id": "toolu_bash_001",
+                "tool_name": "Bash",
+                "tool_input": {"command": "cargo test"},
+                "tool_output": {"exit_code": 2, "stderr": "error: linker failed"}
+            }
+        });
+        std::fs::write(
+            h.events.join(format!("{}.jsonl", fixture_session_id())),
+            format!("{spool_line}\n"),
+        )
+        .unwrap();
+
+        ingest_project(&h.store, FIXTURE_PROJECT, project_dir.path(), &h.events).unwrap();
+
+        let stored = h.store.get_session(fixture_session_id()).unwrap().unwrap();
+        let cmd = stored
+            .commands
+            .iter()
+            .find(|c| c.tool_use_id.as_deref() == Some("toolu_bash_001"))
+            .unwrap();
+        assert_eq!(
+            cmd.exit_code,
+            Some(2),
+            "observed code survives batch ingest"
+        );
+        assert_eq!(cmd.exit_code_source, Some(ExitCodeSource::Observed));
     }
 
     // ── concurrent Stop hooks must not orphan each other ────────────

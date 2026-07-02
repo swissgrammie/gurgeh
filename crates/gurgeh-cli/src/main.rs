@@ -378,8 +378,16 @@ fn cmd_ingest(all: bool) -> Result<(), Box<dyn std::error::Error>> {
     let mut total_prompts = 0u32;
     let mut total_unexplained = 0u32;
 
+    // Hook-event spool location — same derivation as the hook handler, so
+    // batch ingest merges the observed execution facts the hooks captured.
+    let events_dir = std::env::var("HOME")
+        .ok()
+        .filter(|home| !home.is_empty())
+        .map(|home| PathBuf::from(home).join(".gurgeh").join("events"))
+        .unwrap_or_default();
+
     for (project_path, project_dir) in &projects {
-        let result = ingest::ingest_project(&store, project_path, project_dir)?;
+        let result = ingest::ingest_project(&store, project_path, project_dir, &events_dir)?;
         total_sessions += result.sessions;
         total_runs += result.runs;
         total_prompts += result.prompts;
