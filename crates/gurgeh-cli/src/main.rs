@@ -105,8 +105,27 @@ enum Commands {
         /// Hook event name in kebab-case (e.g. post-tool-use, stop)
         event: String,
     },
+    /// Manage the Claude Code hooks that feed Gurgeh live capture (.claude/settings.json)
+    Hooks {
+        #[command(subcommand)]
+        action: HooksAction,
+    },
     /// Print version info
     Version,
+}
+
+#[derive(Subcommand)]
+enum HooksAction {
+    /// Install the six gurgeh hook entries into this project's .claude/settings.json
+    Install {
+        /// Create .claude/ (and settings.json) if this project doesn't have one yet
+        #[arg(long)]
+        create: bool,
+    },
+    /// Remove every gurgeh hook entry (other hooks are left untouched)
+    Uninstall,
+    /// Report which hook events are wired to gurgeh
+    Status,
 }
 
 fn main() {
@@ -140,6 +159,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         // Observational hook path: always exits 0, never reaches the
         // generic error handler in main() (which would exit 1).
         Commands::HookHandler { event } => std::process::exit(cmd_hook_handler(&event)),
+        Commands::Hooks { action } => cmd_hooks(action),
         Commands::Version => {
             println!("gurgeh {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -231,6 +251,88 @@ fn cmd_hook_handler(event: &str) -> i32 {
     let events_dir = PathBuf::from(home).join(".gurgeh").join("events");
     let spool = gurgeh_cli::hooks::SpoolWriter::new(events_dir);
     gurgeh_cli::hooks::run_hook_handler(event, std::io::stdin().lock(), &spool)
+}
+
+/// `gurgeh hooks install|uninstall|status`: project-scope Claude Code
+/// settings editing. Scope is a parameter internally (`--user` is a Phase 1
+/// one-liner) but only Project is exposed on the CLI.
+fn cmd_hooks(action: HooksAction) -> Result<(), Box<dyn std::error::Error>> {
+    use gurgeh_cli::hooks_config::{self, Scope};
+
+    let cwd = std::env::current_dir()?;
+    match action {
+        HooksAction::Install { create } => {
+            let report = hooks_config::install(&cwd, Scope::Project, create)?;
+            if report.created_claude_dir {
+                println!(
+                    "Created {}",
+                    report.settings_path.parent().unwrap().display()
+                );
+            }
+            if !report.added.is_empty() {
+                println!(
+                    "Installed gurgeh hooks for {} events into {}:",
+                    report.added.len(),
+                    report.settings_path.display()
+                );
+                for event in &report.added {
+                    println!("  + {}", event);
+                }
+            }
+            if !report.already_present.is_empty() {
+                println!(
+                    "{} events were already installed:",
+                    report.already_present.len()
+                );
+                for event in &report.already_present {
+                    println!("  = {}", event);
+                }
+            }
+            println!("\nVerify with `gurgeh hooks status`. Remove with `gurgeh hooks uninstall`.");
+            Ok(())
+        }
+        HooksAction::Uninstall => {
+            let report = hooks_config::uninstall(&cwd, Scope::Project)?;
+            if report.removed == 0 {
+                println!(
+                    "No gurgeh hooks found in {} — nothing to remove.",
+                    report.settings_path.display()
+                );
+            } else {
+                println!(
+                    "Removed {} gurgeh hook entries from {} (other hooks untouched).",
+                    report.removed,
+                    report.settings_path.display()
+                );
+            }
+            Ok(())
+        }
+        HooksAction::Status => {
+            let report = hooks_config::status(&cwd, Scope::Project)?;
+            println!("Settings: {}", report.settings_path.display());
+            if !report.settings_exists {
+                println!("  (file does not exist)");
+            }
+            for s in &report.events {
+                println!(
+                    "  {:<20} {}",
+                    s.event,
+                    if s.installed {
+                        "installed"
+                    } else {
+                        "not installed"
+                    }
+                );
+            }
+            let wired = report.events.iter().filter(|s| s.installed).count();
+            println!(
+                "\n{}/{} events wired to gurgeh hook-handler.",
+                wired,
+                report.events.len()
+            );
+            Ok(())
+        }
+    }
 }
 
 fn cmd_ingest(all: bool) -> Result<(), Box<dyn std::error::Error>> {
