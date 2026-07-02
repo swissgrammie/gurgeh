@@ -66,6 +66,64 @@ mod tests {
     // ── Basic CRUD ───────────────────────────────────────────
 
     #[test]
+    fn test_delete_run_removes_file_and_index_row_idempotently() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(dir.path()).unwrap();
+        let session = make_session("/home/user/project", SessionOutcome::Success);
+        let run = make_run("/home/user/project", RunType::Interactive, &[&session]);
+        store.save_session(&session).unwrap();
+        store.save_run(&run).unwrap();
+        assert!(store.get_run(run.id).unwrap().is_some());
+
+        store.delete_run("/home/user/project", run.id).unwrap();
+
+        assert!(store.get_run(run.id).unwrap().is_none(), "index row gone");
+        assert!(
+            store.list_runs(RunFilter::default()).unwrap().is_empty(),
+            "not listed"
+        );
+        // Idempotent: deleting an already-deleted (or never-saved) id is Ok —
+        // pruning stale groupings must tolerate repeats.
+        store.delete_run("/home/user/project", run.id).unwrap();
+        store
+            .delete_run("/home/user/project", Uuid::new_v4())
+            .unwrap();
+    }
+
+    #[test]
+    fn test_delete_prompt_removes_file_and_index_row_idempotently() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(dir.path()).unwrap();
+        let session = make_session("/home/user/project", SessionOutcome::Success);
+        let prompt = make_prompt("/home/user/project", vec![session.id]);
+        store.save_session(&session).unwrap();
+        store.save_prompt(&prompt).unwrap();
+        assert!(store.get_prompt(prompt.id).unwrap().is_some());
+
+        store
+            .delete_prompt("/home/user/project", prompt.id)
+            .unwrap();
+
+        assert!(
+            store.get_prompt(prompt.id).unwrap().is_none(),
+            "index row gone"
+        );
+        assert!(
+            store
+                .list_prompts(PromptFilter::default())
+                .unwrap()
+                .is_empty(),
+            "not listed"
+        );
+        store
+            .delete_prompt("/home/user/project", prompt.id)
+            .unwrap();
+        store
+            .delete_prompt("/home/user/project", Uuid::new_v4())
+            .unwrap();
+    }
+
+    #[test]
     fn test_save_and_get_session() {
         let dir = tempfile::tempdir().unwrap();
         let store = LocalStore::open(dir.path()).unwrap();

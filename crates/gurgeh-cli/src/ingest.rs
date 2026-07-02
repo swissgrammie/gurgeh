@@ -94,6 +94,18 @@ pub fn ingest_session_file(
             sessions.push(sibling);
         }
     }
+    // Grouping only mutates run_id/prompt_id on sessions. Record the
+    // siblings' assignments as loaded so only genuinely re-assigned siblings
+    // are re-saved — re-writing unchanged siblings from possibly-stale
+    // in-memory copies is a clobber window when two Stop hooks from the same
+    // project run concurrently.
+    let prior_assignment: std::collections::HashMap<
+        uuid::Uuid,
+        (Option<uuid::Uuid>, Option<uuid::Uuid>),
+    > = sessions
+        .iter()
+        .map(|s| (s.id, (s.run_id, s.prompt_id)))
+        .collect();
     let session_id = session.id;
     sessions.push(session);
     sessions.sort_by_key(|s| s.started_at);
@@ -102,7 +114,12 @@ pub fn ingest_session_file(
     let prompts = group_sessions_into_prompts(&mut sessions, &project_path);
 
     for s in &sessions {
-        store.save_session(s)?;
+        let assignment_changed = prior_assignment
+            .get(&s.id)
+            .is_none_or(|&(run_id, prompt_id)| run_id != s.run_id || prompt_id != s.prompt_id);
+        if s.id == session_id || assignment_changed {
+            store.save_session(s)?;
+        }
     }
     for run in &runs {
         store.save_run(run)?;
@@ -110,6 +127,7 @@ pub fn ingest_session_file(
     for prompt in &prompts {
         store.save_prompt(prompt)?;
     }
+    prune_stale_groupings(store, &project_path, &runs, &prompts)?;
 
     Ok(IngestOutcome {
         session_id,
@@ -118,6 +136,42 @@ pub fn ingest_session_file(
         hook_events_matched,
         hook_events_unmatched,
     })
+}
+
+/// Delete this project's stored runs/prompts whose deterministic ids the
+/// regroup no longer produces. Run/prompt ids are UUIDv5 over their
+/// session-id SET, so when sessions regroup into a different set (a Ralph
+/// loop growing by one iteration), the old ids become stale duplicates —
+/// worse, a stale prompt keeps its review state while the live one sits
+/// pending. Regrouping is whole-project, so the freshly produced sets are
+/// the complete live sets for the project.
+fn prune_stale_groupings(
+    store: &LocalStore,
+    project_path: &str,
+    runs: &[gurgeh_schema::Run],
+    prompts: &[gurgeh_schema::Prompt],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let live_runs: std::collections::HashSet<uuid::Uuid> = runs.iter().map(|r| r.id).collect();
+    let live_prompts: std::collections::HashSet<uuid::Uuid> =
+        prompts.iter().map(|p| p.id).collect();
+
+    for entry in store.list_runs(gurgeh_storage::RunFilter {
+        project_path: Some(project_path.to_string()),
+        ..Default::default()
+    })? {
+        if !live_runs.contains(&entry.id) {
+            store.delete_run(project_path, entry.id)?;
+        }
+    }
+    for entry in store.list_prompts(gurgeh_storage::PromptFilter {
+        project_path: Some(project_path.to_string()),
+        ..Default::default()
+    })? {
+        if !live_prompts.contains(&entry.id) {
+            store.delete_prompt(project_path, entry.id)?;
+        }
+    }
+    Ok(())
 }
 
 /// First `cwd` value found in the transcript's JSONL records (scans the whole
@@ -205,6 +259,9 @@ pub fn ingest_project(
     for prompt in &prompts {
         store.save_prompt(prompt)?;
     }
+    // Batch re-ingest regroups the whole project too — same stale-id
+    // pruning applies (a grouping change leaves old ids behind otherwise).
+    prune_stale_groupings(store, project_path, &runs, &prompts)?;
 
     Ok(IngestResult {
         sessions: session_count,
@@ -477,6 +534,125 @@ mod tests {
         assert!(
             stored_sibling.run_id.is_some(),
             "sibling regrouped into a run, not orphaned"
+        );
+    }
+
+    // ── stale groupings are pruned on regroup ───────────────────────
+    // Deterministic run/prompt ids are v5 over their session-id SET, so when
+    // a later ingest regroups sessions into a larger set (Ralph iterations),
+    // the old smaller-set ids are no longer produced — they must be DELETED,
+    // or the store accumulates stale duplicates (worse: a stale prompt keeps
+    // its Approved state while the live one sits pending).
+
+    fn write_ralph_transcript(
+        dir: &std::path::Path,
+        source_id: &str,
+        hh_mm: (u32, u32),
+    ) -> std::path::PathBuf {
+        let path = dir.join(format!("{source_id}.jsonl"));
+        let (h, m) = hh_mm;
+        let user_ts = format!("2026-03-15T{h:02}:{m:02}:00.000Z");
+        let asst_ts = format!("2026-03-15T{h:02}:{m:02}:30.000Z");
+        std::fs::write(
+            &path,
+            format!(
+                concat!(
+                    r#"{{"type":"user","sessionId":"{sid}","cwd":"{proj}","timestamp":"{uts}","uuid":"{sid}-u1","parentUuid":null,"message":{{"role":"user","content":"ralph loop iteration: fix the failing tests"}}}}"#,
+                    "\n",
+                    r#"{{"type":"assistant","sessionId":"{sid}","cwd":"{proj}","timestamp":"{ats}","uuid":"{sid}-a1","parentUuid":"{sid}-u1","message":{{"role":"assistant","content":[{{"type":"text","text":"done"}}]}}}}"#,
+                    "\n",
+                ),
+                sid = source_id,
+                proj = FIXTURE_PROJECT,
+                uts = user_ts,
+                ats = asst_ts,
+            ),
+        )
+        .unwrap();
+        path
+    }
+
+    #[test]
+    fn ralph_reingest_prunes_stale_prompt_and_run() {
+        let h = harness();
+        let dir = TempDir::new().unwrap();
+        // Two Ralph iterations: identical first user text, 5-minute gap
+        // (inside the 10-minute Ralph grouping window) → one prompt {A,B}.
+        let ta = write_ralph_transcript(dir.path(), "ralph-aaaa", (10, 0));
+        let tb = write_ralph_transcript(dir.path(), "ralph-bbbb", (10, 5));
+
+        // Stop hook fires after iteration A: prompt/run over {A} alone.
+        ingest_session_file(&h.store, &ta, &h.events).unwrap();
+        let prompts_after_a = h.store.list_prompts(PromptFilter::default()).unwrap();
+        let runs_after_a = h.store.list_runs(RunFilter::default()).unwrap();
+        assert_eq!(prompts_after_a.len(), 1);
+        assert_eq!(runs_after_a.len(), 1);
+        let stale_prompt_id = prompts_after_a[0].id;
+        let stale_run_id = runs_after_a[0].id;
+
+        // Stop hook fires after iteration B: regroup produces {A,B}; the
+        // {A}-only prompt/run ids are no longer generated and must be gone.
+        ingest_session_file(&h.store, &tb, &h.events).unwrap();
+
+        let prompts = h.store.list_prompts(PromptFilter::default()).unwrap();
+        let runs = h.store.list_runs(RunFilter::default()).unwrap();
+        assert_eq!(
+            prompts.len(),
+            1,
+            "one live prompt for the loop, stale {{A}}-only prompt pruned"
+        );
+        assert_eq!(runs.len(), 1, "stale {{A}}-only run pruned");
+        assert_ne!(prompts[0].id, stale_prompt_id, "the live prompt is {{A,B}}");
+        assert_ne!(runs[0].id, stale_run_id);
+        assert!(
+            h.store.get_prompt(stale_prompt_id).unwrap().is_none(),
+            "stale prompt file+row deleted"
+        );
+        assert!(h.store.get_run(stale_run_id).unwrap().is_none());
+        // Both sessions point at the live prompt.
+        let live = h.store.get_prompt(prompts[0].id).unwrap().unwrap();
+        assert_eq!(live.session_ids.len(), 2);
+    }
+
+    // ── unchanged siblings are not rewritten (clobber-window fix) ───
+
+    #[test]
+    fn unchanged_sibling_files_are_not_rewritten_on_single_session_ingest() {
+        let h = harness();
+        let dir = TempDir::new().unwrap();
+        // Two INDEPENDENT interactive sessions: regrouping B leaves A's
+        // run/prompt assignment identical, so A's file must not be re-saved
+        // (re-saving stale in-memory copies is the concurrent-Stop clobber
+        // window the review flagged).
+        ingest_session_file(&h.store, &fixture_transcript(), &h.events).unwrap();
+        let sibling_id = fixture_session_id();
+
+        // Age the sibling's stored file so a rewrite is detectable.
+        let ph = gurgeh_storage::project_hash(FIXTURE_PROJECT);
+        let sibling_path = h.store.layout().session_path(&ph, &sibling_id);
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        let f = std::fs::File::options()
+            .write(true)
+            .open(&sibling_path)
+            .unwrap();
+        f.set_modified(old).unwrap();
+        drop(f);
+
+        let tb = write_ralph_transcript(dir.path(), "solo-bbbb", (18, 0));
+        ingest_session_file(&h.store, &tb, &h.events).unwrap();
+
+        let mtime = std::fs::metadata(&sibling_path)
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(
+            mtime, old,
+            "sibling with unchanged run/prompt assignment was rewritten"
+        );
+        // Sanity: the new session itself was saved and grouped.
+        assert_eq!(
+            h.store.list_prompts(PromptFilter::default()).unwrap().len(),
+            2
         );
     }
 

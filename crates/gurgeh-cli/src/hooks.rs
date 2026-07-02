@@ -146,11 +146,29 @@ where
     }
 
     if is_stop_event(hook_event) {
-        if let Err(msg) = handle_stop(&payload, on_stop) {
+        // catch_unwind: a panic anywhere in the ingest chain would otherwise
+        // exit 101 — the one failure class Result-swallowing can't catch,
+        // and a breach of the observational contract.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            handle_stop(&payload, on_stop)
+        }));
+        let result =
+            outcome.unwrap_or_else(|panic| Err(format!("panic: {}", panic_message(&panic))));
+        if let Err(msg) = result {
             log_error_best_effort(spool.events_dir(), hook_event, &msg);
         }
     }
     0
+}
+
+/// Best-effort text of a caught panic payload (panics carry `&str` or
+/// `String` in practice).
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
+    panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("<non-string panic payload>")
 }
 
 /// Read stdin to EOF (capped at [`MAX_STDIN_BYTES`]) and parse the payload.
@@ -423,6 +441,30 @@ mod tests {
     /// No-op stop action for tests that aren't about the stop path.
     fn no_ingest(_: &Path) -> Result<(), Box<dyn std::error::Error>> {
         Ok(())
+    }
+
+    #[test]
+    fn handler_panicking_on_stop_returns_zero_and_logs() {
+        // The ingest chain is the realistic panic source on the hook path
+        // (parser/storage internals). A panic must not become exit 101 —
+        // that would breach the observational contract for the one failure
+        // class Result-swallowing can't catch.
+        let (_tmp, w) = writer();
+        let payload = r#"{"session_id":"abc","cwd":"/p","hook_event_name":"Stop","stop_hook_active":false,"transcript_path":"/tmp/t.jsonl"}"#;
+
+        let code = run_hook_handler(
+            "stop",
+            Cursor::new(payload),
+            &w,
+            |_: &Path| -> Result<(), Box<dyn std::error::Error>> { panic!("boom from ingest") },
+        );
+
+        assert_eq!(code, 0, "panic in on_stop must not change the exit code");
+        let log = std::fs::read_to_string(errors_log(&w)).unwrap();
+        assert!(
+            log.contains("panic"),
+            "panic is logged for diagnosis: {log}"
+        );
     }
 
     #[test]

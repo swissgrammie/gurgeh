@@ -246,6 +246,25 @@ impl LocalStore {
         self.read_prompt_file(&entry.project_hash, id)
     }
 
+    /// Delete a run's JSON file and index row. Idempotent: a missing file or
+    /// row is not an error — pruning stale groupings after a re-ingest must
+    /// tolerate repeats.
+    pub fn delete_run(&self, project_path: &str, id: Uuid) -> Result<()> {
+        let ph = project_hash(project_path);
+        let _ = std::fs::remove_file(self.layout.run_path(&ph, &id));
+        self.index.delete_run(id)?;
+        Ok(())
+    }
+
+    /// Delete a prompt's JSON file and index row. Idempotent (see
+    /// [`Self::delete_run`]).
+    pub fn delete_prompt(&self, project_path: &str, id: Uuid) -> Result<()> {
+        let ph = project_hash(project_path);
+        let _ = std::fs::remove_file(self.layout.prompt_path(&ph, &id));
+        self.index.delete_prompt(id)?;
+        Ok(())
+    }
+
     pub fn list_prompts(&self, filter: PromptFilter) -> Result<Vec<PromptIndexEntry>> {
         self.index.list_prompts(&filter)
     }
