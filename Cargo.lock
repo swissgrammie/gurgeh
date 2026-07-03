@@ -517,7 +517,7 @@ dependencies = [
 
 [[package]]
 name = "gurgeh"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "chrono",
@@ -541,11 +541,11 @@ dependencies = [
 
 [[package]]
 name = "gurgeh-app"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "gurgeh-reader"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "globset",
@@ -559,7 +559,7 @@ dependencies = [
 
 [[package]]
 name = "gurgeh-schema"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "serde",
@@ -569,7 +569,7 @@ dependencies = [
 
 [[package]]
 name = "gurgeh-storage"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "gurgeh-schema",
