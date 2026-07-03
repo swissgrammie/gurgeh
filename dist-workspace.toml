@@ -18,3 +18,9 @@ targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-apple-da
 install-updater = false
 # Path that installers should place binaries in
 install-path = "CARGO_HOME"
+# Sign macOS binaries with the Developer ID Application cert (CI secrets:
+# CODESIGN_CERTIFICATE (base64 p12), CODESIGN_CERTIFICATE_PASSWORD, CODESIGN_IDENTITY).
+# NOTE: signing only — cargo-dist does not notarize (0.32); curl|sh and Homebrew
+# installs don't set the quarantine bit, so Gatekeeper doesn't gate them. Add
+# notarization when cargo-dist ships it or via a custom step before public launch.
+macos-sign = true
