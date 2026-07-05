@@ -1,5 +1,7 @@
 # Gurgeh Implementation Plan
 
+> **Note (2026-07):** this document predates the v2 prompt-centric redesign (Prompt replaced Run as the primary review unit). Treat structural details as historical; docs/BUSINESS_PLAN.md is current.
+
 > **SLC: Simple, Lovable, Complete.**
 > **The Run is the unit of review.**
 >

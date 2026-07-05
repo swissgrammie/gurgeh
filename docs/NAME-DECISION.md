@@ -68,4 +68,4 @@ small `/ˈɡɜːɡeɪ/ ("Gurgey")` note in the README and site footer to defuse 
 *Supersedes the working name "Chronicle". Rename sweep COMPLETE (2026-06-05): all docs,
 specs, the Rust crates (`gurgeh-schema/-reader/-storage/-cli/-app`), the CLI binary
 (`gurgeh`), storage path (`~/.gurgeh/`), env vars (`GURGEH_*`), and git trailers
-(`Gurgeh-*`) renamed. Build green; 310 tests pass.*
+(`Gurgeh-*`) renamed. Build green; full workspace test suite passing (see the README CI badge).*

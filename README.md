@@ -1,5 +1,7 @@
 # Gurgeh
 
+[![CI](https://github.com/swissgrammie/gurgeh/actions/workflows/ci.yml/badge.svg)](https://github.com/swissgrammie/gurgeh/actions/workflows/ci.yml)
+
 Review and monitor agentic code changes. Gurgeh ingests Claude Code JSONL conversation logs, extracts task structure, and serves a web UI for reviewing what your agents did while you were away.
 
 ## What it does
@@ -333,8 +335,10 @@ If jj is not available, Gurgeh still works but without snapshot-level detail.
 cargo test --workspace
 ```
 
-236 tests across schema, reader, storage, app, and cli crates (as of sub-step 5a
-of Approach B). Run `cargo test --workspace 2>&1 | grep "test result: ok" | awk -F'[. ]+' '{ s += $4 } END { print s }'` for the live count.
+The full workspace test suite spans the schema, reader, storage, app, and cli
+crates and runs in CI on every push — see the CI badge at the top of this README
+for current status. For a live local count, run
+`cargo test --workspace 2>&1 | grep "test result: ok" | awk -F'[. ]+' '{ s += $4 } END { print s }'`.
 
 ## License
 

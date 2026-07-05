@@ -1,5 +1,7 @@
 # Gurgeh — SLC Strategy
 
+> **Note (2026-07):** this document predates the v2 prompt-centric redesign (Prompt replaced Run as the primary review unit). Treat structural details as historical; docs/BUSINESS_PLAN.md is current.
+
 > Based on Jason Cohen's SLC model: https://longform.asmartbear.com/slc/
 >
 > "Simple" is good, "incomplete" is not. The customer should have a genuine
