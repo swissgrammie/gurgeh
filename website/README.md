@@ -28,6 +28,15 @@ observed-vs-narrated differentiator and adds the capture-point comparison. D is 
 working favourite pending the formal ITW-24 sign-off; C stays parked for the regulated
 track.
 
+## Live site (2026-07-06)
+Founder picked **variant D**. `site/` is the canonical source of the LIVE site at
+**https://gurgeh.ai** — pre-launch **waitlist mode**: CTAs are `mailto:early@gurgeh.ai`
+(needs GoDaddy email forwarding), install command shown but marked "at launch," no
+GitHub links while the product repo is private. Deployed via the public repo
+`swissgrammie/gurgeh.ai` (GitHub Pages, custom domain + CNAME). To update: edit
+`site/`, copy to a clone of the public repo, push. At launch: swap waitlist CTAs for
+install/GitHub CTAs (one commit — the launch-day flip is in ITW-44's runbook).
+
 ## Not done (deliberately — skeleton scope)
 - Hero visual is a **static mock record**, not the demo GIF (PLAN-WEBSITE collateral #2).
 - Real routes (`/docs`, `/blog`, `/pricing`) are hrefs only.
