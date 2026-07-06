@@ -21,12 +21,12 @@ Switzerland" is no longer differentiating. Variant **A** is the pre-Entire plan 
 **B** and **C** embody the post-Entire positioning shift. Choosing between them is the
 positioning call flagged as pending-founder — the pages make it concrete.
 
-**Update 2026-07-06:** founder direction on ITW-24 (Entire saves the conversation in the
-commit; Gurgeh gives the developer strictly more *before* the commit exists, which makes
-history cleaner) produced variant **D**, which fuses A's hero warmth with B's
-observed-vs-narrated differentiator and adds the capture-point comparison. D is the
-working favourite pending the formal ITW-24 sign-off; C stays parked for the regulated
-track.
+**DECIDED 2026-07-06 (founder, ITW-24):** position on the capture point — Entire is
+commit-anchored post-hoc provenance; Gurgeh is per-turn capture reviewed *before* the
+commit exists. Variant **D** (fuses A's hero warmth with B's observed-vs-narrated
+differentiator, adds the capture-point comparison) is the shipped positioning — live at
+gurgeh.ai. **A and B are archived; C stays parked for the regulated track.** Entire is
+described, not named, on the landing page.
 
 ## Live site (2026-07-06)
 Founder picked **variant D**. `site/` is the canonical source of the LIVE site at
