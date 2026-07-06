@@ -1,0 +1,43 @@
+name: deploy-site
+
+# Syncs website/site/ (canonical source, this repo) to the public site repo
+# swissgrammie/gurgeh.ai, which GitHub Pages serves at https://gurgeh.ai.
+# Auth: SITE_DEPLOY_KEY secret = private half of a write deploy key scoped to
+# ONLY the site repo — this workflow cannot touch anything else.
+on:
+  push:
+    branches: [main]
+    paths: ['website/site/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sync website/site/ to swissgrammie/gurgeh.ai
+        env:
+          DEPLOY_KEY: ${{ secrets.SITE_DEPLOY_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan github.com >> ~/.ssh/known_hosts 2>/dev/null
+
+          git clone --depth 1 git@github.com:swissgrammie/gurgeh.ai.git /tmp/site-repo
+          rsync -a --delete --exclude .git website/site/ /tmp/site-repo/
+
+          cd /tmp/site-repo
+          git config user.name  "gurgeh-site-deploy"
+          git config user.email "site-deploy@gurgeh.ai"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Site unchanged — nothing to deploy."
+            exit 0
+          fi
+          git commit -m "site: sync from swissgrammie/gurgeh@${GITHUB_SHA::12}"
+          git push
