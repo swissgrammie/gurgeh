@@ -2,7 +2,22 @@
 
 [![CI](https://github.com/swissgrammie/gurgeh/actions/workflows/ci.yml/badge.svg)](https://github.com/swissgrammie/gurgeh/actions/workflows/ci.yml)
 
-Review and monitor agentic code changes. Gurgeh ingests Claude Code JSONL conversation logs, extracts task structure, and serves a web UI for reviewing what your agents did while you were away.
+**The flight recorder for AI coding agents.** Gurgeh records what your agents actually did — turn by turn, observed not narrated — so you review it *before* the commit, before the push, before anyone else has to.
+
+![Gurgeh catching an agent whose transcript says "12 passed" while the observed exit code was 1](docs/assets/demo-money-frame.png)
+
+Your agent said "full suite passes: 12 passed." The hook-observed exit code was 1. The final diff can't tell you that; the transcript *is* the narration. Gurgeh puts the claim and the observed outcome in the same frame — plus the files that changed that nobody discussed, and the dead ends that never reached a commit.
+
+- **Observed, not narrated** — real exit codes captured through supported hooks, cross-checked against the agent's own account
+- **Unexplained changes flagged** — files modified that no conversation turn accounts for
+- **Review before it becomes history** — per-turn jj snapshots; the commit becomes the *output* of review (`gurgeh commit --per-task`)
+- **Local-first** — no cloud, no account, no telemetry; runs on history you already have
+
+Try it with zero setup — bundled sample sessions include the catch shown above:
+
+```bash
+gurgeh demo
+```
 
 ## What it does
 
