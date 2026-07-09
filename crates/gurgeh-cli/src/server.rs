@@ -11,7 +11,9 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use gurgeh_schema::{ReviewCurrentResponse, ReviewScope, ReviewStatus, RunOutcome, RunType};
+use gurgeh_schema::{
+    ExitCodeSource, ReviewCurrentResponse, ReviewScope, ReviewStatus, RunOutcome, RunType,
+};
 use gurgeh_storage::{
     LocalStore, PromptFilter, PromptSortField, RunFilter, RunSortField, SessionFilter,
     SessionStore, SortOrder, StorageLayout,
@@ -757,11 +759,38 @@ async fn get_prompt_conversation(
     let mut timeline: Vec<(chrono::DateTime<chrono::Utc>, TimelineEntry)> = Vec::new();
 
     for session in &sessions {
+        // Observed outcomes live on Session.commands (hook-spool merge),
+        // correlated to tool calls by tool_use_id — join them so the UI can
+        // show the observed exit code on the tool row itself.
+        let exit_by_tool_use: std::collections::HashMap<
+            &str,
+            (Option<i32>, Option<ExitCodeSource>),
+        > = session
+            .commands
+            .iter()
+            .filter_map(|c| {
+                c.tool_use_id
+                    .as_deref()
+                    .map(|id| (id, (c.exit_code, c.exit_code_source)))
+            })
+            .collect();
+
         for msg in &session.conversation {
             let tool_calls: Vec<serde_json::Value> = msg
                 .tool_calls
                 .iter()
-                .map(|tc| serde_json::to_value(tc).unwrap_or(serde_json::Value::Null))
+                .map(|tc| {
+                    let mut v = serde_json::to_value(tc).unwrap_or(serde_json::Value::Null);
+                    if let (Some(obj), Some(tool_use_id)) =
+                        (v.as_object_mut(), tc.tool_use_id.as_deref())
+                    {
+                        if let Some((exit_code, source)) = exit_by_tool_use.get(tool_use_id) {
+                            obj.insert("exit_code".into(), serde_json::json!(exit_code));
+                            obj.insert("exit_code_source".into(), serde_json::json!(source));
+                        }
+                    }
+                    v
+                })
                 .collect();
 
             timeline.push((
@@ -1185,6 +1214,73 @@ mod tests {
             .unwrap();
         let status = router.oneshot(req).await.unwrap().status();
         assert_eq!(status, StatusCode::OK, "read-only endpoints stay tokenless");
+    }
+
+    // ── conversation endpoint: observed exit codes on tool calls ──
+
+    /// The observed-vs-narrated UI needs the observed exit code ON the tool
+    /// call it belongs to. The data lives on `Session.commands` (merged from
+    /// the hook spool, correlated by tool_use_id); the conversation endpoint
+    /// must join it onto the serialized tool_calls. Uses the demo store's
+    /// caught-failure fixture: pytest stdout says "12 passed", observed exit 1.
+    #[tokio::test]
+    async fn conversation_tool_calls_carry_observed_exit_codes() {
+        use tower::ServiceExt;
+        let home = tempfile::tempdir().expect("tempdir");
+        let root = crate::demo::demo_root(home.path());
+        crate::demo::prepare_demo_store(&root).expect("prepare demo store");
+        let store = LocalStore::open(&root).expect("open demo store");
+
+        let caught = store
+            .list_prompts(gurgeh_storage::PromptFilter::default())
+            .expect("list prompts")
+            .into_iter()
+            .find(|p| p.user_message.contains("webhook signature"))
+            .expect("caught-failure prompt present in demo store");
+
+        let state = Arc::new(AppState {
+            store: Mutex::new(store),
+            project_scope: None,
+            auth_token: "test-token".to_string(),
+        });
+        let router = build_router(state);
+        let req = axum::http::Request::builder()
+            .method("GET")
+            .uri(format!("/api/prompts/{}/conversation", caught.id))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = router.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let entries: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+
+        let pytest_tc = entries
+            .as_array()
+            .expect("timeline is an array")
+            .iter()
+            .filter(|e| e["type"] == "message")
+            .flat_map(|e| e["tool_calls"].as_array().cloned().unwrap_or_default())
+            .find(|tc| {
+                tc["input"]["command"]
+                    .as_str()
+                    .is_some_and(|c| c.starts_with("pytest"))
+            })
+            .expect("pytest tool call in conversation");
+
+        assert_eq!(
+            pytest_tc["exit_code"], 1,
+            "observed exit code joined onto the tool call: {pytest_tc}"
+        );
+        assert_eq!(
+            pytest_tc["exit_code_source"], "observed",
+            "exit code attributed as observed, not inferred"
+        );
+        assert_eq!(
+            pytest_tc["failed"], true,
+            "hook-merge failure flag serialized on the tool call"
+        );
     }
 
     #[test]

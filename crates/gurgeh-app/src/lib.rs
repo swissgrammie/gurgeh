@@ -263,6 +263,92 @@ mod tests {
         );
     }
 
+    // ═══════════════════════════════════════════════════════════
+    // PROMPT-DETAIL WOW-MOMENT TESTS (ITW-33 slice, unblocks ITW-43)
+    //
+    // Three demo moments the prompt-detail view must stage:
+    // (a) observed-vs-narrated callout, (b) tool rows showing the
+    // RESULT + observed exit code, (c) unexplained-files panel.
+    // Same string-grep pattern as the review-mode tests above.
+    // ═══════════════════════════════════════════════════════════
+
+    #[test]
+    fn test_app_js_tool_rows_render_result_and_observed_exit() {
+        // (b) A tool row must show the tool's RESULT when expanded — not
+        // just the input — and surface the observed exit code the API
+        // joins onto tool_calls (exit_code / exit_code_source).
+        assert!(
+            APP_JS.contains("tc.result"),
+            "renderToolCall should render the tool result body"
+        );
+        assert!(
+            APP_JS.contains("exit_code_source"),
+            "renderToolCall should read the joined exit_code_source field"
+        );
+        assert!(
+            APP_JS.contains("tool-call-exit"),
+            "tool rows should carry an exit-code chip element"
+        );
+    }
+
+    #[test]
+    fn test_app_js_renders_observed_vs_narrated_callout() {
+        // (a) When an observed failure contradicts an assistant success
+        // claim, the prompt view shows a verification callout with both
+        // sides — the demo's money frame.
+        assert!(
+            APP_JS.contains("verification-callout"),
+            "prompt view should render a verification callout container"
+        );
+        assert!(
+            APP_JS.contains("Agent said"),
+            "callout should label the narrated side"
+        );
+        assert!(
+            APP_JS.contains("Observed"),
+            "callout should label the observed side"
+        );
+        assert!(
+            APP_JS.contains("observed"),
+            "callout logic should key on exit_code_source === 'observed'"
+        );
+    }
+
+    #[test]
+    fn test_app_js_renders_unexplained_files_panel() {
+        // (c) The prompt detail response serves `unexplained_files` (array);
+        // the view must flag them. (The old sidebar read a nonexistent
+        // `unexplained_count` flat field on the detail shape.)
+        assert!(
+            APP_JS.contains("unexplained_files"),
+            "prompt view should read prompt.unexplained_files"
+        );
+        assert!(
+            APP_JS.contains("unexplained-panel") || APP_JS.contains("unexplained-flag"),
+            "prompt view should render a dedicated unexplained-files element"
+        );
+        assert!(
+            APP_JS.contains("nobody mentioned") || APP_JS.contains("never mentioned"),
+            "unexplained flag should say the file was changed but never mentioned"
+        );
+    }
+
+    #[test]
+    fn test_style_css_has_wow_moment_classes() {
+        assert!(
+            STYLE_CSS.contains(".verification-callout"),
+            "style.css should style the verification callout"
+        );
+        assert!(
+            STYLE_CSS.contains(".tool-call-exit"),
+            "style.css should style the tool-row exit chip"
+        );
+        assert!(
+            STYLE_CSS.contains(".unexplained-panel") || STYLE_CSS.contains(".unexplained-flag"),
+            "style.css should style the unexplained-files element"
+        );
+    }
+
     #[test]
     fn test_index_html_unchanged_for_review_mode() {
         // Review mode reuses the existing INDEX_HTML; the SPA shell does

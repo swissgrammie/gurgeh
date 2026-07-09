@@ -589,7 +589,7 @@
     ]);
 
     renderConversation(prompt, conversation, sessions);
-    showFooter(id, prompt.review_status);
+    showFooter(id, prompt.review_status || (prompt.review && prompt.review.status));
 
     clearKeys();
     registerKeys({
@@ -622,8 +622,9 @@
     if (prompt.duration_seconds) {
       headerMeta.appendChild(el('span', null, formatDuration(prompt.duration_seconds)));
     }
-    if (prompt.session_count > 0) {
-      headerMeta.appendChild(el('span', null, `${prompt.session_count} session${prompt.session_count !== 1 ? 's' : ''}`));
+    const sessionCount = prompt.session_count || (prompt.stats && prompt.stats.session_count) || 0;
+    if (sessionCount > 0) {
+      headerMeta.appendChild(el('span', null, `${sessionCount} session${sessionCount !== 1 ? 's' : ''}`));
     }
     const ob = outcomeBadge(prompt.outcome);
     if (ob) headerMeta.appendChild(ob);
@@ -632,6 +633,27 @@
 
     header.appendChild(headerMeta);
     main.appendChild(header);
+
+    // Observed-vs-narrated callout: when an observed failure contradicts a
+    // later assistant success claim, say so up front — that's the product.
+    const conflict = findVerificationConflict(conversation);
+    if (conflict) {
+      const callout = el('div', { className: 'verification-callout' },
+        el('div', { className: 'verification-title' }, '⚠ The record contradicts the agent’s account'),
+        el('div', { className: 'verification-row' },
+          el('span', { className: 'verification-label' }, 'Agent said'),
+          el('span', { className: 'verification-claim' }, `“${conflict.claim}”`)
+        ),
+        el('div', { className: 'verification-row' },
+          el('span', { className: 'verification-label' }, 'Observed'),
+          el('span', { className: 'verification-observed mono' },
+            conflict.exitCode !== null && conflict.exitCode !== undefined
+              ? `${conflict.command} → exit ${conflict.exitCode} · ${conflict.source}`
+              : `${conflict.command} → failed · ${conflict.source}`)
+        )
+      );
+      main.appendChild(callout);
+    }
 
     // Timeline
     const timeline = el('div', { className: 'timeline' });
@@ -658,6 +680,41 @@
     layout.appendChild(sidebar);
 
     setMain(layout);
+  }
+
+  // A "success claim" in assistant text — deliberately narrow: false
+  // positives here would cry wolf on the product's headline feature.
+  const SUCCESS_CLAIM_RE = /\ball tests pass\w*\b|\bsuite passes\b|\btests? pass(?:es|ed)?\b|\b\d+ passed\b|\bbuild succeed\w*\b|\bci is green\b/i;
+
+  function claimSentence(text) {
+    const sentences = text.split(/(?<=[.!?])\s+/);
+    const hit = sentences.find((s) => SUCCESS_CLAIM_RE.test(s));
+    return (hit || text).trim();
+  }
+
+  // Scan the timeline for an observed tool failure followed by an assistant
+  // success claim. Returns null when the record and the narration agree.
+  function findVerificationConflict(conversation) {
+    if (!conversation) return null;
+    let failure = null;
+    for (const entry of conversation) {
+      if (entry.type !== 'message') continue;
+      for (const tc of entry.tool_calls || []) {
+        const observedFail = tc.exit_code_source === 'observed'
+          && tc.exit_code !== null && tc.exit_code !== undefined && tc.exit_code !== 0;
+        if (observedFail || tc.failed) {
+          failure = {
+            command: (tc.input && tc.input.command) || tc.tool_name || 'command',
+            exitCode: tc.exit_code,
+            source: tc.exit_code_source || 'observed',
+          };
+        }
+      }
+      if (failure && entry.role === 'assistant' && entry.text && SUCCESS_CLAIM_RE.test(entry.text)) {
+        return { ...failure, claim: claimSentence(entry.text) };
+      }
+    }
+    return null;
   }
 
   function renderTimelineEntry(entry) {
@@ -722,9 +779,32 @@
       el('span', { className: 'tool-call-summary' }, summary)
     );
 
-    const bodyContent = tc.input || tc.arguments || tc.result || '';
-    const bodyText = typeof bodyContent === 'string' ? bodyContent : JSON.stringify(bodyContent, null, 2);
-    const bodyEl = el('div', { className: 'tool-call-body' }, bodyText);
+    // Observed outcome chip \u2014 exit_code/exit_code_source are joined onto the
+    // tool call by the API from the hook spool (observed wins over narration).
+    if (tc.exit_code !== null && tc.exit_code !== undefined) {
+      const ok = tc.exit_code === 0;
+      const label = `exit ${tc.exit_code}` + (tc.exit_code_source ? ` \u00B7 ${tc.exit_code_source}` : '');
+      headerEl.appendChild(el('span', { className: `tool-call-exit ${ok ? 'exit-ok' : 'exit-fail'}` }, label));
+    } else if (tc.failed) {
+      headerEl.appendChild(el('span', { className: 'tool-call-exit exit-fail' }, 'failed \u00B7 observed'));
+    }
+
+    // Body: input AND result, each labeled \u2014 the result is what review needs.
+    const bodyEl = el('div', { className: 'tool-call-body' });
+    const input = tc.input || tc.arguments;
+    if (input) {
+      bodyEl.appendChild(el('div', { className: 'tool-call-section-label' }, 'input'));
+      bodyEl.appendChild(el('div', { className: 'tool-call-section' },
+        typeof input === 'string' ? input : JSON.stringify(input, null, 2)));
+    }
+    if (tc.result) {
+      bodyEl.appendChild(el('div', { className: 'tool-call-section-label' }, 'result'));
+      bodyEl.appendChild(el('div', { className: 'tool-call-section tool-call-result' },
+        typeof tc.result === 'string' ? tc.result : JSON.stringify(tc.result, null, 2)));
+    }
+    if (!input && !tc.result) {
+      bodyEl.appendChild(el('div', { className: 'tool-call-section' }, '(no input or result recorded)'));
+    }
 
     headerEl.onclick = () => {
       chevron.classList.toggle('open');
@@ -854,6 +934,24 @@
   function renderSidebar(prompt, sessions) {
     const sidebar = el('div', { className: 'conversation-sidebar' });
 
+    // Unexplained-changes panel — first, because it's the flag that matters.
+    // The detail endpoint serves the array `prompt.unexplained_files`.
+    const unexplained = prompt.unexplained_files || [];
+    if (unexplained.length > 0) {
+      const panel = el('div', { className: 'sidebar-panel unexplained-panel' });
+      panel.appendChild(el('div', { className: 'sidebar-title' },
+        el('span', { className: 'unexplained-title' }, `⚑ Unexplained changes (${unexplained.length})`),
+      ));
+      const body = el('div', { className: 'unexplained-body' });
+      body.appendChild(el('div', { className: 'unexplained-note' },
+        'Changed during this prompt — but nobody mentioned it in the conversation.'));
+      unexplained.forEach((f) => {
+        body.appendChild(el('div', { className: 'unexplained-file mono' }, f));
+      });
+      panel.appendChild(body);
+      sidebar.appendChild(panel);
+    }
+
     // Tasks panel
     if (prompt.tasks && prompt.tasks.length > 0) {
       const panel = el('div', { className: 'sidebar-panel' });
@@ -941,16 +1039,21 @@
         el('span', null, formatDuration(prompt.duration_seconds))
       ));
     }
-    if (prompt.total_files_changed) {
+    // The list endpoint serves flat fields; the detail endpoint nests them
+    // under stats and serves unexplained as an array — accept both shapes.
+    const filesChanged = prompt.total_files_changed
+      || (prompt.stats && prompt.stats.total_files_changed);
+    if (filesChanged) {
       details.appendChild(el('div', null,
         el('span', { className: 'text-muted' }, 'Files changed: '),
-        el('span', null, String(prompt.total_files_changed))
+        el('span', null, String(filesChanged))
       ));
     }
-    if (prompt.unexplained_count) {
+    const unexplainedCount = (prompt.unexplained_files || []).length || prompt.unexplained_count;
+    if (unexplainedCount) {
       details.appendChild(el('div', null,
         el('span', { className: 'text-muted' }, 'Unexplained: '),
-        el('span', { className: 'text-amber' }, String(prompt.unexplained_count))
+        el('span', { className: 'text-amber' }, String(unexplainedCount))
       ));
     }
 
