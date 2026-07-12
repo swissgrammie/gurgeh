@@ -8,6 +8,70 @@ use gurgeh_schema::{GitCommitRef, JjChange, Prompt, TaskStatus};
 
 use crate::open_store;
 
+/// Where the repo stands right now — appended to every git failure so the
+/// user sees the state they're debugging, not just the failing command
+/// (Decision #20: problem + cause + fix).
+fn git_context(repo_path: &str) -> String {
+    let branch = Command::new("git")
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .current_dir(repo_path)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|| "(unknown)".to_string());
+    let status = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(repo_path)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim_end().to_string())
+        .unwrap_or_default();
+    let changes = if status.is_empty() {
+        "working tree clean".to_string()
+    } else {
+        // Cap the listing — a 500-file tree shouldn't bury the error.
+        let mut lines: Vec<&str> = status.lines().take(10).collect();
+        let total = status.lines().count();
+        if total > lines.len() {
+            lines.push("…");
+        }
+        format!("{} pending change(s):\n  {}", total, lines.join("\n  "))
+    };
+    format!("repo state: branch {branch}, {changes}")
+}
+
+/// Run a git command, turning any failure into an error that names the
+/// step, surfaces git's own stderr, and describes the repo state.
+fn run_git_checked(
+    args: &[&str],
+    repo_path: &str,
+    what: &str,
+) -> Result<std::process::Output, Box<dyn std::error::Error>> {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(repo_path)
+        .output()?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        return Err(format!(
+            "{what} failed (git {}).\nstderr: {}\n{}{}",
+            args.join(" "),
+            stderr.trim(),
+            if stdout.trim().is_empty() {
+                String::new()
+            } else {
+                format!("stdout: {}\n", stdout.trim())
+            },
+            git_context(repo_path)
+        )
+        .into());
+    }
+    Ok(output)
+}
+
 pub fn cmd_commit(
     prompt_id_str: &str,
     per_task: bool,
@@ -88,35 +152,24 @@ pub fn cmd_commit(
     );
 
     // 7. Create the git commit
-    let add_status = Command::new("git")
-        .args(["add", "-A"])
-        .current_dir(&repo_path)
-        .status()?;
+    run_git_checked(
+        &["add", "-A"],
+        &repo_path,
+        "staging the working tree (git add -A)",
+    )?;
 
-    if !add_status.success() {
-        return Err("git add -A failed".into());
-    }
-
-    let commit_output = Command::new("git")
-        .args(["commit", "--allow-empty", "-m", &commit_message])
-        .current_dir(&repo_path)
-        .output()?;
-
-    if !commit_output.status.success() {
-        let stderr = String::from_utf8_lossy(&commit_output.stderr);
-        let stdout = String::from_utf8_lossy(&commit_output.stdout);
-        return Err(format!("git commit failed:\n{}\n{}", stdout.trim(), stderr.trim()).into());
-    }
+    run_git_checked(
+        &["commit", "--allow-empty", "-m", &commit_message],
+        &repo_path,
+        "creating the commit",
+    )?;
 
     // Get the commit SHA
-    let sha_output = Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(&repo_path)
-        .output()?;
-
-    if !sha_output.status.success() {
-        return Err("Failed to get commit SHA via git rev-parse HEAD".into());
-    }
+    let sha_output = run_git_checked(
+        &["rev-parse", "HEAD"],
+        &repo_path,
+        "reading the new commit SHA",
+    )?;
 
     let sha = String::from_utf8_lossy(&sha_output.stdout)
         .trim()
@@ -210,13 +263,11 @@ pub fn perform_per_task_commits(
 
         // Reset the index so we can stage exactly this task's files.
         // --mixed leaves the working tree alone; only the index is reset.
-        let reset_status = Command::new("git")
-            .args(["reset", "-q", "--mixed", "HEAD"])
-            .current_dir(repo_path)
-            .status()?;
-        if !reset_status.success() {
-            return Err("git reset failed (cannot prepare per-task staging)".into());
-        }
+        run_git_checked(
+            &["reset", "-q", "--mixed", "HEAD"],
+            repo_path,
+            "preparing per-task staging",
+        )?;
 
         // Stage only this task's files. `git add -- <paths>` stages adds,
         // modifications, and deletions for the listed paths.
@@ -225,13 +276,11 @@ pub fn perform_per_task_commits(
         for f in &files_vec {
             add_args.push(f.as_str());
         }
-        let add_status = Command::new("git")
-            .args(&add_args)
-            .current_dir(repo_path)
-            .status()?;
-        if !add_status.success() {
-            return Err(format!("git add failed for task {}", task.name).into());
-        }
+        run_git_checked(
+            &add_args,
+            repo_path,
+            &format!("staging files for task {}", task.name),
+        )?;
 
         // Per-task commit message with Gurgeh-Task trailer.
         let message = gurgeh_reader::build_per_task_commit_message(
@@ -244,30 +293,18 @@ pub fn perform_per_task_commits(
         // Commit. --allow-empty handles the case where the staged files are
         // already at their HEAD state (e.g., a task that "completed" but didn't
         // actually modify the file).
-        let commit_output = Command::new("git")
-            .args(["commit", "--allow-empty", "-m", &message])
-            .current_dir(repo_path)
-            .output()?;
-        if !commit_output.status.success() {
-            let stderr = String::from_utf8_lossy(&commit_output.stderr);
-            let stdout = String::from_utf8_lossy(&commit_output.stdout);
-            return Err(format!(
-                "git commit failed for task {}:\n{}\n{}",
-                task.name,
-                stdout.trim(),
-                stderr.trim()
-            )
-            .into());
-        }
+        run_git_checked(
+            &["commit", "--allow-empty", "-m", &message],
+            repo_path,
+            &format!("creating the commit for task {}", task.name),
+        )?;
 
         // Capture the SHA.
-        let sha_output = Command::new("git")
-            .args(["rev-parse", "HEAD"])
-            .current_dir(repo_path)
-            .output()?;
-        if !sha_output.status.success() {
-            return Err("Failed to get SHA via git rev-parse HEAD".into());
-        }
+        let sha_output = run_git_checked(
+            &["rev-parse", "HEAD"],
+            repo_path,
+            "reading the per-task commit SHA",
+        )?;
         let sha = String::from_utf8_lossy(&sha_output.stdout)
             .trim()
             .to_string();
@@ -333,6 +370,66 @@ mod tests {
 
     fn write_file(repo: &Path, name: &str, contents: &str) {
         fs::write(repo.join(name), contents).expect("write file");
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // Error bar (Decision #20): git failures carry stderr + repo state
+    // ─────────────────────────────────────────────────────────────
+
+    #[cfg(unix)]
+    #[test]
+    fn per_task_git_failure_includes_stderr_and_repo_state() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let repo = init_git_repo();
+        write_file(repo.path(), "a.txt", "task file");
+        let mut prompt = make_prompt(repo.path().to_str().unwrap());
+        prompt.tasks = vec![task("task-a", 1000, "s1")];
+        prompt.jj_snapshots = vec![snap("s1", &["a.txt"])];
+
+        // Make .git read-only: index writes fail, so `git reset`/`git add`
+        // fail with a real stderr — the error must surface it plus where
+        // the repo stands, not a bare "git reset failed".
+        let git_dir = repo.path().join(".git");
+        let mut perms = fs::metadata(&git_dir).unwrap().permissions();
+        perms.set_mode(0o555);
+        fs::set_permissions(&git_dir, perms).unwrap();
+
+        let err = perform_per_task_commits(&prompt, repo.path().to_str().unwrap())
+            .expect_err("git failure must error");
+        let msg = err.to_string();
+
+        // Restore so TempDir can clean up.
+        let mut perms = fs::metadata(&git_dir).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&git_dir, perms).unwrap();
+
+        assert!(msg.contains("git "), "names the failing git step: {msg}");
+        assert!(
+            msg.contains("stderr")
+                || msg.to_lowercase().contains("permission")
+                || msg.to_lowercase().contains("unable"),
+            "surfaces git's actual stderr: {msg}"
+        );
+        assert!(
+            msg.contains("repo state") || msg.contains("branch"),
+            "includes where the repo stands: {msg}"
+        );
+    }
+
+    #[test]
+    fn git_context_names_branch_and_cleanliness() {
+        let repo = init_git_repo();
+        write_file(repo.path(), "dirty.txt", "uncommitted");
+        let ctx = git_context(repo.path().to_str().unwrap());
+        assert!(
+            ctx.contains("branch"),
+            "context names the current branch: {ctx}"
+        );
+        assert!(
+            ctx.contains("dirty.txt"),
+            "context shows pending working-tree changes: {ctx}"
+        );
     }
 
     fn make_prompt(repo_path: &str) -> Prompt {

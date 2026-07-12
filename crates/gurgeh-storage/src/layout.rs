@@ -12,8 +12,12 @@ impl StorageLayout {
         Self { root: root.into() }
     }
 
-    /// Create a layout at the default ~/.gurgeh/ path.
+    /// Create a layout at the default location: `$GURGEH_HOME` verbatim when
+    /// set (escape hatch, Decision #21), otherwise `$HOME/.gurgeh`.
     pub fn default_location() -> Option<Self> {
+        if let Some(root) = std::env::var_os("GURGEH_HOME").filter(|v| !v.is_empty()) {
+            return Some(Self::new(PathBuf::from(root)));
+        }
         dirs_home().map(|h| Self::new(h.join(".gurgeh")))
     }
 
@@ -131,6 +135,41 @@ fn dirs_home() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Env mutation is process-global; serialize the tests that touch it.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn default_location_honors_gurgeh_home_override() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::set_var("GURGEH_HOME", "/tmp/custom-gurgeh-root");
+        let layout = StorageLayout::default_location().expect("layout with GURGEH_HOME set");
+        std::env::remove_var("GURGEH_HOME");
+        assert_eq!(
+            layout.root(),
+            Path::new("/tmp/custom-gurgeh-root"),
+            "GURGEH_HOME must redirect the storage root verbatim (no .gurgeh suffix)"
+        );
+    }
+
+    #[test]
+    fn default_location_ignores_empty_gurgeh_home() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let orig_home = std::env::var_os("HOME");
+        std::env::set_var("GURGEH_HOME", "");
+        std::env::set_var("HOME", "/tmp/home-fallback");
+        let layout = StorageLayout::default_location();
+        std::env::remove_var("GURGEH_HOME");
+        match orig_home {
+            Some(h) => std::env::set_var("HOME", h),
+            None => std::env::remove_var("HOME"),
+        }
+        assert_eq!(
+            layout.expect("layout via HOME fallback").root(),
+            Path::new("/tmp/home-fallback/.gurgeh"),
+            "empty GURGEH_HOME falls back to HOME/.gurgeh"
+        );
+    }
 
     #[test]
     fn test_project_hash() {

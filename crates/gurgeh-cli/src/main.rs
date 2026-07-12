@@ -13,20 +13,37 @@ use gurgeh_storage::{
 use gurgeh_cli::{commit, ingest, open_store, server};
 
 #[derive(Parser)]
-#[command(name = "gurgeh", about = "Review and monitor agentic code changes")]
+#[command(
+    name = "gurgeh",
+    about = "Review and monitor agentic code changes — bare `gurgeh` ingests this project's history and opens the dashboard"
+)]
 #[command(version)]
+#[command(args_conflicts_with_subcommands = true)]
 struct Cli {
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
+
+    /// Port to listen on (bare `gurgeh` only)
+    #[arg(long, default_value = "3000")]
+    port: u16,
+    /// Show all projects instead of just the cwd project (bare `gurgeh` only)
+    #[arg(long)]
+    all: bool,
+    /// Don't open the browser automatically (bare `gurgeh` only)
+    #[arg(long)]
+    no_open: bool,
 }
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Ingest Claude Code JSONL sessions into Gurgeh (creates sessions, runs, and prompts)
+    /// Ingest sessions without serving (escape hatch — bare `gurgeh` ingests automatically)
     Ingest {
         /// Ingest sessions from ALL projects (default: cwd only)
-        #[arg(long)]
+        #[arg(long, conflicts_with = "path")]
         all: bool,
+        /// Ingest transcripts from an arbitrary directory instead of
+        /// ~/.claude/projects (e.g. an export copied from another machine)
+        path: Option<PathBuf>,
     },
     /// List runs (default: cwd project only)
     List {
@@ -50,7 +67,7 @@ enum Commands {
         /// Run UUID
         id: String,
     },
-    /// Start the web UI server (prompt-centric dashboard with conversation view)
+    /// Auto-ingest this project, then serve the dashboard (same as bare `gurgeh`)
     Serve {
         /// Port to listen on
         #[arg(long, default_value = "3000")]
@@ -145,8 +162,13 @@ fn main() {
 }
 
 fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
-    match cli.command {
-        Commands::Ingest { all } => cmd_ingest(all),
+    // One-command first run (Decision #18): bare `gurgeh` is `serve` —
+    // which auto-ingests the cwd project before listening.
+    let Some(command) = cli.command else {
+        return cmd_serve(cli.port, cli.all, cli.no_open);
+    };
+    match command {
+        Commands::Ingest { all, path } => cmd_ingest(all, path),
         Commands::List {
             sessions,
             all,
@@ -355,41 +377,131 @@ fn cmd_hooks(action: HooksAction) -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
-fn cmd_ingest(all: bool) -> Result<(), Box<dyn std::error::Error>> {
-    let store = open_store()?;
+/// Which projects one ingest pass covers.
+enum IngestScope {
+    /// The cwd project's transcripts under ~/.claude/projects.
+    Cwd,
+    /// Every project under ~/.claude/projects.
+    All,
+    /// An arbitrary directory of JSONL transcripts (escape hatch).
+    Path(PathBuf),
+}
 
-    let projects = if all {
-        all_project_dirs()?
-    } else {
-        let pp = cwd_project_path()?;
-        let dir = claude_projects_dir(&pp);
-        if !dir.exists() {
-            eprintln!(
-                "No Claude Code sessions found for this project.\n\
-                 Looked in: {}\n\n\
-                 Run `gurgeh ingest --all` to ingest all projects.",
-                dir.display()
-            );
-            return Ok(());
-        }
-        vec![(pp, dir)]
+/// Aggregate result of one ingest pass over the selected projects.
+#[derive(Default)]
+struct IngestPass {
+    sessions: u32,
+    runs: u32,
+    prompts: u32,
+    unexplained: u32,
+    /// False when no Claude Code project dir exists for the selected scope
+    /// (fresh machine / never used Claude Code here).
+    projects_found: bool,
+    /// Projects that failed to ingest: (project path, error). A failing
+    /// project never aborts the others (Decision #21).
+    failures: Vec<(String, String)>,
+}
+
+/// Ingest each project independently, isolating per-project errors so one
+/// broken project can't abort the rest. `verbose` gates human output.
+fn ingest_projects(
+    store: &gurgeh_storage::LocalStore,
+    projects: &[(String, PathBuf)],
+    events_dir: &Path,
+    verbose: bool,
+) -> IngestPass {
+    let mut pass = IngestPass {
+        projects_found: true,
+        ..IngestPass::default()
     };
 
-    if projects.is_empty() {
-        eprintln!(
-            "No Claude Code projects found.\n\
-             Expected: ~/.claude/projects/"
-        );
-        return Ok(());
-    }
-
-    let mut total_sessions = 0u32;
-    let mut total_runs = 0u32;
-    let mut total_prompts = 0u32;
-    let mut total_unexplained = 0u32;
     // jj probe results for projects that actually had sessions; feeds the
     // one-per-invocation jj-less nudge after the loop.
     let mut jj_statuses: Vec<gurgeh_reader::JjStatus> = Vec::new();
+
+    for (project_path, project_dir) in projects {
+        let result = match ingest::ingest_project(store, project_path, project_dir, events_dir) {
+            Ok(r) => r,
+            Err(e) => {
+                pass.failures.push((project_path.clone(), e.to_string()));
+                continue;
+            }
+        };
+        pass.sessions += result.sessions;
+        pass.runs += result.runs;
+        pass.prompts += result.prompts;
+        pass.unexplained += result.unexplained;
+
+        if result.sessions > 0 {
+            jj_statuses.push(result.jj_status);
+            if verbose {
+                println!(
+                    "  {} — {} sessions → {} runs, {} prompts{}",
+                    project_path,
+                    result.sessions,
+                    result.runs,
+                    result.prompts,
+                    if result.unexplained > 0 {
+                        format!(". {} unexplained files", result.unexplained)
+                    } else {
+                        String::new()
+                    }
+                );
+            }
+        }
+    }
+
+    // jj-less golden path: name the degradation ONCE per invocation, on
+    // stderr, with the fix. Interactive commands only — the Stop-hook ingest
+    // path never prints (hooks are silent by contract).
+    if verbose {
+        if let Some(nudge) = ingest::jj_degradation_notice(&jj_statuses) {
+            eprintln!("{nudge}");
+        }
+    }
+
+    pass
+}
+
+/// One ingest pass over the selected scope. Shared by `gurgeh ingest`, the
+/// serve-time auto-ingest, and the background rescan (which runs silent).
+fn perform_ingest(
+    scope: &IngestScope,
+    verbose: bool,
+) -> Result<IngestPass, Box<dyn std::error::Error>> {
+    let store = open_store()?;
+
+    let projects = match scope {
+        IngestScope::All => all_project_dirs()?,
+        IngestScope::Cwd => {
+            let pp = cwd_project_path()?;
+            let dir = claude_projects_dir(&pp);
+            if !dir.exists() {
+                return Ok(IngestPass::default());
+            }
+            vec![(pp, dir)]
+        }
+        IngestScope::Path(dir) => {
+            if !dir.is_dir() {
+                return Err(format!(
+                    "{} is not a directory. `gurgeh ingest [PATH]` expects a directory \
+                     containing Claude Code .jsonl transcripts. \
+                     Fix: point it at a transcript directory, or run plain `gurgeh ingest` \
+                     for this project's own history.",
+                    dir.display()
+                )
+                .into());
+            }
+            // Project identity comes from the transcripts' own `cwd` field;
+            // fall back to the directory path for cwd-less exports.
+            let pp = extract_cwd_from_dir(dir).unwrap_or_else(|| dir.to_string_lossy().to_string());
+            vec![(pp, dir.clone())]
+        }
+    };
+
+    if projects.is_empty() {
+        return Ok(IngestPass::default());
+    }
 
     // Hook-event spool location — same derivation as the hook handler, so
     // batch ingest merges the observed execution facts the hooks captured.
@@ -399,48 +511,55 @@ fn cmd_ingest(all: bool) -> Result<(), Box<dyn std::error::Error>> {
         .map(|home| PathBuf::from(home).join(".gurgeh").join("events"))
         .unwrap_or_default();
 
-    for (project_path, project_dir) in &projects {
-        let result = ingest::ingest_project(&store, project_path, project_dir, &events_dir)?;
-        total_sessions += result.sessions;
-        total_runs += result.runs;
-        total_prompts += result.prompts;
-        total_unexplained += result.unexplained;
+    Ok(ingest_projects(&store, &projects, &events_dir, verbose))
+}
 
-        if result.sessions > 0 {
-            jj_statuses.push(result.jj_status);
-            println!(
-                "  {} — {} sessions → {} runs, {} prompts{}",
-                project_path,
-                result.sessions,
-                result.runs,
-                result.prompts,
-                if result.unexplained > 0 {
-                    format!(". {} unexplained files", result.unexplained)
-                } else {
-                    String::new()
-                }
-            );
+fn cmd_ingest(all: bool, path: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+    let scope = match path {
+        Some(p) => IngestScope::Path(p),
+        None if all => IngestScope::All,
+        None => IngestScope::Cwd,
+    };
+    let pass = perform_ingest(&scope, true)?;
+
+    if !pass.projects_found {
+        match scope {
+            IngestScope::All => eprintln!(
+                "No Claude Code projects found.\n\
+                 Expected: ~/.claude/projects/"
+            ),
+            _ => eprintln!(
+                "No Claude Code sessions found for this project.\n\
+                 Looked in: {}\n\n\
+                 Run `gurgeh ingest --all` to ingest all projects.",
+                claude_projects_dir(&cwd_project_path()?).display()
+            ),
         }
-    }
-
-    // jj-less golden path: name the degradation ONCE per invocation, on
-    // stderr, with the fix. Interactive command only — the Stop-hook ingest
-    // path never prints (hooks are silent by contract).
-    if let Some(nudge) = ingest::jj_degradation_notice(&jj_statuses) {
-        eprintln!("{nudge}");
+        return Ok(());
     }
 
     println!(
         "\nIngested {} sessions → {} runs, {} prompts.{}",
-        total_sessions,
-        total_runs,
-        total_prompts,
-        if total_unexplained > 0 {
-            format!(" {} unexplained files.", total_unexplained)
+        pass.sessions,
+        pass.runs,
+        pass.prompts,
+        if pass.unexplained > 0 {
+            format!(" {} unexplained files.", pass.unexplained)
         } else {
             String::new()
         }
     );
+
+    if !pass.failures.is_empty() {
+        for (project, err) in &pass.failures {
+            eprintln!("failed: {} — {}", project, err);
+        }
+        return Err(format!(
+            "{} project(s) failed to ingest (listed above); the rest were ingested normally.",
+            pass.failures.len()
+        )
+        .into());
+    }
 
     Ok(())
 }
@@ -692,7 +811,98 @@ fn cmd_diff(id_str: &str) -> Result<(), Box<dyn std::error::Error>> {
     std::process::exit(1);
 }
 
+/// How often the serving process rescans `~/.claude/projects` for sessions
+/// that landed on disk after startup. Interval polling was chosen over a
+/// file watcher deliberately: it needs no new dependency, the Stop hook
+/// already ingests live sessions the moment a turn ends on hook-installed
+/// machines, and a rescan is only the fallback for hook-less installs —
+/// where a sub-minute cadence is far below the human review loop anyway.
+fn rescan_interval() -> std::time::Duration {
+    let secs = std::env::var("GURGEH_RESCAN_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(60)
+        .max(1);
+    std::time::Duration::from_secs(secs)
+}
+
+/// Probe `port` before printing a URL or opening a browser, so a busy port
+/// fails with a fix instead of a bare bind error (Decision #20).
+fn probe_port(port: u16, command: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let addr = format!("127.0.0.1:{}", port);
+    match std::net::TcpListener::bind(&addr) {
+        Ok(probe) => {
+            drop(probe);
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => Err(format!(
+            "Port {port} is already in use: another program (perhaps a running \
+             `gurgeh serve` or `gurgeh demo`) is listening on {addr}. \
+             Fix: stop that process, or pick a free port with \
+             `gurgeh {command} --port {}`.",
+            port.saturating_add(1)
+        )
+        .into()),
+        Err(e) => Err(format!(
+            "Could not listen on {addr}: {e}. \
+             Fix: pick another port with `gurgeh {command} --port <p>`."
+        )
+        .into()),
+    }
+}
+
 fn cmd_serve(port: u16, all: bool, no_open: bool) -> Result<(), Box<dyn std::error::Error>> {
+    // Fail fast on a busy port — before ingest work, before any browser opens.
+    probe_port(port, "serve")?;
+
+    // One-command first run (Decision #18): ingest before serving so the
+    // dashboard has data on first paint; keep serving even if ingest fails.
+    let scope = if all {
+        IngestScope::All
+    } else {
+        IngestScope::Cwd
+    };
+    match perform_ingest(&scope, true) {
+        Ok(pass) if !pass.projects_found => {
+            let scope_desc = if all {
+                "any project".to_string()
+            } else {
+                cwd_project_path().unwrap_or_else(|_| "this directory".to_string())
+            };
+            println!(
+                "No Claude Code history found for {scope_desc} yet — the dashboard starts empty.\n\
+                 What to do:\n\
+                 \x20 - work with Claude Code here, then refresh (Gurgeh rescans every {}s)\n\
+                 \x20 - install live capture so sessions appear as they happen: gurgeh hooks install\n\
+                 \x20 - or explore Gurgeh on bundled sample sessions right now: gurgeh demo",
+                rescan_interval().as_secs()
+            );
+        }
+        Ok(pass) => {
+            for (project, err) in &pass.failures {
+                eprintln!(
+                    "note: could not ingest {} ({}); serving the rest",
+                    project, err
+                );
+            }
+        }
+        Err(e) => eprintln!("note: initial ingest failed ({e}); serving existing data"),
+    }
+
+    // Background rescan: keeps the store fresh while serving. Errors are
+    // deliberately swallowed — a transient ingest failure must never take
+    // the dashboard down, and the next tick retries anyway.
+    let interval = rescan_interval();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(interval);
+        let scope = if all {
+            IngestScope::All
+        } else {
+            IngestScope::Cwd
+        };
+        let _ = perform_ingest(&scope, false);
+    });
+
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async {
         let project_path = if all { None } else { Some(cwd_project_path()?) };
@@ -749,28 +959,8 @@ fn cmd_demo(port: u16, no_open: bool) -> Result<(), Box<dyn std::error::Error>> 
     );
 
     let addr = format!("127.0.0.1:{}", port);
-    // Probe the port before printing a URL or opening a browser, so a busy
-    // port fails with a fix instead of a bare bind error.
-    match std::net::TcpListener::bind(&addr) {
-        Ok(probe) => drop(probe),
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            return Err(format!(
-                "Port {port} is already in use: another program (perhaps a running \
-                 `gurgeh serve` or an earlier `gurgeh demo`) is listening on {addr}. \
-                 Fix: stop that process, or pick a free port with \
-                 `gurgeh demo --port {}`.",
-                port.saturating_add(1)
-            )
-            .into());
-        }
-        Err(e) => {
-            return Err(format!(
-                "Could not listen on {addr}: {e}. \
-                 Fix: pick another port with `gurgeh demo --port <p>`."
-            )
-            .into());
-        }
-    }
+    // Busy port fails with a fix instead of a bare bind error.
+    probe_port(port, "demo")?;
 
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async {
@@ -850,6 +1040,9 @@ fn cmd_mr_update(status: bool, retry: bool) -> Result<(), Box<dyn std::error::Er
 }
 
 fn cmd_review(port: u16, all: bool, no_open: bool) -> Result<(), Box<dyn std::error::Error>> {
+    // Fail fast on a busy port — before printing a URL or opening a browser.
+    probe_port(port, "review")?;
+
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async {
         let project_path = if all { None } else { Some(cwd_project_path()?) };
@@ -974,5 +1167,84 @@ fn format_run_outcome(outcome: &gurgeh_schema::RunOutcome) -> String {
             format!("Partial Failure ({} passed, {} failed)", passed, failed)
         }
         gurgeh_schema::RunOutcome::Unknown => "Unknown".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Decision #21: one broken project must not abort the others.
+    #[cfg(unix)]
+    #[test]
+    fn ingest_projects_continues_past_failing_project() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let store_dir = tempfile::tempdir().unwrap();
+        let store = gurgeh_storage::LocalStore::open_with_memory_index(store_dir.path()).unwrap();
+        let events = tempfile::tempdir().unwrap();
+
+        // An unreadable project dir: listing its transcripts fails hard.
+        let bad_dir = tempfile::tempdir().unwrap();
+        let mut perms = std::fs::metadata(bad_dir.path()).unwrap().permissions();
+        perms.set_mode(0o000);
+        std::fs::set_permissions(bad_dir.path(), perms).unwrap();
+
+        let good_dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            good_dir.path().join("good-1.jsonl"),
+            concat!(
+                r#"{"type":"user","sessionId":"good-1","cwd":"/proj/good","timestamp":"2026-03-17T10:00:00.000Z","uuid":"good-1-u1","parentUuid":null,"message":{"role":"user","content":"hi"}}"#,
+                "\n",
+                r#"{"type":"assistant","sessionId":"good-1","cwd":"/proj/good","timestamp":"2026-03-17T10:00:30.000Z","uuid":"good-1-a1","parentUuid":"good-1-u1","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+
+        // Failing project FIRST, to prove the loop keeps going.
+        let projects = vec![
+            ("/proj/bad".to_string(), bad_dir.path().to_path_buf()),
+            ("/proj/good".to_string(), good_dir.path().to_path_buf()),
+        ];
+
+        let pass = ingest_projects(&store, &projects, events.path(), false);
+
+        // Restore permissions so TempDir can clean up.
+        let mut perms = std::fs::metadata(bad_dir.path()).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(bad_dir.path(), perms).unwrap();
+
+        assert_eq!(pass.sessions, 1, "good project still ingested");
+        assert_eq!(pass.failures.len(), 1, "bad project recorded as failure");
+        assert!(
+            pass.failures[0].0.contains("/proj/bad"),
+            "failure names the project: {:?}",
+            pass.failures
+        );
+    }
+
+    /// Decision #20: a busy port is a named problem with a fix, not a bare
+    /// bind error after the browser already opened.
+    #[test]
+    fn probe_port_names_the_fix_when_busy() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let err = probe_port(port, "serve").expect_err("busy port must error");
+        let msg = err.to_string();
+        assert!(msg.contains("already in use"), "names the problem: {msg}");
+        assert!(
+            msg.contains(&format!("gurgeh serve --port {}", port.saturating_add(1))),
+            "offers a concrete fix: {msg}"
+        );
+    }
+
+    #[test]
+    fn probe_port_passes_on_a_free_port() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        assert!(probe_port(port, "serve").is_ok());
     }
 }

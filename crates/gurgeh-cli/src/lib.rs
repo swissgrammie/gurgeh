@@ -20,8 +20,13 @@ pub mod server;
 
 use gurgeh_storage::{LocalStore, StorageLayout};
 
-/// Open the default Gurgeh local store at `~/.gurgeh/`.
+/// Open the default Gurgeh local store: `$GURGEH_HOME` when set, else `~/.gurgeh/`.
 pub fn open_store() -> Result<LocalStore, Box<dyn std::error::Error>> {
-    let layout = StorageLayout::default_location().ok_or("Could not determine home directory")?;
+    let layout = StorageLayout::default_location().ok_or(
+        "Could not determine where to store Gurgeh data: the HOME environment variable \
+         is unset and GURGEH_HOME is not set either. \
+         Fix: export HOME to your home directory, or point GURGEH_HOME at a directory \
+         Gurgeh can use (e.g. `export GURGEH_HOME=/data/gurgeh`).",
+    )?;
     Ok(LocalStore::open(layout.root())?)
 }
