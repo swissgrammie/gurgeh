@@ -4,7 +4,7 @@
 
 **The flight recorder for AI coding agents.** Gurgeh records what your agents actually did — turn by turn, observed not narrated — so you review it *before* the commit, before the push, before anyone else has to.
 
-![Gurgeh catching an agent whose transcript says "12 passed" while the observed exit code was 1](docs/assets/demo-money-frame.png)
+![Gurgeh demo: a commit that looks fine, the agent's claim that 12 tests passed, and the observed exit code 1 that contradicts it](docs/assets/gurgeh-demo-45s.gif)
 
 Your agent said "full suite passes: 12 passed." The hook-observed exit code was 1. The final diff can't tell you that; the transcript *is* the narration. Gurgeh puts the claim and the observed outcome in the same frame — plus the files that changed that nobody discussed, and the dead ends that never reached a commit.
 
