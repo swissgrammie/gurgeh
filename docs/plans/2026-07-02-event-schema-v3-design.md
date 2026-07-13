@@ -1,6 +1,6 @@
 # Event Schema v3 — Append-Only Provenance Substrate
 
-**Status: DRAFT — pending founder review**
+**Status: APPROVED — founder resolved all §9 open questions 2026-07-13 (ITW-22; recommended paths from the decision briefs adopted as-is)**
 
 **Business plan anchor:** BUSINESS_PLAN.md §9 Phase 0 — "Event schema v3 — designed now, published at launch" + Phase 3 attestation "consuming the immutable event log designed in Phase 0 — signatures over content-addressed, re-ingest-stable records."
 **Builds on:** `docs/plans/2026-07-02-hooks-capture-spike-design.md` (the spool at `~/.gurgeh/events/` is the seed of this schema; all payload shapes below are from its empirical addendum, Claude Code 2.1.198).
@@ -346,8 +346,18 @@ Divergence summary in one sentence: **OTel GenAI is telemetry — sampled, lossy
 
 ## 9. Open questions for the founder
 
+> **All five RESOLVED 2026-07-13 (founder, ITW-22): recommended paths adopted as-is
+> from `docs/plans/2026-07-05-schema-v3-decision-briefs.md`** (per-question
+> options/tradeoffs/rationale live there; decision order was
+> SQ2 → SQ1 → SQ4 → SQ5 → SQ3, irreversibility-first).
+
 1. **Approval scope granularity:** `scope_root` binds a whole prompt's event set (§4.3). Is prompt-level the right unit for v3, or do design partners need per-task / per-file approval binding from day one? (Per-file is representable — approve a subset's root — but complicates the UI story.)
+   **→ DECIDED (SQ1):** prompt-level at launch, **and type `ApprovalBody.subject` as `{kind, id}` before the schema publishes** so per-task/per-file become additive subject kinds later, never a contract break. Per-task binding is disqualified today anyway: task ids are random and heuristically extracted, which violates §4.2 re-ingest stability. Prerequisite noted for Phase 1 backlog: content-addressed task identity before any finer-grained binding.
 2. **Message text in hashed records:** §5.2 defaults to pointer + digest, never full conversation text in the log. That maximizes the redaction/sync posture but means an auditor needs the (user-retained) transcript to read *what was said*, not just prove *that it was said*. Acceptable for the compliance-first counterfactual customers, or do regulated partners need an opt-in full-text event kind?
+   **→ DECIDED (SQ2):** pointer + digest only — **text never enters the hash chain** (a redaction miss welded into an immutable chain is the one unfixable mistake). The sanctioned escape hatch, if regulated discovery ever demands durable readable copies, is an **erasable content-addressed blob sidecar** (`~/.gurgeh/blobs/<sha256>`, verifiable against the digest, deletable without touching the chain) — additive, so deferring costs nothing.
 3. **Spool retention:** once spooled events are canonicalized into the log, prune the spool (disk + one less place secrets could linger pre-policy-upgrade) or keep it verbatim as the ur-source? Recommend prune-after-log with a `--keep-spool` escape hatch; confirming since it deletes a raw capture.
+   **→ DECIDED (SQ3):** prune-after-log with `--keep-spool`, **gated on**: session ended + every event appended with the chain head mirrored into `index.db` + zero corrupt/unmatched lines (anomalous spools are retained and logged as `ingest.noted`). Local hygiene, not schema contract — reversible by config later. `--keep-spool` is also the knob for full re-derivation fidelity across policy bumps (see SQ4).
 4. **Redaction-policy changes mint new ids** for re-derived events (§5.2). Accept as designed, or additionally pin `policy_version` per project so re-ingest never crosses a policy boundary implicitly?
+   **→ DECIDED (SQ4):** pin `policy_version` per project as an **explicit-bump boundary guard**. Fresh captures always redact under the current policy (security never waits); re-*derivation* of already-logged sources across a policy boundary requires `gurgeh reingest --policy-bump`, which appends an `ingest.noted` boundary event. Bump semantics per source class: transcript-derived events re-derive from the transcript; pruned observed events get monotone further redaction of their logged bodies. Schema note locked now: `policy_version` is **marker-level only, never record-level**.
 5. **Stop-hook append cost:** the Stop hook currently ingests synchronously (~ms today). Writing canonical events adds hashing + chained appends per turn. Budget: does the Stop hook do full v3 emission inline, or spool-only with a debounced background canonicalizer? (Inline is simpler and current overhead is 5 ms/event; recommend inline until the canary says otherwise.)
+   **→ DECIDED (SQ5):** inline emission, **with a canary tripwire**: per-turn emission wall time recorded in the hook log, pre-agreed threshold p95 > 100 ms per Stop triggers building the background canonicalizer. Purely operational — event bytes are identical whichever process emits them, so this stays reversible post-launch.

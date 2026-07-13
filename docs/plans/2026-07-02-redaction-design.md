@@ -1,6 +1,6 @@
 # Redaction Design — Secrets Must Not Leave the Machine
 
-**Status: DRAFT — pending founder review**
+**Status: APPROVED — founder resolved all §7 open questions 2026-07-13 (ITW-23; recommended paths from the decision briefs adopted as-is)**
 **Date:** 2026-07-02
 **Business plan anchor:** BUSINESS_PLAN.md §9 Phase 0 — "Redaction design (Phase 0 design, enforced before anything leaves the machine)." Captured transcripts today contain raw `.env` contents and token-bearing stdout; a Team sync server without this is the single worst attack target we could build, sold to CISOs.
 **Siblings:** `docs/plans/2026-07-02-event-schema-v3-design.md` (§5 canonical-serialization/hash ordering — redaction is applied *before* hashing); `docs/plans/2026-07-02-hooks-capture-spike-design.md` (the spool's 64KB stdout/stderr truncation was the first capture-time-redaction posture; this doc supersedes and extends it).
@@ -123,9 +123,20 @@ This suite is the *definition* of the hard guarantee: a change that lets any fix
 
 ## 7. Founder open questions
 
+> **All six RESOLVED 2026-07-13 (founder, ITW-23): recommended paths adopted as-is
+> from `docs/plans/2026-07-05-redaction-decision-briefs.md`** (per-question
+> options/tradeoffs/rationale live there; decision order was
+> RQ1 → RQ6+RQ2 together → RQ5 → RQ4 → RQ3).
+
 1. **Hash retention policy:** is a truncated (64-bit) SHA-256 of the original acceptable in the annotation, or should low-entropy classes (denylisted file bodies, anything matching a password-ish rule) store *no* hash — trading dedup/audit for zero offline-guessing surface? Alternative: HMAC with a per-machine key kept out of sync scope.
+   **→ DECIDED (RQ1): class-split.** Truncated SHA-256 only for structured/entropy-gated detections (unguessable by construction — keeps the "one PAT leaked, not 14" dedup story); **no hash + bucketed `original_len`** for denylisted file bodies and password-context rules (a 64-bit hash of a weak password is an offline dictionary target, and annotations sync in Phase 2). HMAC ruled out: key-dependent bytes break re-ingest-stable event ids (schema v3 §5).
 2. **Local-store minimization depth:** apply the path denylist at ingest so `~/.gurgeh` never holds `.env` bodies (cleaner story, some lost review fidelity — "what did the agent see in that config?"), or keep the local store full-fidelity and rely on the egress guarantee? Recommendation in this draft: minimize at ingest too; the transcript still has the raw text if the user truly needs it.
+   **→ DECIDED (RQ2): minimize at ingest**, sharing RQ6's merged denylist matcher — one code path, two call sites (capture + ingest). Hard sequencing constraint: must land **with or before schema v3's content-addressed event ids become load-bearing**, or the same event hashes differently by arrival path. `~/.gurgeh` is the durable indexed copy that outlives Claude Code's transcripts and lands in backups — it must never hold what we promise never to leak.
 3. **Verbatim prompts in PR descriptions:** redaction handles tokens, but prompts can leak *strategy/IP* no regex catches. Do we want an opt-out (`gurgeh pr --no-prompt` / summary-only mode) in Phase 1, or is verbatim-with-redaction the right default for the wedge?
+   **→ DECIDED (RQ3): per-repo `pr_prompt = verbatim|summary|none`** in `.gurgeh/config.toml` + a `--no-prompt` flag, **defaulting summary on public repos, verbatim on private** (visibility from the forge API). Applied at render so the retry queue never holds a verbatim prompt. Forge description history is permanent — over-redaction is a shrug, a strategy leak is not.
 4. **Ruleset refresh cadence:** pin the vendored gitleaks TOML and refresh manually per release (recommended), or add a CI job diffing upstream? And do we track the announced "Betterleaks" successor now or at Phase 2?
+   **→ DECIDED (RQ4): pin + manual per-release refresh + a notify-only weekly drift tripwire** (canary.yml pattern: hash upstream `gitleaks.toml`, open/update one issue on drift; refresh stays a reviewed commit since `detector_version` sits inside hashed annotations). **Betterleaks: passive tracking now** — one refresh-checklist line ("check status + license") so a license surprise can't ambush the Phase 2 sync gate.
 5. **Entropy scan aggressiveness at egress:** ship entropy ON by default at launch (over-redaction risk in noisy build output quoted in rationales), or gitleaks-patterns-only at launch with entropy ON as the Phase 2 sync default? Draft recommends ON everywhere — over-redact posture — but this is the main UX-vs-safety dial.
+   **→ DECIDED (RQ5): entropy ON at egress from launch.** The FP surface is near-zero today (`rationale: None` is hardcoded, so egress is prompt + task names + paths + counts, and the gate already requires length ≥20 plus key/token/secret context); dialing down later is config, a PAT in forge history is forever. Revisit thresholds only when rationale extraction actually ships.
 6. **User-extensible denylist in Phase 0** (`.gurgeh/redaction.toml` with extra globs, e.g. proprietary key formats at a regulated design partner) — small scope-add now vs Phase 1?
+   **→ DECIDED (RQ6): ship in Phase 0** — `[capture.deny]` extra globs, **add-only** (defaults can never be removed), **fail-safe** (parse failure logs and keeps defaults). Annotations for user-glob hits take RQ1's no-hash class; `rule_id: path-denylist-user` distinguishes them in audits. Namespaced now so Phase 1's `[egress.allow]` slots into the same file without migration.
