@@ -6,6 +6,7 @@
 name = "gurgeh"
 version.workspace = true
 edition.workspace = true
+publish = false
 license.workspace = true
 repository.workspace = true
 description = "Gurgeh: prompt-centric review dashboard for Claude Code sessions"
@@ -39,3 +40,8 @@ toml = "0.8"
 tempfile = "3"
 wiremock = "0.6"
 tower = { version = "0.5", features = ["util"] }
+
+# publish = false (crates.io) but the binary IS the distributed app —
+# cargo-dist skips unpublishable packages unless told otherwise.
+[package.metadata.dist]
+dist = true

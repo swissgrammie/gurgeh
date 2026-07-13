@@ -1,0 +1,22 @@
+name: Security audit
+
+# Weekly advisory sweep against UNCHANGED code — a new RUSTSEC advisory can
+# make yesterday's green lockfile red without any commit. Same tripwire
+# pattern as canary.yml: notify-only via a failed run the founder/agent
+# triages per docs/ops/security-advisories.md (<72h per §12.2).
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Mondays 06:00 UTC
+  workflow_dispatch:
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: install cargo-audit
+        run: cargo install cargo-audit --locked
+      - name: cargo audit
+        run: cargo audit

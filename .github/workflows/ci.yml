@@ -28,3 +28,22 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: test
         run: cargo test --workspace --locked
+
+  # Supply-chain gates (BUSINESS_PLAN §12.2): advisories fail the build,
+  # license/ban/source policy enforced from deny.toml. The weekly audit.yml
+  # run catches NEW advisories against unchanged code; this job catches
+  # dependency changes against the current advisory DB.
+  supply-chain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: install cargo-audit + cargo-deny
+        run: |
+          cargo install cargo-audit --locked
+          cargo install cargo-deny --locked
+      - name: cargo audit
+        run: cargo audit
+      - name: cargo deny
+        run: cargo deny check

@@ -19,6 +19,8 @@ Try it with zero setup — bundled sample sessions include the catch shown above
 gurgeh demo
 ```
 
+**Supply chain:** releases ship signed binaries with a CycloneDX SBOM attached; every push is gated by `cargo audit` + `cargo deny` (advisories, licenses, sources), with a weekly advisory sweep on top. Triage runbook: [docs/ops/security-advisories.md](docs/ops/security-advisories.md).
+
 ## What it does
 
 Gurgeh reads the JSONL files Claude Code writes to `~/.claude/projects/` and turns them into structured, reviewable units:
