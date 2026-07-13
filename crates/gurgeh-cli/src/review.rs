@@ -208,6 +208,17 @@ pub fn render_mr_description(
     prompts: &[ReviewPrompt],
     generated_at: chrono::DateTime<Utc>,
 ) -> String {
+    // EGRESS CHOKE POINT (redaction design §2b): everything rendered here
+    // reaches the forge — directly or later via the retry queue, which
+    // persists this string verbatim. Redacting at render time covers both.
+    gurgeh_reader::redaction::redact_for_egress(&render_mr_description_raw(prompts, generated_at))
+        .text
+}
+
+fn render_mr_description_raw(
+    prompts: &[ReviewPrompt],
+    generated_at: chrono::DateTime<Utc>,
+) -> String {
     use std::fmt::Write as _;
 
     let mut out = String::new();
@@ -757,6 +768,59 @@ mod tests {
     // ─────────────────────────────────────────────────────────────
     // render_mr_description — direct unit tests.
     // ─────────────────────────────────────────────────────────────
+
+    // ── Egress guarantee (redaction design §5 test 2): NOTHING
+    //    token-bearing leaves via the rendered description. ──
+
+    #[test]
+    fn render_mr_description_redacts_secrets_from_every_field() {
+        let p = ReviewPrompt {
+            id: Uuid::new_v4(),
+            user_message:
+                "fix auth — here's my log: curl -H \"Authorization: Bearer ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789\""
+                    .to_string(),
+            started_at: ts(0),
+            ended_at: ts(0),
+            session_ids: vec![Uuid::new_v4()],
+            tasks: vec![gurgeh_schema::ReviewTask {
+                id: Uuid::new_v4(),
+                name: "rotate STRIPE_SECRET_KEY=sk_live_aBcDeFgHiJkLmNoPqRsT0123".to_string(),
+                status: gurgeh_schema::TaskStatus::Completed,
+                started_at: None,
+                completed_at: None,
+                snapshot_count: 0,
+                files: vec![],
+            }],
+            files: vec![gurgeh_schema::ReviewFile {
+                path: "src/auth.rs".to_string(),
+                lines_added: 1,
+                lines_removed: 0,
+                rationale: Some(
+                    "swapped the hardcoded key AKIAIOSFODNN7EXAMPLE for env lookup".to_string(),
+                ),
+            }],
+        };
+
+        let mr = render_mr_description(&[p], Utc::now());
+
+        for secret in [
+            "ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789",
+            "sk_live_aBcDeFgHiJkLmNoPqRsT0123",
+            "AKIAIOSFODNN7EXAMPLE",
+        ] {
+            assert!(
+                !mr.contains(secret),
+                "secret must not survive egress render: {mr}"
+            );
+        }
+        assert!(
+            mr.contains("[REDACTED:"),
+            "redactions are visible, never silent: {mr}"
+        );
+        // The description still carries its intent content.
+        assert!(mr.contains("fix auth"), "prompt text survives: {mr}");
+        assert!(mr.contains("src/auth.rs"), "file paths survive: {mr}");
+    }
 
     #[test]
     fn render_mr_description_empty_input() {

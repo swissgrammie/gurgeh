@@ -334,6 +334,28 @@ mod tests {
     }
 
     #[test]
+    fn test_app_js_renders_redaction_markers_distinctly() {
+        // ITW-31: the dashboard shows THAT something was redacted, never
+        // what — [REDACTED:rule:hash] substrings render as styled chips.
+        assert!(
+            APP_JS.contains("REDACTED"),
+            "app.js should detect [REDACTED:…] markers in tool output"
+        );
+        assert!(
+            APP_JS.contains("redaction-marker"),
+            "markers should be wrapped in a .redaction-marker element"
+        );
+    }
+
+    #[test]
+    fn test_style_css_styles_redaction_markers() {
+        assert!(
+            STYLE_CSS.contains(".redaction-marker"),
+            "style.css should style redaction markers"
+        );
+    }
+
+    #[test]
     fn test_style_css_has_wow_moment_classes() {
         assert!(
             STYLE_CSS.contains(".verification-callout"),

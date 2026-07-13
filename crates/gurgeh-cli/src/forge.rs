@@ -156,6 +156,17 @@ impl Forge {
         new_body: &str,
         expected_etag: Option<&str>,
     ) -> Result<(), ForgeError> {
+        // Belt-and-braces backstop (redaction design §2b): the body was
+        // redacted at render time; nothing token-bearing may reach a forge.
+        // Debug-only — the render-time choke point is the real guarantee.
+        debug_assert!(
+            {
+                let sweep = gurgeh_reader::redaction::redact_for_egress(new_body);
+                sweep.findings.is_empty()
+            },
+            "unredacted content reached Forge::patch_description — a caller \
+             bypassed render_mr_description's egress choke point"
+        );
         match self {
             Forge::GitLab(c) => Ok(c.patch_mr_description(id, new_body, expected_etag).await?),
             Forge::GitHub(c) => Ok(c.patch_pr_description(id, new_body, expected_etag).await?),

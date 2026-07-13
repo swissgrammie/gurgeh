@@ -9,6 +9,7 @@ pub mod hook_events;
 pub mod jj;
 pub mod jsonl;
 pub mod prompts;
+pub mod redaction;
 pub mod runs;
 pub mod scope;
 pub mod tasks;

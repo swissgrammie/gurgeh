@@ -202,6 +202,10 @@ fn assemble_session(
     let session_id = detect_session_id(records);
     let mut session = Session::new(session_id.clone(), project_path.to_string());
 
+    // Merged denylist (defaults + this project's `.gurgeh/redaction.toml`)
+    // for ingest-time minimization — built once per session parse.
+    let deny_list = &crate::redaction::deny_list_for_project(project_path);
+
     // Extract slug and repo_root
     for rec in records {
         if rec.record_type == "system" && rec.subtype.is_none() {
@@ -254,7 +258,19 @@ fn assemble_session(
     // Build conversation messages and extract tool calls
     let mut messages = Vec::new();
     let mut all_tool_calls: Vec<ToolCall> = Vec::new();
+    // Pre-pass: collect ALL tool_results before building messages. Results
+    // arrive in the record AFTER their tool_use — same-pass collection
+    // would pair almost nothing.
     let mut tool_results: HashMap<String, String> = HashMap::new();
+    for rec in records {
+        if matches!(rec.record_type.as_str(), "user" | "assistant") {
+            if let Some(ref msg) = rec.message {
+                if let Some(content) = msg.get("content") {
+                    collect_tool_results(content, &mut tool_results);
+                }
+            }
+        }
+    }
     let mut commands: Vec<CommandExecution> = Vec::new();
     let mut files_read_map: HashMap<String, (u32, DateTime<Utc>)> = HashMap::new();
     let mut files_changed_map: HashMap<String, FileChange> = HashMap::new();
@@ -302,25 +318,29 @@ fn assemble_session(
                 let (text, tool_calls_in_msg) =
                     extract_message_content(rec.message.as_ref(), &rec.record_type);
 
-                // Collect tool results for pairing
-                if let Some(ref msg) = rec.message {
-                    if let Some(content) = msg.get("content") {
-                        collect_tool_results(content, &mut tool_results);
-                    }
-                }
-
-                // Process tool calls
+                // Process tool calls (results were collected in the pre-pass)
                 let mut paired_tool_calls = Vec::new();
                 for tc in &tool_calls_in_msg {
-                    let result = tc
+                    let mut result = tc
                         .tool_use_id
                         .as_ref()
                         .and_then(|id| tool_results.get(id))
                         .cloned();
 
+                    // Ingest-time minimization (redaction design §2a/RQ2):
+                    // denylisted file bodies never reach ~/.gurgeh, even on
+                    // retroactive ingest. Same matcher as capture.
+                    let mut input = tc.input.clone();
+                    crate::redaction::scrub_tool_call(
+                        deny_list,
+                        &tc.tool_name,
+                        &mut input,
+                        &mut result,
+                    );
+
                     let paired = ToolCall {
                         tool_name: tc.tool_name.clone(),
-                        input: tc.input.clone(),
+                        input,
                         result: result.clone(),
                         duration_ms: tc.duration_ms,
                         failed: tc.failed,

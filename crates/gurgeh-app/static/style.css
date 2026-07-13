@@ -879,6 +879,20 @@ code, pre, .mono {
   font-size: 12px;
 }
 
+/* ── Redaction markers (that, never what) ────────── */
+
+.redaction-marker {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: var(--radius-badge);
+  background: var(--amber-bg);
+  color: var(--amber-text);
+  border: var(--border-width) solid var(--amber);
+  word-break: break-all;
+}
+
 /* ── Unexplained-changes panel ───────────────────── */
 
 .unexplained-panel {

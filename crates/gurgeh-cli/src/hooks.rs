@@ -84,6 +84,7 @@ impl SpoolWriter {
     /// parsed payload afterwards for the stop path). Mutates `payload` only
     /// to apply output truncation.
     fn append_value(&self, hook_event: &str, payload: &mut Value) -> Result<PathBuf, HookError> {
+        redact_denylisted_content(payload);
         truncate_tool_output(payload);
 
         let file_name = session_file_name(payload).unwrap_or_else(|| ORPHAN_FILE_NAME.to_string());
@@ -241,6 +242,19 @@ fn session_file_name(payload: &Value) -> Option<String> {
     Some(format!("{id}.jsonl"))
 }
 
+/// Capture-time denylist (redaction design §2a): contents of secret-bearing
+/// files never reach the spool. Uses the payload's `cwd` to merge the
+/// project's own `.gurgeh/redaction.toml` globs (RQ6) — fail-safe, and
+/// silent by hook contract (a config warning here would reach Claude Code).
+fn redact_denylisted_content(payload: &mut Value) {
+    let deny = payload
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(gurgeh_reader::redaction::deny_list_for_project)
+        .unwrap_or_default();
+    gurgeh_reader::redaction::scrub_hook_payload(&deny, payload);
+}
+
 /// Cap the tool output's `stdout` / `stderr` at [`MAX_OUTPUT_BYTES`] each,
 /// truncating on a char boundary and setting a `<key>_truncated: true`
 /// sibling. Full text lives in the transcript; the spool's job is exit codes
@@ -292,6 +306,79 @@ mod tests {
             .lines()
             .map(str::to_string)
             .collect()
+    }
+
+    // ── Capture-time denylist (redaction design §2a, spec test 3) ──
+
+    #[test]
+    fn denylisted_read_payload_spools_annotation_not_body() {
+        let (_tmp, w) = writer();
+        let payload = serde_json::json!({
+            "session_id": "abc-1", "cwd": "/Users/me/proj",
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Read",
+            "tool_input": {"file_path": "/Users/me/proj/.env"},
+            "tool_response": {"stdout": "DB_PASSWORD=hunter2verysecret"}
+        })
+        .to_string();
+
+        let path = w.append_event("post-tool-use", &payload).unwrap();
+        let line = read_lines(&path).pop().unwrap();
+
+        assert!(
+            !line.contains("hunter2verysecret"),
+            "denylisted file body must not reach the spool: {line}"
+        );
+        assert!(
+            line.contains(r#""redacted":true"#) && line.contains("path-denylist"),
+            "the redaction is recorded, never silent: {line}"
+        );
+        assert!(
+            line.contains(".env") && line.contains("Read"),
+            "the event itself — path, tool — is kept: {line}"
+        );
+    }
+
+    #[test]
+    fn write_to_denylisted_path_scrubs_input_content() {
+        let (_tmp, w) = writer();
+        let payload = serde_json::json!({
+            "session_id": "abc-2", "cwd": "/Users/me/proj",
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Write",
+            "tool_input": {"file_path": "/Users/me/proj/secrets.yaml", "content": "api_key: reallyrealkey42"},
+            "tool_response": {"success": true}
+        })
+        .to_string();
+
+        let path = w.append_event("post-tool-use", &payload).unwrap();
+        let line = read_lines(&path).pop().unwrap();
+
+        assert!(
+            !line.contains("reallyrealkey42"),
+            "content written to a denylisted path must be scrubbed: {line}"
+        );
+        assert!(line.contains("secrets.yaml"), "path kept: {line}");
+    }
+
+    #[test]
+    fn ordinary_tool_payloads_pass_untouched() {
+        let (_tmp, w) = writer();
+        let payload = serde_json::json!({
+            "session_id": "abc-3", "cwd": "/Users/me/proj",
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Read",
+            "tool_input": {"file_path": "/Users/me/proj/src/main.rs"},
+            "tool_response": {"stdout": "fn main() {}"}
+        })
+        .to_string();
+
+        let path = w.append_event("post-tool-use", &payload).unwrap();
+        let line = read_lines(&path).pop().unwrap();
+        assert!(
+            line.contains("fn main() {}"),
+            "non-denylisted content flows through: {line}"
+        );
     }
 
     #[test]

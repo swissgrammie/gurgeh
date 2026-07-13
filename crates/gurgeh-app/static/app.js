@@ -794,13 +794,15 @@
     const input = tc.input || tc.arguments;
     if (input) {
       bodyEl.appendChild(el('div', { className: 'tool-call-section-label' }, 'input'));
-      bodyEl.appendChild(el('div', { className: 'tool-call-section' },
-        typeof input === 'string' ? input : JSON.stringify(input, null, 2)));
+      const inputEl = el('div', { className: 'tool-call-section' });
+      appendWithRedactionMarkers(inputEl, typeof input === 'string' ? input : JSON.stringify(input, null, 2));
+      bodyEl.appendChild(inputEl);
     }
     if (tc.result) {
       bodyEl.appendChild(el('div', { className: 'tool-call-section-label' }, 'result'));
-      bodyEl.appendChild(el('div', { className: 'tool-call-section tool-call-result' },
-        typeof tc.result === 'string' ? tc.result : JSON.stringify(tc.result, null, 2)));
+      const resultEl = el('div', { className: 'tool-call-section tool-call-result' });
+      appendWithRedactionMarkers(resultEl, typeof tc.result === 'string' ? tc.result : JSON.stringify(tc.result, null, 2));
+      bodyEl.appendChild(resultEl);
     }
     if (!input && !tc.result) {
       bodyEl.appendChild(el('div', { className: 'tool-call-section' }, '(no input or result recorded)'));
@@ -815,6 +817,19 @@
     container.appendChild(bodyEl);
 
     return container;
+  }
+
+  // Render text with [REDACTED:rule:hash] markers as styled chips — the
+  // dashboard shows THAT something was redacted, never what (ITW-31).
+  const REDACTION_MARKER_RE = /\[REDACTED:[^\]]*\]/g;
+  function appendWithRedactionMarkers(parent, text) {
+    let last = 0;
+    for (const m of text.matchAll(REDACTION_MARKER_RE)) {
+      if (m.index > last) parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+      parent.appendChild(el('span', { className: 'redaction-marker' }, '⚿ ' + m[0].slice(1, -1)));
+      last = m.index + m[0].length;
+    }
+    parent.appendChild(document.createTextNode(text.slice(last)));
   }
 
   function toolCallSummary(tc) {
