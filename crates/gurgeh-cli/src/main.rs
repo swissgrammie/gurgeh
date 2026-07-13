@@ -1009,7 +1009,7 @@ fn cmd_mr_update(status: bool, retry: bool) -> Result<(), Box<dyn std::error::Er
             // Local-only repo OR unrecognized remote: prompt the user.
             let chosen = prompt_user_for_backend(&reason)?;
             write_repo_config(&repo_path, chosen)?;
-            println!("Saved backend choice to {}/.gurgeh/config.toml", &repo_path);
+            println!("Saved backend choice to {}/.gurgeh/config.toml", repo_path);
             chosen
         }
         Err(e) => return Err(format!("backend resolution failed: {}", e).into()),
