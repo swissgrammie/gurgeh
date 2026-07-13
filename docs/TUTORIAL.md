@@ -42,7 +42,7 @@ If you haven't installed and configured Gurgeh yet, do [STARTUP.md](./STARTUP.md
        └────────┬─────────┘
                 │
                 ▼
-       ┌──────────────────┐         (5) gurgeh mr-update
+       ┌──────────────────┐         (5) gurgeh pr (formerly `mr-update`; `mr` still works)
        │ GitLab MR with   │ ◀─────────────────────────────
        │ intent in desc   │            description spliced
        └──────────────────┘
@@ -104,19 +104,19 @@ A browser window opens at `http://127.0.0.1:3000/review/current`. You should see
 - **Original prompt** in a quoted block, verbatim.
 - **Tasks** with completion status icons.
 - **Files changed** with line counts.
-- **Proposed MR description** preview — markdown that will be spliced into the GitLab MR description on `mr-update`.
+- **Proposed MR description** preview — markdown that will be spliced into the GitLab MR description on `pr`.
 - **Two action buttons** at the bottom: "Mark understood" (no-op placeholder for the wedge — it just shows a confirmation toast) and "Run gurgeh commit" (shows a copyable command sequence in a popover).
 
-Take 2 minutes here. Read what the agent did. Click "Mark understood" once when you've actually understood the changes (the toast confirms; no state changes). Edit the proposed MR description if you want — though heads up: in this iteration, edits in the UI are not persisted (that's sub-step 5b). The MR description gets re-rendered fresh by `gurgeh mr-update`.
+Take 2 minutes here. Read what the agent did. Click "Mark understood" once when you've actually understood the changes (the toast confirms; no state changes). Edit the proposed MR description if you want — though heads up: in this iteration, edits in the UI are not persisted (that's sub-step 5b). The MR description gets re-rendered fresh by `gurgeh pr`.
 
 Click "Run gurgeh commit." A popover shows you something like:
 
 ```
 gurgeh commit --prompt 7e1a... --per-task
-gurgeh mr-update    # after git push
+gurgeh pr    # after git push
 ```
 
-Copy the first command into your terminal. Don't run mr-update yet.
+Copy the first command into your terminal. Don't run `gurgeh pr` yet.
 
 ## Step 3 — `gurgeh commit --per-task`
 
@@ -181,10 +181,10 @@ Now create the merge request / pull request:
 
 Either way, the MR/PR exists with whatever description the forge auto-fills (often blank or a copy of the latest commit message). The next step replaces it with Gurgeh's intent block.
 
-## Step 5 — `gurgeh mr-update`
+## Step 5 — `gurgeh pr`
 
 ```bash
-gurgeh mr-update
+gurgeh pr
 ```
 
 On first run in a given repo, if the `origin` remote isn't recognized (or there's no remote), Gurgeh prompts you:
@@ -240,7 +240,7 @@ Open the URL. The MR/PR description now contains a marker-bounded block:
 <!-- gurgeh-end -->
 ```
 
-Anything you'd written in the MR description outside the markers is preserved. If a teammate edits the description and adds a `## Reviewer notes` section after the `<!-- gurgeh-end -->` marker, those notes survive every subsequent `gurgeh mr-update`.
+Anything you'd written in the MR description outside the markers is preserved. If a teammate edits the description and adds a `## Reviewer notes` section after the `<!-- gurgeh-end -->` marker, those notes survive every subsequent `gurgeh pr`.
 
 ## What just happened
 
@@ -260,17 +260,17 @@ The reviewer (on either forge) now has the original prompt, the task breakdown, 
 
 These are bookmarked in `TODOS.md` (in the repo root) for future iterations:
 
-- **`gurgeh review` UI edits to the MR description aren't persisted yet** (sub-step 5b). Edit in the GitLab UI after `gurgeh mr-update` runs, OUTSIDE the markers; those edits survive.
-- **No post-push hook** that auto-runs `mr-update`. The explicit-command flow per the design doc's Open Question 3.
+- **`gurgeh review` UI edits to the MR description aren't persisted yet** (sub-step 5b). Edit in the GitLab UI after `gurgeh pr` runs, OUTSIDE the markers; those edits survive.
+- **No post-push hook** that auto-runs `pr`. The explicit-command flow per the design doc's Open Question 3.
 - **No auto-create MR** when GitLab returns "no MR for this branch." Gurgeh prints a friendly message; you create the MR manually and re-run.
-- **No `gurgeh mr-init`** to recover from manually-deleted markers. The error message points at the future command; for now, restore markers manually.
+- **No `gurgeh pr --init`** to recover from manually-deleted markers. The error message points at the future command; for now, restore markers manually.
 - **No "Mark understood" attestation persistence.** The button shows a toast; nothing is recorded in git or storage.
 - **Manual-only changes** (uncommitted edits with no agent context) don't appear as a separate review section. They're not surfaced today.
 
 ## Failure modes you might hit
 
 **`No Gurgeh-tagged commits on this branch.`**
-You ran `gurgeh mr-update` before `gurgeh commit`. Order: `gurgeh commit` → `git push` → `gurgeh mr-update`.
+You ran `gurgeh pr` before `gurgeh commit`. Order: `gurgeh commit` → `git push` → `gurgeh pr`.
 
 **`No MR exists for branch X yet.`**
 Push happened but no MR/PR was created. GitLab: use `-o merge_request.create` on push or open the New MR page manually. GitHub: use `gh pr create --fill` or open the New PR page manually. Then re-run.
@@ -285,18 +285,18 @@ The interactive prompt persists your answer to `<repo>/.gurgeh/config.toml`. If 
 
 Two situations Gurgeh handles gracefully without making you re-run `gurgeh commit`:
 
-**The forge was unreachable.** Run `gurgeh mr-update`, see a network error. Gurgeh has automatically queued the description in its SQLite store. Later, when the forge is back:
+**The forge was unreachable.** Run `gurgeh pr`, see a network error. Gurgeh has automatically queued the description in its SQLite store. Later, when the forge is back:
 
 ```bash
-gurgeh mr-update --retry
+gurgeh pr --retry
 ```
 
 drains the queue and tries each pending update against the forge.
 
-**You pushed before creating the MR/PR.** First run of `gurgeh mr-update` returns `No MR/PR exists for branch X yet.` Gurgeh queues the description anyway. Create the MR/PR in your forge, then:
+**You pushed before creating the MR/PR.** First run of `gurgeh pr` returns `No MR/PR exists for branch X yet.` Gurgeh queues the description anyway. Create the MR/PR in your forge, then:
 
 ```bash
-gurgeh mr-update --retry
+gurgeh pr --retry
 ```
 
 picks up where you left off.
@@ -304,7 +304,7 @@ picks up where you left off.
 **Inspect what's queued.**
 
 ```bash
-gurgeh mr-update --status
+gurgeh pr --status
 ```
 
 prints a small table:
@@ -317,7 +317,7 @@ prints a small table:
     last try:    2026-05-11T11:30:00Z (attempt #2)
     last error:  GitLab 503
 
-Run `gurgeh mr-update --retry` to retry these against the forge.
+Run `gurgeh pr --retry` to retry these against the forge.
 ```
 
 When the queue is empty:
@@ -326,16 +326,16 @@ When the queue is empty:
 No pending MR/PR updates queued for this repo. ✓
 ```
 
-**Reviewer deleted the markers.** If someone edits the MR/PR description in the forge UI and removes one of `<!-- gurgeh-start -->` or `<!-- gurgeh-end -->`, the next `gurgeh mr-update` aborts with a clear error. Recovery:
+**Reviewer deleted the markers.** If someone edits the MR/PR description in the forge UI and removes one of `<!-- gurgeh-start -->` or `<!-- gurgeh-end -->`, the next `gurgeh pr` aborts with a clear error. Recovery:
 
 ```bash
-gurgeh mr-init
+gurgeh pr --init
 ```
 
-inserts a fresh empty marker pair into the description, preserving any author content. Then run `gurgeh mr-update` again to refill the Gurgeh section.
+inserts a fresh empty marker pair into the description, preserving any author content. Then run `gurgeh pr` again to refill the Gurgeh section.
 
 **`MR description marker error: corrupted`**
-You (or a teammate) deleted one of the `<!-- gurgeh-start -->` / `<!-- gurgeh-end -->` markers in the GitLab UI. Restore the missing marker by editing the description (paste the marker line back) and re-run `gurgeh mr-update`. Sub-step 5b's `gurgeh mr-init` automates this.
+You (or a teammate) deleted one of the `<!-- gurgeh-start -->` / `<!-- gurgeh-end -->` markers in the GitLab UI. Restore the missing marker by editing the description (paste the marker line back) and re-run `gurgeh pr`. Sub-step 5b's `gurgeh pr --init` automates this.
 
 **`tasks overlap on these files`**
 Two of the agent's tasks both modified the same file. Per the engineering review's AM-04 decision, `gurgeh commit --per-task` refuses to silently corrupt history. Re-run without `--per-task` for a single combined commit, or have the agent split work so tasks don't share files.

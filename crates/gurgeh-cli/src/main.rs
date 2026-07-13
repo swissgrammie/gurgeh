@@ -45,9 +45,12 @@ enum Commands {
         /// ~/.claude/projects (e.g. an export copied from another machine)
         path: Option<PathBuf>,
     },
-    /// List runs (default: cwd project only)
+    /// List prompts — the unit of review (default: cwd project only)
     List {
-        /// Show individual sessions instead of runs
+        /// List runs instead of prompts
+        #[arg(long, conflicts_with = "sessions")]
+        runs: bool,
+        /// List individual sessions instead of prompts
         #[arg(long)]
         sessions: bool,
         /// Show all projects (default: cwd only)
@@ -57,14 +60,14 @@ enum Commands {
         #[arg(long, short = 'n')]
         limit: Option<u32>,
     },
-    /// Show details for a run or session
+    /// Show details for a prompt, run, or session
     Show {
-        /// Run or session UUID
+        /// Prompt, run, or session ID — full UUID or an unambiguous prefix
         id: String,
     },
-    /// Show aggregate diff for a run
+    /// Show the aggregate diff for a prompt or run
     Diff {
-        /// Run UUID
+        /// Prompt or run ID — full UUID or an unambiguous prefix
         id: String,
     },
     /// Auto-ingest this project, then serve the dashboard (same as bare `gurgeh`)
@@ -90,9 +93,12 @@ enum Commands {
     },
     /// Promote jj snapshots to a git commit
     Commit {
-        /// Prompt UUID to commit
+        /// Prompt to commit — full UUID or an unambiguous prefix
+        #[arg(long, required_unless_present = "latest", conflicts_with = "latest")]
+        prompt: Option<String>,
+        /// Commit this project's most recent prompt (no UUID needed)
         #[arg(long)]
-        prompt: String,
+        latest: bool,
         /// Create one git commit per task instead of one for the whole prompt
         #[arg(long)]
         per_task: bool,
@@ -113,15 +119,28 @@ enum Commands {
         no_open: bool,
     },
     /// Push the Gurgeh-rendered intent into the PR (GitHub) or MR (GitLab) description for the current branch
-    MrUpdate {
+    #[command(visible_alias = "mr")]
+    Pr {
         /// Show the pending queue for this repo (don't try to update)
         #[arg(long)]
         status: bool,
         /// Drain the pending queue: retry every queued update against the forge
         #[arg(long, conflicts_with = "status")]
         retry: bool,
+        /// Re-insert Gurgeh markers into a description that lost them (recovery)
+        #[arg(long, conflicts_with_all = ["status", "retry"])]
+        init: bool,
     },
-    /// Re-insert Gurgeh markers into a PR/MR description that has lost them (recovery command)
+    /// Deprecated: use `gurgeh pr` (kept as a working alias)
+    #[command(hide = true)]
+    MrUpdate {
+        #[arg(long)]
+        status: bool,
+        #[arg(long, conflicts_with = "status")]
+        retry: bool,
+    },
+    /// Deprecated: use `gurgeh pr --init` (kept as a working alias)
+    #[command(hide = true)]
     MrInit,
     /// Receive one Claude Code hook payload on stdin and spool it (internal; wired by `gurgeh hooks install`)
     #[command(hide = true)]
@@ -170,22 +189,50 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     match command {
         Commands::Ingest { all, path } => cmd_ingest(all, path),
         Commands::List {
+            runs,
             sessions,
             all,
             limit,
-        } => cmd_list(sessions, all, limit),
+        } => cmd_list(runs, sessions, all, limit),
         Commands::Show { id } => cmd_show(&id),
         Commands::Diff { id } => cmd_diff(&id),
         Commands::Commit {
             prompt,
+            latest,
             per_task,
             message,
-        } => commit::cmd_commit(&prompt, per_task, message.as_deref()),
+        } => {
+            let prompt_id = match prompt {
+                Some(p) => resolve_prompt_arg(&p)?,
+                None => {
+                    debug_assert!(latest, "clap enforces --prompt xor --latest");
+                    latest_prompt_id()?
+                }
+            };
+            commit::cmd_commit(&prompt_id, per_task, message.as_deref())
+        }
+        Commands::Pr {
+            status,
+            retry,
+            init,
+        } => {
+            if init {
+                cmd_mr_init()
+            } else {
+                cmd_mr_update(status, retry)
+            }
+        }
         Commands::Serve { port, all, no_open } => cmd_serve(port, all, no_open),
         Commands::Demo { port, no_open } => cmd_demo(port, no_open),
         Commands::Review { port, all, no_open } => cmd_review(port, all, no_open),
-        Commands::MrUpdate { status, retry } => cmd_mr_update(status, retry),
-        Commands::MrInit => cmd_mr_init(),
+        Commands::MrUpdate { status, retry } => {
+            eprintln!("note: `gurgeh mr-update` is now `gurgeh pr` (alias: `gurgeh mr`); the old name keeps working for now.");
+            cmd_mr_update(status, retry)
+        }
+        Commands::MrInit => {
+            eprintln!("note: `gurgeh mr-init` is now `gurgeh pr --init`; the old name keeps working for now.");
+            cmd_mr_init()
+        }
         // Observational hook path: always exits 0, never reaches the
         // generic error handler in main() (which would exit 1).
         Commands::HookHandler { event } => std::process::exit(cmd_hook_handler(&event)),
@@ -564,7 +611,117 @@ fn cmd_ingest(all: bool, path: Option<PathBuf>) -> Result<(), Box<dyn std::error
     Ok(())
 }
 
+// ─── ID resolution: full UUIDs or unambiguous prefixes ─────────────
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum IdKind {
+    Prompt,
+    Run,
+    Session,
+}
+
+/// Match `input` (lowercased hex prefix or full UUID) against known ids.
+/// Pure so it's unit-testable; callers collect the candidate id lists.
+fn match_id_prefix(candidates: &[(Uuid, IdKind)], input: &str) -> Vec<(Uuid, IdKind)> {
+    let needle = input.to_lowercase();
+    candidates
+        .iter()
+        .filter(|(id, _)| id.to_string().starts_with(&needle))
+        .copied()
+        .collect()
+}
+
+/// Resolve a user-supplied id (full UUID or prefix) against everything in
+/// the store, prompt-first. Errors name the problem and the fix.
+fn resolve_id(
+    store: &gurgeh_storage::LocalStore,
+    input: &str,
+) -> Result<(Uuid, IdKind), Box<dyn std::error::Error>> {
+    // Full UUIDs skip the scan: try prompt (the unit of review) first.
+    if let Ok(id) = Uuid::parse_str(input) {
+        if store.get_prompt(id)?.is_some() {
+            return Ok((id, IdKind::Prompt));
+        }
+        if store.get_run(id)?.is_some() {
+            return Ok((id, IdKind::Run));
+        }
+        if store.get_session(id)?.is_some() {
+            return Ok((id, IdKind::Session));
+        }
+        return Err(format!("Not found: {input}. Run `gurgeh list` to see what exists.").into());
+    }
+
+    if input.len() < 4 || !input.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        return Err(format!(
+            "{input} is not an ID. Use a full UUID or a prefix of at least 4 hex \
+             characters — `gurgeh list` shows them."
+        )
+        .into());
+    }
+
+    let mut candidates: Vec<(Uuid, IdKind)> = Vec::new();
+    for p in store.list_prompts(gurgeh_storage::PromptFilter::default())? {
+        candidates.push((p.id, IdKind::Prompt));
+    }
+    for r in store.list_runs(RunFilter::default())? {
+        candidates.push((r.id, IdKind::Run));
+    }
+    for s in store.list_sessions(SessionFilter::default())? {
+        candidates.push((s.id, IdKind::Session));
+    }
+
+    let matches = match_id_prefix(&candidates, input);
+    match matches.len() {
+        1 => Ok(matches[0]),
+        0 => Err(format!("Not found: {input}. Run `gurgeh list` to see what exists.").into()),
+        n => Err(format!(
+            "{input} is ambiguous — {n} ids start with it:\n{}\nUse more characters.",
+            matches
+                .iter()
+                .take(5)
+                .map(|(id, kind)| format!("  {id} ({kind:?})"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+        .into()),
+    }
+}
+
+/// Resolve a `--prompt` argument (UUID or prefix) to a prompt id string.
+fn resolve_prompt_arg(input: &str) -> Result<String, Box<dyn std::error::Error>> {
+    if Uuid::parse_str(input).is_ok() {
+        return Ok(input.to_string());
+    }
+    let store = open_store()?;
+    match resolve_id(&store, input)? {
+        (id, IdKind::Prompt) => Ok(id.to_string()),
+        (id, kind) => Err(format!(
+            "{input} resolves to a {kind:?} ({id}), but `gurgeh commit` takes a prompt. \
+             Run `gurgeh list` to find the prompt."
+        )
+        .into()),
+    }
+}
+
+/// The cwd project's most recent prompt — powers `gurgeh commit --latest`.
+fn latest_prompt_id() -> Result<String, Box<dyn std::error::Error>> {
+    let store = open_store()?;
+    let prompts = store.list_prompts(gurgeh_storage::PromptFilter {
+        project_path: Some(cwd_project_path()?),
+        sort_by: Some(gurgeh_storage::PromptSortField::StartedAt),
+        sort_order: Some(SortOrder::Desc),
+        limit: Some(1),
+        ..Default::default()
+    })?;
+    prompts.first().map(|p| p.id.to_string()).ok_or_else(|| {
+        "No prompts ingested for this project yet. Fix: run `gurgeh` (or `gurgeh ingest`) \
+         first, then retry `gurgeh commit --latest`."
+            .into()
+    })
+}
+
 fn cmd_list(
+    runs: bool,
     sessions: bool,
     all: bool,
     limit: Option<u32>,
@@ -572,6 +729,39 @@ fn cmd_list(
     let store = open_store()?;
 
     let project_filter = if all { None } else { Some(cwd_project_path()?) };
+
+    if !runs && !sessions {
+        // Default: prompts — the unit of review.
+        let entries = store.list_prompts(gurgeh_storage::PromptFilter {
+            project_path: project_filter,
+            sort_by: Some(gurgeh_storage::PromptSortField::StartedAt),
+            sort_order: Some(SortOrder::Desc),
+            limit,
+            ..Default::default()
+        })?;
+
+        if entries.is_empty() {
+            println!("No prompts found. Run `gurgeh` (or `gurgeh ingest`) first.");
+            return Ok(());
+        }
+
+        println!(
+            "{:<38} {:<12} {:<6} {:<12} {:<10} MESSAGE",
+            "ID", "TYPE", "SESS", "OUTCOME", "REVIEW"
+        );
+        println!("{}", "-".repeat(120));
+
+        for e in &entries {
+            let msg: String = e.user_message.chars().take(48).collect();
+            println!(
+                "{:<38} {:<12} {:<6} {:<12} {:<10} {}",
+                e.id, e.prompt_type, e.session_count, e.outcome, e.review_status, msg,
+            );
+        }
+
+        println!("\n{} prompts", entries.len());
+        return Ok(());
+    }
 
     if sessions {
         let filter = SessionFilter {
@@ -647,9 +837,45 @@ fn cmd_list(
 
 fn cmd_show(id_str: &str) -> Result<(), Box<dyn std::error::Error>> {
     let store = open_store()?;
-    let id = Uuid::parse_str(id_str).map_err(|_| format!("Invalid UUID: {}", id_str))?;
+    let (id, kind) = resolve_id(&store, id_str)?;
 
-    // Try as run first
+    // Prompt — the unit of review — prints first-class.
+    if kind == IdKind::Prompt {
+        let prompt = store
+            .get_prompt(id)?
+            .ok_or_else(|| format!("Prompt vanished during lookup: {id}"))?;
+        println!("Prompt: {}", prompt.id);
+        println!("Message: {}", prompt.user_message);
+        println!("Type: {:?}", prompt.prompt_type);
+        println!("Project: {}", prompt.project_path);
+        println!(
+            "Time: {} → {}",
+            prompt.started_at.format("%Y-%m-%d %H:%M:%S"),
+            prompt.ended_at.format("%H:%M:%S")
+        );
+        println!("Duration: {}s", prompt.duration_seconds);
+        println!();
+        println!("Sessions: {}", prompt.session_ids.len());
+        println!("Outcome: {:?}", prompt.outcome);
+        println!(
+            "Files changed: {} ({} unexplained)",
+            prompt.files_changed.len(),
+            prompt.unexplained_files.len()
+        );
+        for f in &prompt.unexplained_files {
+            println!("  ⚑ {f} — changed but never mentioned");
+        }
+        if !prompt.tasks.is_empty() {
+            println!("\nTasks ({}):", prompt.tasks.len());
+            for t in &prompt.tasks {
+                println!("  [{:?}] {}", t.status, t.name);
+            }
+        }
+        println!("\nReview: {:?}", prompt.review.status);
+        return Ok(());
+    }
+
+    // Run
     if let Some(run) = store.get_run(id)? {
         println!("Run: {}", run.id);
         println!("Type: {:?}", run.run_type);
@@ -772,7 +998,44 @@ fn cmd_show(id_str: &str) -> Result<(), Box<dyn std::error::Error>> {
 
 fn cmd_diff(id_str: &str) -> Result<(), Box<dyn std::error::Error>> {
     let store = open_store()?;
-    let id = Uuid::parse_str(id_str).map_err(|_| format!("Invalid UUID: {}", id_str))?;
+    let (id, kind) = resolve_id(&store, id_str)?;
+
+    // Prompt: aggregate its jj snapshots (the prompt-centric default).
+    if kind == IdKind::Prompt {
+        let prompt = store
+            .get_prompt(id)?
+            .ok_or_else(|| format!("Prompt vanished during lookup: {id}"))?;
+        let repo_path = prompt.repo_root.as_deref().unwrap_or(&prompt.project_path);
+
+        if gurgeh_reader::is_jj_available(repo_path) && !prompt.jj_snapshots.is_empty() {
+            let diff = gurgeh_reader::aggregate_run_diff(repo_path, &prompt.jj_snapshots)?;
+            if diff.is_empty() {
+                println!("No jj diff available for this prompt's time range.");
+            } else {
+                for hunk in &diff {
+                    println!("--- {}", hunk.path);
+                    println!("{}", hunk.diff);
+                }
+            }
+        } else {
+            println!("No jj snapshots for this prompt — showing file summary instead:\n");
+            for f in &prompt.files_changed {
+                println!(
+                    "  {:?} {} +{} -{}",
+                    f.change_type, f.path, f.total_lines_added, f.total_lines_removed
+                );
+            }
+        }
+        return Ok(());
+    }
+
+    if kind == IdKind::Session {
+        return Err(format!(
+            "{id_str} is a session. `gurgeh diff` works on prompts and runs — \
+             run `gurgeh list` to find the prompt this session belongs to."
+        )
+        .into());
+    }
 
     if let Some(run) = store.get_run(id)? {
         let repo_path = run.repo_root.as_deref().unwrap_or(&run.project_path);
@@ -1075,7 +1338,7 @@ fn cmd_mr_init() -> Result<(), Box<dyn std::error::Error>> {
         Ok(b) => b,
         Err(ResolveError::Ambiguous(_)) => {
             return Err(
-                "Cannot determine forge backend. Run `gurgeh mr-update` first to set it up.".into(),
+                "Cannot determine forge backend. Run `gurgeh pr` first to set it up.".into(),
             );
         }
         Err(e) => return Err(format!("backend resolution failed: {}", e).into()),
@@ -1222,6 +1485,29 @@ mod tests {
             "failure names the project: {:?}",
             pass.failures
         );
+    }
+
+    /// Prefix resolution is prompt-first and refuses ambiguity rather than
+    /// guessing (Decision #19).
+    #[test]
+    fn match_id_prefix_finds_unique_and_flags_ambiguous() {
+        let a = Uuid::parse_str("aaaa1111-0000-4000-8000-000000000001").unwrap();
+        let b = Uuid::parse_str("aaaa2222-0000-4000-8000-000000000002").unwrap();
+        let c = Uuid::parse_str("bbbb3333-0000-4000-8000-000000000003").unwrap();
+        let candidates = vec![(a, IdKind::Prompt), (b, IdKind::Run), (c, IdKind::Session)];
+
+        // Unique prefix → exactly one match.
+        let hits = match_id_prefix(&candidates, "bbbb");
+        assert_eq!(hits, vec![(c, IdKind::Session)]);
+
+        // Shared prefix → both surface, caller must refuse to guess.
+        assert_eq!(match_id_prefix(&candidates, "aaaa").len(), 2);
+
+        // Longer prefix disambiguates.
+        assert_eq!(match_id_prefix(&candidates, "aaaa1").len(), 1);
+
+        // Case-insensitive.
+        assert_eq!(match_id_prefix(&candidates, "BBBB").len(), 1);
     }
 
     /// Decision #20: a busy port is a named problem with a fix, not a bare

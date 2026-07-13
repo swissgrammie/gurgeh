@@ -10,7 +10,7 @@ Get Gurgeh installed and configured on a developer workstation in about 10 minut
 | `git` 2.30+ | Gurgeh reads git history and parses commit trailers | `git --version` |
 | `jj` (optional but recommended) | jj snapshot history is the per-turn diff substrate Gurgeh correlates — see [No jj? Here's exactly what you get](#no-jj-heres-exactly-what-you-get) | `jj --version` |
 | Claude Code or another agent that writes JSONL session logs | The data Gurgeh ingests | Check that `~/.claude/projects/` exists |
-| GitHub OR GitLab access (only for `gurgeh mr-update`) | The MR/PR auto-populate step calls the forge's REST API | Open your repo's web UI and confirm you can read PRs/MRs |
+| GitHub OR GitLab access (only for `gurgeh pr (formerly `mr-update`; `mr` still works)`) | The MR/PR auto-populate step calls the forge's REST API | Open your repo's web UI and confirm you can read PRs/MRs |
 
 Gurgeh supports **both GitHub (Pull Requests) and GitLab (Merge Requests).** The backend is chosen per-repo: Gurgeh parses the `origin` remote URL automatically, and you can override it in `<repo>/.gurgeh/config.toml`. For local-only repos with no remote, the CLI prompts you once and persists the choice. Configure the env vars for whichever forges you target — you can have both sets active at once and Gurgeh picks the right one per repo.
 
@@ -26,7 +26,7 @@ Gurgeh's core loop works on a git-only machine. The table below is the exact con
 | Unexplained-change detection | Yes | **Identical** — computed from the transcript itself (files the agent changed vs. files it discussed), so it needs neither jj nor git |
 | Pre-push review (`gurgeh review`): scope, prompt list, prompt-level file list, MR description | Yes | **Identical** — scope comes from git; file lists come from the transcript |
 | `gurgeh commit` (promote a prompt to one git commit with Gurgeh trailers) | Yes | **Identical** — it's a plain `git add -A` + `git commit` |
-| `gurgeh mr-update` / `mr-init` | Yes | **Identical** |
+| `gurgeh pr` / `pr --init` | Yes | **Identical** |
 | Per-turn snapshot detail (jj change list per session/prompt) | Yes | **Lost** — no snapshots are recorded |
 | Dashboard Diff and Commits panels | Populated from jj history | **Empty** — there is currently no git fallback for these panels |
 | Per-task file attribution in the review UI | Files matched via task ↔ snapshot correlation | **Empty per-task file lists** (the prompt-level file list still works) |
@@ -63,7 +63,7 @@ gurgeh --version
 gurgeh --help
 ```
 
-You should see the subcommand list: `ingest`, `list`, `show`, `diff`, `serve`, `commit`, `review`, `mr-update`, `mr-init`, `hooks`, `version`.
+You should see the subcommand list: `ingest`, `list`, `show`, `diff`, `serve`, `commit`, `review`, `pr`, `pr --init`, `hooks`, `version`.
 
 ## Step 2 — Run `gurgeh ingest` once
 
@@ -113,9 +113,9 @@ curl -s http://127.0.0.1:3000/api/review/current | jq '.scope'
 
 You should see a JSON object with `repo_root`, `current_branch`, `upstream_ref` (defaults to `origin/main`), `unpushed_commits`, and `generated_at`. That confirms the server is up and the API contract is alive.
 
-## Step 4 — Configure forge credentials (only if you'll use `gurgeh mr-update`)
+## Step 4 — Configure forge credentials (only if you'll use `gurgeh pr`)
 
-`gurgeh mr-update` reads environment variables to talk to the forge. Set
+`gurgeh pr` reads environment variables to talk to the forge. Set
 the variables for whichever forges you target — you can have both sets active
 at once and Gurgeh picks the right one per repo.
 
@@ -188,7 +188,7 @@ echo $GITHUB_TOKEN          # or $GURGEH_GITLAB_TOKEN, depending on which you se
 
 ### 4d — How Gurgeh picks the backend per repo
 
-When you run `gurgeh mr-update`, the resolution order is:
+When you run `gurgeh pr`, the resolution order is:
 
 1. **`<repo>/.gurgeh/config.toml`** — if present and contains a
    `[remote] backend = "github" | "gitlab"` line, that wins.
@@ -229,7 +229,7 @@ backend, construct the client, and either update an MR/PR or print a
 friendly status:
 
 ```bash
-gurgeh mr-update
+gurgeh pr
 ```
 
 Three possible outcomes (all are healthy depending on context):
@@ -312,7 +312,7 @@ You're running `gurgeh commit` from a directory that isn't inside a git working 
 **Server starts but `/review/current` is blank**
 Open the browser console (Cmd-Opt-J on macOS). If you see a network error fetching `/api/review/current`, the API endpoint failed — check the terminal where `gurgeh review` is running for an error trace. Typical cause: Gurgeh storage at `~/.gurgeh/` is empty (no `gurgeh ingest` ever ran) or `origin/main` is missing (fix with `git fetch origin`).
 
-**`gurgeh mr-update` fails with `404 NotFound` (GitLab)**
+**`gurgeh pr` fails with `404 NotFound` (GitLab)**
 Either `GURGEH_GITLAB_PROJECT_ID` doesn't match a project in your GitLab instance, or your token doesn't have access to it. Sanity check:
 
 ```bash
@@ -323,7 +323,7 @@ curl -s -H "PRIVATE-TOKEN: $GURGEH_GITLAB_TOKEN" \
 
 If that returns `null` or 404, fix the env vars.
 
-**`gurgeh mr-update` fails with `404 NotFound` (GitHub)**
+**`gurgeh pr` fails with `404 NotFound` (GitHub)**
 Either `GURGEH_GITHUB_OWNER` and `GURGEH_GITHUB_REPO` don't name a real repo, or your token doesn't have access. Sanity check:
 
 ```bash
@@ -337,8 +337,8 @@ If that returns `null` or 404, fix the env vars or token scope.
 **Gurgeh keeps prompting me for backend each time**
 The interactive prompt persists your choice to `<repo>/.gurgeh/config.toml`. If you keep getting prompted, check that the file exists and has `[remote] backend = "github"` (or `gitlab`) — maybe Gurgeh couldn't write the directory (permissions?), or you deleted the file.
 
-**`gurgeh mr-update` succeeds but the MR description has duplicate Gurgeh blocks**
-The author manually edited the MR description and removed only one of the `<!-- gurgeh-start -->` / `<!-- gurgeh-end -->` markers. Run `gurgeh mr-init` (sub-step 5b — not yet shipped at the time of this guide) to re-insert markers, or restore the missing marker manually.
+**`gurgeh pr` succeeds but the MR description has duplicate Gurgeh blocks**
+The author manually edited the MR description and removed only one of the `<!-- gurgeh-start -->` / `<!-- gurgeh-end -->` markers. Run `gurgeh pr --init` (sub-step 5b — not yet shipped at the time of this guide) to re-insert markers, or restore the missing marker manually.
 
 ## Where to next
 

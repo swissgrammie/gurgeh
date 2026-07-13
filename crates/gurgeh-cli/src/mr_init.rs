@@ -43,17 +43,17 @@ impl MrInitOutcome {
             MrInitOutcome::Inserted { id, web_url, forge } => vec![
                 format!("Inserted Gurgeh markers into {}", label(forge, *id)),
                 format!("  {}", web_url),
-                "Next: run `gurgeh mr-update` to populate the section.".to_string(),
+                "Next: run `gurgeh pr` to populate the section.".to_string(),
             ],
             MrInitOutcome::AlreadyPresent { id, web_url, forge } => vec![
                 format!("Gurgeh markers already present in {}", label(forge, *id)),
                 format!("  {}", web_url),
-                "No change made. If you intended to refresh the content, run `gurgeh mr-update`."
+                "No change made. If you intended to refresh the content, run `gurgeh pr`."
                     .to_string(),
             ],
             MrInitOutcome::NoMrYet { branch } => vec![
                 format!("No MR/PR exists for branch `{}` yet.", branch),
-                "Create one in your forge, then run `gurgeh mr-init`.".to_string(),
+                "Create one in your forge, then run `gurgeh pr --init`.".to_string(),
             ],
         }
     }
