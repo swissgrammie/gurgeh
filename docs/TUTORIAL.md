@@ -256,6 +256,31 @@ You took agent-generated code from "the working tree" all the way to "intent vis
 
 The reviewer (on either forge) now has the original prompt, the task breakdown, and the file rationale right next to the diff. Whether they read it is a culture problem, not a tooling one — but at least they have something worth reading.
 
+## Multi-repo workspaces
+
+Sessions don't have to start inside a single repo. If you keep several clones
+under one directory (say `~/work/` holding a dozen repos) and start Claude
+Code sessions at that directory, gurgeh discovers which repos each prompt
+actually touched — from the changed files themselves, no configuration — and
+captures per-repo jj snapshots. `gurgeh show` prints a `Repos: a, b` line for
+multi-repo prompts, `gurgeh diff` sections the output per repo, and the
+dashboard tags snapshots with repo chips.
+
+One-command setup for a workspace directory:
+
+```bash
+scripts/install-workspace.sh ~/work          # add --dry-run to preview
+```
+
+It installs capture hooks at the workspace root and in every clone, colocates
+each clone with jj (`jj git init --colocate` — local-only, git untouched,
+reversible by deleting `.jj/`), and adds `.claude/ .gurgeh/ .jj/` to each
+clone's `.git/info/exclude` so your `git status` stays clean. Re-run it any
+time; it's idempotent and picks up new clones.
+
+Note: `gurgeh commit`/`pr`/`review` are still single-repo — a multi-repo
+prompt refuses to commit and names the repos it touched instead.
+
 ## What this iteration intentionally does NOT do
 
 These are bookmarked in `TODOS.md` (in the repo root) for future iterations:
