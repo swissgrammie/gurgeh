@@ -38,6 +38,12 @@ pub enum StorageError {
         to: PathBuf,
         source: std::io::Error,
     },
+
+    #[error(
+        "index.db schema is v{found}; this gurgeh supports up to v{supported} — \
+         upgrade gurgeh (a newer schema is never downgraded and never guessed at)"
+    )]
+    SchemaTooNew { found: u32, supported: u32 },
 }
 
 impl StorageError {

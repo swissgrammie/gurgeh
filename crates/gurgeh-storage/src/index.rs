@@ -118,8 +118,47 @@ impl SqliteIndex {
         Ok(idx)
     }
 
+    /// Latest index.db schema version this binary understands (§6.2 ladder).
+    /// 1 = today's tables, versioned; 2 = v3 event substrate (events +
+    /// log_heads).
+    pub const SCHEMA_VERSION: u32 = 2;
+
+    /// Run the `PRAGMA user_version` migration ladder (design §6.2). Each
+    /// migration runs in one transaction and sets `user_version` as its last
+    /// statement; a DB stamped NEWER than this binary is refused with a
+    /// clear upgrade error — never downgraded, never guessed at.
     fn init_schema(&self) -> Result<()> {
-        self.conn.execute_batch(
+        let found: u32 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if found > Self::SCHEMA_VERSION {
+            return Err(StorageError::SchemaTooNew {
+                found,
+                supported: Self::SCHEMA_VERSION,
+            });
+        }
+
+        // The ladder: MIGRATIONS[v] moves a version-v database to v+1.
+        // Boring on purpose.
+        type Migration = fn(&rusqlite::Connection) -> rusqlite::Result<()>;
+        const MIGRATIONS: &[Migration] = &[
+            SqliteIndex::migrate_v0_baseline,
+            SqliteIndex::migrate_v1_event_substrate,
+        ];
+        for (version, migration) in MIGRATIONS.iter().enumerate().skip(found as usize) {
+            let tx = self.conn.unchecked_transaction()?;
+            migration(&tx)?;
+            tx.execute_batch(&format!("PRAGMA user_version = {};", version + 1))?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    /// v0 → v1: stamp the baseline. Runs today's schema idempotently —
+    /// including the `prompt_id` column, now added via a `pragma_table_info`
+    /// check instead of an ALTER with the error swallowed.
+    fn migrate_v0_baseline(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+        conn.execute_batch(
             "
             CREATE TABLE IF NOT EXISTS sessions (
                 id TEXT PRIMARY KEY,
@@ -207,16 +246,51 @@ impl SqliteIndex {
             ",
         )?;
 
-        // Migration: add prompt_id column to sessions table for existing DBs.
-        // Ignore error if column already exists.
-        let _ = self
-            .conn
-            .execute_batch("ALTER TABLE sessions ADD COLUMN prompt_id TEXT;");
-        let _ = self.conn.execute_batch(
+        // prompt_id on sessions: checked, not guessed — the old blind ALTER
+        // masked real failures behind "duplicate column name".
+        let has_prompt_id: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = 'prompt_id'",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_prompt_id == 0 {
+            conn.execute_batch("ALTER TABLE sessions ADD COLUMN prompt_id TEXT;")?;
+        }
+        conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_sessions_prompt ON sessions(prompt_id);",
-        );
+        )?;
 
         Ok(())
+    }
+
+    /// v1 → v2: the v3 event substrate (design §6.2). `events.body` is a
+    /// query convenience (JSON1); the `.gel.jsonl` files are the source of
+    /// truth the hash chain protects. `log_heads` mirrors each session log's
+    /// current chain head — the cheap second witness of §4.1.
+    fn migrate_v1_event_substrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+        conn.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS events (
+                event_id TEXT PRIMARY KEY,
+                session_uuid TEXT NOT NULL,
+                project_hash TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                occurred_at TEXT NOT NULL,
+                attribution TEXT NOT NULL,
+                body TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_events_session_seq ON events(session_uuid, seq);
+            CREATE INDEX IF NOT EXISTS idx_events_kind ON events(kind);
+            CREATE INDEX IF NOT EXISTS idx_events_project_occurred ON events(project_hash, occurred_at);
+
+            CREATE TABLE IF NOT EXISTS log_heads (
+                session_uuid TEXT PRIMARY KEY,
+                seq INTEGER NOT NULL,
+                entry_hash TEXT NOT NULL
+            );
+            ",
+        )
     }
 
     // ── Session index operations ─────────────────────────────
