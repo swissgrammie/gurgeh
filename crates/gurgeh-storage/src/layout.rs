@@ -72,6 +72,23 @@ impl StorageLayout {
         self.root.join("index.db")
     }
 
+    // ── v3 event log (design §6.1) ───────────────────────────
+
+    pub fn log_dir(&self) -> PathBuf {
+        self.root.join("log")
+    }
+
+    pub fn project_log_dir(&self, project_hash: &str) -> PathBuf {
+        self.log_dir().join(project_hash)
+    }
+
+    /// Canonical v3 event log for one session: one `EventEnvelope` per line,
+    /// `O_APPEND`, never rewritten, never pruned.
+    pub fn session_log_path(&self, project_hash: &str, session_uuid: &uuid::Uuid) -> PathBuf {
+        self.project_log_dir(project_hash)
+            .join(format!("{session_uuid}.gel.jsonl"))
+    }
+
     /// Advisory lock file serializing a project's regroup+save+prune critical
     /// section across processes (concurrent Stop hooks). See ingest.
     pub fn ingest_lock_path(&self, project_hash: &str) -> PathBuf {

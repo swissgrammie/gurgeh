@@ -1,9 +1,13 @@
 use std::path::Path;
 
+use gurgeh_reader::event_capture::derive_v3_events;
+use gurgeh_reader::hook_events::SpoolRead;
+use gurgeh_reader::redaction::EngineRedactor;
 use gurgeh_reader::{
     group_sessions_into_prompts, group_sessions_into_runs, merge_jj_into_sessions,
     parse_jsonl_file, JjStatus,
 };
+use gurgeh_schema::event::Redactor;
 use gurgeh_storage::{LocalStore, SessionStore};
 
 pub struct IngestResult {
@@ -11,6 +15,8 @@ pub struct IngestResult {
     pub runs: u32,
     pub prompts: u32,
     pub unexplained: u32,
+    /// v3 events appended to the append-only logs across all sessions.
+    pub events_appended: usize,
     /// What the jj probe found for this project — the honest name for the
     /// snapshot-detail degradation (jj-less golden path). Not available ⇒
     /// sessions carry no per-turn jj snapshots.
@@ -30,10 +36,257 @@ pub struct IngestOutcome {
     pub hook_events_matched: usize,
     /// Correlation-eligible spool events that matched nothing.
     pub hook_events_unmatched: usize,
+    /// v3 events appended to this session's append-only log (SQ5: inline).
+    pub events_appended: usize,
+    /// SQ3: the spool was pruned after its events were logged (gated).
+    pub spool_pruned: bool,
+    /// SQ4: event re-derivation was skipped because the project's pinned
+    /// redaction policy differs from this binary's — rerun with
+    /// `--policy-bump` to cross the boundary explicitly.
+    pub policy_boundary_skipped: bool,
     /// What the jj probe found (see [`IngestResult::jj_status`]). The hook
     /// handler stays silent about it — hooks never print — but the fact is
     /// carried so callers can surface it.
     pub jj_status: JjStatus,
+}
+
+/// Knobs for the founder-decided escape hatches (SQ3, SQ4).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct IngestOptions {
+    /// SQ3: retain the spool even when the prune gates pass.
+    pub keep_spool: bool,
+    /// SQ4: explicitly cross a redaction-policy boundary — re-derivation
+    /// under a new policy mints new event ids, so it never happens
+    /// implicitly.
+    pub policy_bump: bool,
+}
+
+/// What emission did for one session (internal summary).
+struct EmissionSummary {
+    events_appended: usize,
+    spool_pruned: bool,
+    policy_boundary_skipped: bool,
+}
+
+/// Fingerprint of everything a session's derivation depends on: redaction
+/// policy, deriving code version, transcript bytes, spool bytes ("" once
+/// pruned). Identical fingerprint ⇒ identical derivation (§4.2), so
+/// re-ingest skips the derive+hash+append work entirely — and, crucially,
+/// a re-ingest AFTER the SQ3 prune cannot re-derive a spool-less shadow
+/// event set for a session whose observed lane is already logged.
+fn source_fingerprint(policy_version: &str, transcript_path: &Path, spool_path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(policy_version.as_bytes());
+    hasher.update([0]);
+    hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
+    hasher.update([0]);
+    hasher.update(std::fs::read(transcript_path).unwrap_or_default());
+    hasher.update([0]);
+    hasher.update(std::fs::read(spool_path).unwrap_or_default());
+    let digest = hasher.finalize();
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Derive + append this session's v3 events (SQ5: inline), then apply the
+/// SQ3 prune gate and the SQ4 policy-boundary guard. Callers hold the
+/// project ingest lock.
+///
+/// Boundary guard (SQ4): fresh captures always redact under the CURRENT
+/// policy — but re-derivation of already-logged sources across a policy
+/// version change requires an explicit `--policy-bump`, which appends an
+/// `ingest.noted` boundary event and advances the pin. "Already logged" is
+/// per project: any project with a pin recorded under another version.
+///
+/// Prune gate (SQ3): the spool is deleted only when the session ended
+/// (spool carries session-end), every event appended with the chain head
+/// mirrored into index.db, and there were zero corrupt/unmatched lines.
+/// Anomalous spools are retained and logged as `ingest.noted`.
+fn emit_session_events(
+    store: &LocalStore,
+    session: &gurgeh_schema::Session,
+    spool: &SpoolRead,
+    unmatched: usize,
+    transcript_path: &Path,
+    spool_path: &Path,
+    opts: &IngestOptions,
+) -> Result<EmissionSummary, Box<dyn std::error::Error>> {
+    let redactor = EngineRedactor;
+    let current_policy = redactor.policy_version().to_string();
+    let ph = gurgeh_storage::project_hash(&session.project_path);
+    let pin_path = store.layout().project_log_dir(&ph).join(".policy_version");
+    let pinned: Option<String> = std::fs::read_to_string(&pin_path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let crossing_boundary = pinned.as_deref().is_some_and(|p| p != current_policy);
+    if crossing_boundary && !opts.policy_bump {
+        return Ok(EmissionSummary {
+            events_appended: 0,
+            spool_pruned: false,
+            policy_boundary_skipped: true,
+        });
+    }
+
+    // Unchanged sources ⇒ unchanged derivation (§4.2): skip the whole
+    // derive+hash+append pass. This is what keeps the recurring auto-ingest
+    // path (bare `gurgeh` on every launch) at pre-event-log speed — and
+    // what makes re-ingest after the SQ3 prune provably inert.
+    let fp_path = store
+        .layout()
+        .project_log_dir(&ph)
+        .join(format!("{}.src", session.id));
+    let fingerprint = source_fingerprint(&current_policy, transcript_path, spool_path);
+    if std::fs::read_to_string(&fp_path)
+        .map(|recorded| recorded.trim() == fingerprint)
+        .unwrap_or(false)
+    {
+        // Emission already done for these exact sources. The prune gate
+        // still applies (a --keep-spool run may precede a pruning one).
+        let spool_pruned = try_prune_spool(store, session, spool, unmatched, spool_path, opts)?;
+        if spool_pruned {
+            let repruned = source_fingerprint(&current_policy, transcript_path, spool_path);
+            std::fs::write(&fp_path, format!("{repruned}\n"))?;
+        }
+        return Ok(EmissionSummary {
+            events_appended: 0,
+            spool_pruned,
+            policy_boundary_skipped: false,
+        });
+    }
+
+    let mut events = Vec::new();
+    if crossing_boundary {
+        // The boundary crossing is itself an event — appended once, at bump
+        // time (so a wall-clock timestamp is correct here: this is an
+        // action, not a re-derivable fact).
+        events.push(gurgeh_schema::event::EventRecord {
+            schema: gurgeh_schema::event::EVENT_SCHEMA_V3.to_string(),
+            kind: "ingest.noted".to_string(),
+            session: gurgeh_schema::event::SessionRef {
+                source_session_id: session.source_session_id.clone(),
+                project_path: session.project_path.clone(),
+                session_uuid: session.id,
+            },
+            occurred_at: chrono::Utc::now(),
+            attribution: gurgeh_schema::event::Attribution::Observed {
+                channel: "gurgeh-ingest".to_string(),
+            },
+            redactions: vec![],
+            body: serde_json::json!({
+                "note": "policy-boundary",
+                "from": pinned.as_deref().unwrap_or_default(),
+                "to": current_policy,
+            }),
+        });
+    }
+    events.extend(derive_v3_events(session, spool, transcript_path, &redactor));
+
+    // Unmatched spool events are anomalies: recorded, never dropped — and
+    // they hold the spool back from pruning below.
+    if unmatched > 0 {
+        if let Some(last) = spool.events.last() {
+            events.push(gurgeh_schema::event::EventRecord {
+                schema: gurgeh_schema::event::EVENT_SCHEMA_V3.to_string(),
+                kind: "ingest.noted".to_string(),
+                session: gurgeh_schema::event::SessionRef {
+                    source_session_id: session.source_session_id.clone(),
+                    project_path: session.project_path.clone(),
+                    session_uuid: session.id,
+                },
+                occurred_at: last.received_at,
+                attribution: gurgeh_schema::event::Attribution::Observed {
+                    channel: "gurgeh-ingest".to_string(),
+                },
+                redactions: vec![],
+                body: serde_json::json!({
+                    "note": "unmatched-spool-events",
+                    "count": unmatched,
+                }),
+            });
+        }
+    }
+
+    let report = store.append_events(&events)?;
+
+    // Pin the policy the project's events were redacted under (first
+    // emission), or advance it across an explicit bump.
+    if pinned.is_none() || (crossing_boundary && opts.policy_bump) {
+        if let Some(parent) = pin_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&pin_path, format!("{current_policy}\n"))?;
+    }
+
+    // SQ3 prune gate, then record the fingerprint of what was derived —
+    // recomputed after the prune so the recorded state matches what a
+    // future re-ingest will actually read (no spool).
+    let spool_pruned = try_prune_spool(store, session, spool, unmatched, spool_path, opts)?;
+    let final_fingerprint = if spool_pruned {
+        source_fingerprint(&current_policy, transcript_path, spool_path)
+    } else {
+        fingerprint
+    };
+    std::fs::write(&fp_path, format!("{final_fingerprint}\n"))?;
+
+    Ok(EmissionSummary {
+        events_appended: report.appended,
+        spool_pruned,
+        policy_boundary_skipped: false,
+    })
+}
+
+/// The SQ3 prune gate: delete the spool only when the session ended (spool
+/// carries session-end), the merge was clean (zero corrupt/unmatched), and
+/// the chain head is mirrored into index.db. Anomalous spools are retained.
+fn try_prune_spool(
+    store: &LocalStore,
+    session: &gurgeh_schema::Session,
+    spool: &SpoolRead,
+    unmatched: usize,
+    spool_path: &Path,
+    opts: &IngestOptions,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let session_ended = spool
+        .events
+        .iter()
+        .any(|e| gurgeh_reader::event_capture::is_session_end_event(&e.hook_event));
+    let head_mirrored = store.event_log_head(&session.id)?.is_some();
+    let clean = spool.corrupt_lines == 0 && unmatched == 0;
+    if !opts.keep_spool && session_ended && clean && head_mirrored && spool_path.exists() {
+        std::fs::remove_file(spool_path)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Append one SQ5 timing line (`<RFC3339> session=<uuid> emit_ms=<n>
+/// appended=<n>`) to `<events_dir>/emission.log`, best effort — the canary
+/// computes the p95 tripwire from these.
+fn log_emission_time_best_effort(
+    events_dir: &Path,
+    session_id: uuid::Uuid,
+    elapsed_ms: u128,
+    appended: usize,
+) {
+    use std::io::Write;
+    let attempt = || -> std::io::Result<()> {
+        std::fs::create_dir_all(events_dir)?;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(events_dir.join("emission.log"))?;
+        writeln!(
+            file,
+            "{} session={} emit_ms={} appended={}",
+            chrono::Utc::now().to_rfc3339(),
+            session_id,
+            elapsed_ms,
+            appended
+        )
+    };
+    let _ = attempt();
 }
 
 /// The one-line jj-less nudge for an interactive ingest invocation, or
@@ -76,6 +329,21 @@ pub fn ingest_session_file(
     transcript_path: &Path,
     events_dir: &Path,
 ) -> Result<IngestOutcome, Box<dyn std::error::Error>> {
+    ingest_session_file_opts(
+        store,
+        transcript_path,
+        events_dir,
+        &IngestOptions::default(),
+    )
+}
+
+/// [`ingest_session_file`] with explicit SQ3/SQ4 knobs.
+pub fn ingest_session_file_opts(
+    store: &LocalStore,
+    transcript_path: &Path,
+    events_dir: &Path,
+    opts: &IngestOptions,
+) -> Result<IngestOutcome, Box<dyn std::error::Error>> {
     // Project identity comes from the transcript itself (its `cwd` field) —
     // exactly how `gurgeh ingest --all` derives it — so the session's UUIDv5
     // id matches the batch-ingest derivation AND the spool file key.
@@ -105,12 +373,15 @@ pub fn ingest_session_file(
     let spool_path = events_dir.join(format!("{}.jsonl", session.id));
     let mut hook_events_matched = 0;
     let mut hook_events_unmatched = 0;
-    if spool_path.exists() {
+    let spool = if spool_path.exists() {
         let spool = gurgeh_reader::read_spool(&spool_path);
         let report = gurgeh_reader::merge_hook_events(&mut session, &spool);
         hook_events_matched = report.matched;
         hook_events_unmatched = report.unmatched;
-    }
+        spool
+    } else {
+        SpoolRead::default()
+    };
 
     // Regroup this session's runs/prompts against the already-stored sibling
     // sessions of the same project. Grouping is a whole-project function
@@ -124,6 +395,25 @@ pub fn ingest_session_file(
     // freshly saved run/prompt (orphaning the session on the dashboard).
     // The guard's file lock releases when it drops — including on panic.
     let _lock = acquire_project_ingest_lock(store, &project_path)?;
+
+    // v3 event emission — SQ5: inline in the Stop path, wall time recorded
+    // so the canary can enforce the pre-agreed p95 < 100 ms tripwire.
+    let emit_started = std::time::Instant::now();
+    let emission = emit_session_events(
+        store,
+        &session,
+        &spool,
+        hook_events_unmatched,
+        transcript_path,
+        &spool_path,
+        opts,
+    )?;
+    log_emission_time_best_effort(
+        events_dir,
+        session.id,
+        emit_started.elapsed().as_millis(),
+        emission.events_appended,
+    );
 
     let sibling_entries = store.list_sessions(gurgeh_storage::SessionFilter {
         project_path: Some(project_path.clone()),
@@ -192,6 +482,9 @@ pub fn ingest_session_file(
         prompts: prompts.len() as u32,
         hook_events_matched,
         hook_events_unmatched,
+        events_appended: emission.events_appended,
+        spool_pruned: emission.spool_pruned,
+        policy_boundary_skipped: emission.policy_boundary_skipped,
         jj_status,
     })
 }
@@ -281,7 +574,30 @@ pub fn ingest_project(
     project_dir: &Path,
     events_dir: &Path,
 ) -> Result<IngestResult, Box<dyn std::error::Error>> {
+    ingest_project_opts(
+        store,
+        project_path,
+        project_dir,
+        events_dir,
+        &IngestOptions::default(),
+    )
+}
+
+/// [`ingest_project`] with explicit SQ3/SQ4 knobs.
+pub fn ingest_project_opts(
+    store: &LocalStore,
+    project_path: &str,
+    project_dir: &Path,
+    events_dir: &Path,
+    opts: &IngestOptions,
+) -> Result<IngestResult, Box<dyn std::error::Error>> {
     let mut sessions = Vec::new();
+    // Per-session emission inputs, aligned by session id: the transcript
+    // path (message.recorded pointers) and the spool (observed lane).
+    let mut emission_inputs: std::collections::HashMap<
+        uuid::Uuid,
+        (std::path::PathBuf, SpoolRead, usize),
+    > = std::collections::HashMap::new();
 
     // The lock must cover everything from file discovery onward: the parsed
     // file set becomes the prune live-set, so a session whose Stop-hook
@@ -297,6 +613,7 @@ pub fn ingest_project(
             runs: 0,
             prompts: 0,
             unexplained: 0,
+            events_appended: 0,
             jj_status: gurgeh_reader::jj_status(project_path),
         });
     }
@@ -308,10 +625,14 @@ pub fn ingest_project(
             Ok(mut session) => {
                 if !session.source_session_id.is_empty() {
                     let spool_path = events_dir.join(format!("{}.jsonl", session.id));
-                    if spool_path.exists() {
+                    let (spool, unmatched) = if spool_path.exists() {
                         let spool = gurgeh_reader::read_spool(&spool_path);
-                        gurgeh_reader::merge_hook_events(&mut session, &spool);
-                    }
+                        let report = gurgeh_reader::merge_hook_events(&mut session, &spool);
+                        (spool, report.unmatched)
+                    } else {
+                        (SpoolRead::default(), 0)
+                    };
+                    emission_inputs.insert(session.id, (path.clone(), spool, unmatched));
                     sessions.push(session);
                 }
             }
@@ -327,6 +648,7 @@ pub fn ingest_project(
             runs: 0,
             prompts: 0,
             unexplained: 0,
+            events_appended: 0,
             jj_status: gurgeh_reader::jj_status(project_path),
         });
     }
@@ -338,6 +660,26 @@ pub fn ingest_project(
     // The probe status is carried in the result: the jj-less degradation
     // must be nameable by the caller, never silent.
     let jj_status = merge_jj_into_sessions(&mut sessions, project_path);
+
+    // v3 event emission per session (after the jj merge so snapshots are
+    // present) — same pipeline as the Stop-hook path, so a batch re-ingest
+    // appends nothing new (§4.2).
+    let mut events_appended = 0usize;
+    for session in &sessions {
+        if let Some((transcript_path, spool, unmatched)) = emission_inputs.get(&session.id) {
+            let spool_path = events_dir.join(format!("{}.jsonl", session.id));
+            let emission = emit_session_events(
+                store,
+                session,
+                spool,
+                *unmatched,
+                transcript_path,
+                &spool_path,
+                opts,
+            )?;
+            events_appended += emission.events_appended;
+        }
+    }
 
     // Group into runs
     let runs = group_sessions_into_runs(&mut sessions, project_path);
@@ -368,6 +710,7 @@ pub fn ingest_project(
         runs: run_count,
         prompts: prompt_count,
         unexplained: unexplained_count,
+        events_appended,
         jj_status,
     })
 }
@@ -438,6 +781,321 @@ mod tests {
             store,
             events,
         }
+    }
+
+    // ── v3 event emission (ITW-28: SQ5 inline, SQ3 prune, SQ4 pin) ──
+
+    fn fixture_log_path(h: &Harness) -> std::path::PathBuf {
+        let ph = gurgeh_storage::project_hash(FIXTURE_PROJECT);
+        h.store
+            .layout()
+            .session_log_path(&ph, &fixture_session_id())
+    }
+
+    /// A spool whose events match the fixture transcript cleanly and end
+    /// the session: post-tool-use for toolu_bash_001 + session-end.
+    fn clean_ended_spool_lines() -> String {
+        let post = serde_json::json!({
+            "received_at": "2026-07-02T10:00:00Z",
+            "hook_event": "post-tool-use",
+            "payload": {
+                "session_id": FIXTURE_SOURCE_ID,
+                "cwd": FIXTURE_PROJECT,
+                "hook_event_name": "PostToolUse",
+                "tool_use_id": "toolu_bash_001",
+                "tool_name": "Bash",
+                "tool_input": {"command": "cargo test"},
+                "tool_response": {"interrupted": false, "stdout": "ok", "stderr": ""}
+            }
+        });
+        let end = serde_json::json!({
+            "received_at": "2026-07-02T10:05:00Z",
+            "hook_event": "session-end",
+            "payload": {
+                "session_id": FIXTURE_SOURCE_ID,
+                "cwd": FIXTURE_PROJECT,
+                "hook_event_name": "SessionEnd",
+                "reason": "other"
+            }
+        });
+        format!("{post}\n{end}\n")
+    }
+
+    fn write_fixture_spool(h: &Harness, lines: &str) -> std::path::PathBuf {
+        let path = h.events.join(format!("{}.jsonl", fixture_session_id()));
+        std::fs::write(&path, lines).unwrap();
+        path
+    }
+
+    #[test]
+    fn ingest_emits_v3_events_inline_and_mirrors_the_head() {
+        let h = harness();
+        write_fixture_spool(&h, &clean_ended_spool_lines());
+
+        let outcome = ingest_session_file(&h.store, &fixture_transcript(), &h.events).unwrap();
+
+        assert!(outcome.events_appended > 0, "SQ5: emission is inline");
+        let log = gurgeh_storage::event_log::read_log(&fixture_log_path(&h));
+        let kinds: Vec<&str> = log
+            .envelopes
+            .iter()
+            .map(|e| e.record.kind.as_str())
+            .collect();
+        assert!(
+            kinds.contains(&"tool.completed"),
+            "observed lane: {kinds:?}"
+        );
+        assert!(kinds.contains(&"session.ended"));
+        assert!(
+            kinds.contains(&"message.recorded"),
+            "derived lane: {kinds:?}"
+        );
+        assert!(kinds.contains(&"outcome.derived"));
+        let verify = gurgeh_storage::event_log::verify_log(&fixture_log_path(&h));
+        assert!(verify.chain_ok);
+        assert!(
+            h.store
+                .event_log_head(&fixture_session_id())
+                .unwrap()
+                .is_some(),
+            "chain head mirrored into index.db"
+        );
+    }
+
+    #[test]
+    fn reingest_appends_no_new_events_byte_for_byte() {
+        let h = harness();
+        // keep the spool so the second ingest re-reads identical sources
+        let opts = IngestOptions {
+            keep_spool: true,
+            ..Default::default()
+        };
+        write_fixture_spool(&h, &clean_ended_spool_lines());
+        ingest_session_file_opts(&h.store, &fixture_transcript(), &h.events, &opts).unwrap();
+        let before = std::fs::read(fixture_log_path(&h)).unwrap();
+
+        let outcome =
+            ingest_session_file_opts(&h.store, &fixture_transcript(), &h.events, &opts).unwrap();
+
+        assert_eq!(outcome.events_appended, 0, "re-ingest is a no-op (§4.2)");
+        let after = std::fs::read(fixture_log_path(&h)).unwrap();
+        assert_eq!(before, after);
+    }
+
+    // ── SQ3: prune-after-log, gated ─────────────────────────────────
+
+    #[test]
+    fn clean_ended_spool_is_pruned_after_logging() {
+        let h = harness();
+        let spool_path = write_fixture_spool(&h, &clean_ended_spool_lines());
+
+        let outcome = ingest_session_file(&h.store, &fixture_transcript(), &h.events).unwrap();
+
+        assert!(outcome.spool_pruned);
+        assert!(
+            !spool_path.exists(),
+            "session ended + all events logged + head mirrored + zero \
+             corrupt/unmatched ⇒ the spool is local hygiene, prune it"
+        );
+        assert!(fixture_log_path(&h).exists(), "the LOG is never pruned");
+    }
+
+    #[test]
+    fn keep_spool_escape_hatch_retains_the_spool() {
+        let h = harness();
+        let spool_path = write_fixture_spool(&h, &clean_ended_spool_lines());
+        let opts = IngestOptions {
+            keep_spool: true,
+            ..Default::default()
+        };
+
+        let outcome =
+            ingest_session_file_opts(&h.store, &fixture_transcript(), &h.events, &opts).unwrap();
+
+        assert!(!outcome.spool_pruned);
+        assert!(spool_path.exists());
+    }
+
+    #[test]
+    fn spool_without_session_end_is_retained() {
+        // The session is still growing — its spool is still the write
+        // buffer, not prunable history.
+        let h = harness();
+        let only_post = clean_ended_spool_lines()
+            .lines()
+            .next()
+            .unwrap()
+            .to_string()
+            + "\n";
+        let spool_path = write_fixture_spool(&h, &only_post);
+
+        let outcome = ingest_session_file(&h.store, &fixture_transcript(), &h.events).unwrap();
+
+        assert!(!outcome.spool_pruned);
+        assert!(spool_path.exists());
+    }
+
+    #[test]
+    fn anomalous_spool_is_retained_and_noted() {
+        let h = harness();
+        let with_corrupt = format!("not json {{\n{}", clean_ended_spool_lines());
+        let spool_path = write_fixture_spool(&h, &with_corrupt);
+
+        let outcome = ingest_session_file(&h.store, &fixture_transcript(), &h.events).unwrap();
+
+        assert!(!outcome.spool_pruned, "anomalous spools are never pruned");
+        assert!(spool_path.exists());
+        let log = gurgeh_storage::event_log::read_log(&fixture_log_path(&h));
+        assert!(
+            log.envelopes
+                .iter()
+                .any(|e| e.record.kind == "ingest.noted"),
+            "the anomaly is logged as ingest.noted, not silently tolerated"
+        );
+    }
+
+    #[test]
+    fn reingest_after_prune_appends_no_shadow_events() {
+        // The spool is gone after a clean prune; re-deriving from the
+        // transcript alone would mint command.executed shadows for commands
+        // whose observed events are already in the log. The source
+        // fingerprint makes re-ingest of unchanged sources a true no-op.
+        let h = harness();
+        write_fixture_spool(&h, &clean_ended_spool_lines());
+        let first = ingest_session_file(&h.store, &fixture_transcript(), &h.events).unwrap();
+        assert!(first.spool_pruned, "precondition: clean prune happened");
+        let before = std::fs::read(fixture_log_path(&h)).unwrap();
+
+        let second = ingest_session_file(&h.store, &fixture_transcript(), &h.events).unwrap();
+
+        assert_eq!(
+            second.events_appended, 0,
+            "re-ingest after prune must not re-derive a different event set"
+        );
+        let after = std::fs::read(fixture_log_path(&h)).unwrap();
+        assert_eq!(before, after, "the log is byte-identical");
+    }
+
+    // ── SQ4: policy_version pin per project ─────────────────────────
+
+    fn pin_path(h: &Harness) -> std::path::PathBuf {
+        let ph = gurgeh_storage::project_hash(FIXTURE_PROJECT);
+        h.store
+            .layout()
+            .project_log_dir(&ph)
+            .join(".policy_version")
+    }
+
+    #[test]
+    fn first_emission_pins_the_current_policy_version() {
+        let h = harness();
+        write_fixture_spool(&h, &clean_ended_spool_lines());
+
+        ingest_session_file(&h.store, &fixture_transcript(), &h.events).unwrap();
+
+        let pinned = std::fs::read_to_string(pin_path(&h)).unwrap();
+        assert_eq!(
+            pinned.trim(),
+            gurgeh_reader::redaction::DETECTOR_VERSION,
+            "fresh captures pin the policy they were redacted under"
+        );
+    }
+
+    #[test]
+    fn policy_boundary_without_bump_skips_rederivation() {
+        let h = harness();
+        write_fixture_spool(&h, &clean_ended_spool_lines());
+        std::fs::create_dir_all(pin_path(&h).parent().unwrap()).unwrap();
+        std::fs::write(pin_path(&h), "some-older-policy-v0\n").unwrap();
+
+        let outcome = ingest_session_file(&h.store, &fixture_transcript(), &h.events).unwrap();
+
+        assert!(outcome.policy_boundary_skipped);
+        assert_eq!(
+            outcome.events_appended, 0,
+            "re-derivation never crosses a policy boundary implicitly (SQ4)"
+        );
+        assert!(!fixture_log_path(&h).exists());
+        assert_eq!(
+            std::fs::read_to_string(pin_path(&h)).unwrap().trim(),
+            "some-older-policy-v0",
+            "the pin is not silently advanced"
+        );
+        // The regular (non-event) ingest still happened — the dashboard
+        // lanes never stall on the boundary guard.
+        assert!(h.store.get_session(fixture_session_id()).unwrap().is_some());
+    }
+
+    #[test]
+    fn policy_bump_appends_boundary_event_and_advances_the_pin() {
+        let h = harness();
+        write_fixture_spool(&h, &clean_ended_spool_lines());
+        std::fs::create_dir_all(pin_path(&h).parent().unwrap()).unwrap();
+        std::fs::write(pin_path(&h), "some-older-policy-v0\n").unwrap();
+        let opts = IngestOptions {
+            policy_bump: true,
+            ..Default::default()
+        };
+
+        let outcome =
+            ingest_session_file_opts(&h.store, &fixture_transcript(), &h.events, &opts).unwrap();
+
+        assert!(!outcome.policy_boundary_skipped);
+        assert!(outcome.events_appended > 0);
+        let log = gurgeh_storage::event_log::read_log(&fixture_log_path(&h));
+        let boundary = log
+            .envelopes
+            .iter()
+            .find(|e| e.record.kind == "ingest.noted" && e.record.body["note"] == "policy-boundary")
+            .expect("the boundary crossing is itself an event");
+        assert_eq!(boundary.record.body["from"], "some-older-policy-v0");
+        assert_eq!(
+            boundary.record.body["to"],
+            gurgeh_reader::redaction::DETECTOR_VERSION
+        );
+        assert_eq!(
+            std::fs::read_to_string(pin_path(&h)).unwrap().trim(),
+            gurgeh_reader::redaction::DETECTOR_VERSION
+        );
+    }
+
+    // ── SQ5: per-turn emission wall time recorded ────────────────────
+
+    #[test]
+    fn emission_wall_time_is_recorded_in_the_hook_log() {
+        let h = harness();
+        write_fixture_spool(&h, &clean_ended_spool_lines());
+
+        ingest_session_file(&h.store, &fixture_transcript(), &h.events).unwrap();
+
+        let log = std::fs::read_to_string(h.events.join("emission.log")).unwrap();
+        let line = log.lines().next().expect("one emission line per Stop");
+        assert!(
+            line.contains("emit_ms=") && line.contains(&fixture_session_id().to_string()),
+            "the canary computes p95 from these lines (SQ5 tripwire): {line}"
+        );
+    }
+
+    // ── batch ingest emits too ───────────────────────────────────────
+
+    #[test]
+    fn batch_ingest_emits_v3_events_for_each_session() {
+        let h = harness();
+        let project_dir = TempDir::new().unwrap();
+        std::fs::copy(
+            fixture_transcript(),
+            project_dir.path().join("session.jsonl"),
+        )
+        .unwrap();
+        write_fixture_spool(&h, &clean_ended_spool_lines());
+
+        let result =
+            ingest_project(&h.store, FIXTURE_PROJECT, project_dir.path(), &h.events).unwrap();
+
+        assert!(result.events_appended > 0);
+        let verify = gurgeh_storage::event_log::verify_log(&fixture_log_path(&h));
+        assert!(verify.chain_ok);
+        assert!(verify.events > 0);
     }
 
     // ── (a) fresh session stored ────────────────────────────────────

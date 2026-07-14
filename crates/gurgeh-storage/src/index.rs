@@ -118,8 +118,47 @@ impl SqliteIndex {
         Ok(idx)
     }
 
+    /// Latest index.db schema version this binary understands (§6.2 ladder).
+    /// 1 = today's tables, versioned; 2 = v3 event substrate (events +
+    /// log_heads).
+    pub const SCHEMA_VERSION: u32 = 2;
+
+    /// Run the `PRAGMA user_version` migration ladder (design §6.2). Each
+    /// migration runs in one transaction and sets `user_version` as its last
+    /// statement; a DB stamped NEWER than this binary is refused with a
+    /// clear upgrade error — never downgraded, never guessed at.
     fn init_schema(&self) -> Result<()> {
-        self.conn.execute_batch(
+        let found: u32 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if found > Self::SCHEMA_VERSION {
+            return Err(StorageError::SchemaTooNew {
+                found,
+                supported: Self::SCHEMA_VERSION,
+            });
+        }
+
+        // The ladder: MIGRATIONS[v] moves a version-v database to v+1.
+        // Boring on purpose.
+        type Migration = fn(&rusqlite::Connection) -> rusqlite::Result<()>;
+        const MIGRATIONS: &[Migration] = &[
+            SqliteIndex::migrate_v0_baseline,
+            SqliteIndex::migrate_v1_event_substrate,
+        ];
+        for (version, migration) in MIGRATIONS.iter().enumerate().skip(found as usize) {
+            let tx = self.conn.unchecked_transaction()?;
+            migration(&tx)?;
+            tx.execute_batch(&format!("PRAGMA user_version = {};", version + 1))?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    /// v0 → v1: stamp the baseline. Runs today's schema idempotently —
+    /// including the `prompt_id` column, now added via a `pragma_table_info`
+    /// check instead of an ALTER with the error swallowed.
+    fn migrate_v0_baseline(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+        conn.execute_batch(
             "
             CREATE TABLE IF NOT EXISTS sessions (
                 id TEXT PRIMARY KEY,
@@ -207,16 +246,51 @@ impl SqliteIndex {
             ",
         )?;
 
-        // Migration: add prompt_id column to sessions table for existing DBs.
-        // Ignore error if column already exists.
-        let _ = self
-            .conn
-            .execute_batch("ALTER TABLE sessions ADD COLUMN prompt_id TEXT;");
-        let _ = self.conn.execute_batch(
+        // prompt_id on sessions: checked, not guessed — the old blind ALTER
+        // masked real failures behind "duplicate column name".
+        let has_prompt_id: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = 'prompt_id'",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_prompt_id == 0 {
+            conn.execute_batch("ALTER TABLE sessions ADD COLUMN prompt_id TEXT;")?;
+        }
+        conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_sessions_prompt ON sessions(prompt_id);",
-        );
+        )?;
 
         Ok(())
+    }
+
+    /// v1 → v2: the v3 event substrate (design §6.2). `events.body` is a
+    /// query convenience (JSON1); the `.gel.jsonl` files are the source of
+    /// truth the hash chain protects. `log_heads` mirrors each session log's
+    /// current chain head — the cheap second witness of §4.1.
+    fn migrate_v1_event_substrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+        conn.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS events (
+                event_id TEXT PRIMARY KEY,
+                session_uuid TEXT NOT NULL,
+                project_hash TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                occurred_at TEXT NOT NULL,
+                attribution TEXT NOT NULL,
+                body TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_events_session_seq ON events(session_uuid, seq);
+            CREATE INDEX IF NOT EXISTS idx_events_kind ON events(kind);
+            CREATE INDEX IF NOT EXISTS idx_events_project_occurred ON events(project_hash, occurred_at);
+
+            CREATE TABLE IF NOT EXISTS log_heads (
+                session_uuid TEXT PRIMARY KEY,
+                seq INTEGER NOT NULL,
+                entry_hash TEXT NOT NULL
+            );
+            ",
+        )
     }
 
     // ── Session index operations ─────────────────────────────
@@ -631,6 +705,69 @@ impl SqliteIndex {
             ids.push(id);
         }
         Ok(ids)
+    }
+
+    // ── v3 event substrate (events + log_heads mirror) ───────
+    //
+    // The `.gel.jsonl` files are the source of truth the hash chain
+    // protects; these rows are a query convenience and the "cheap second
+    // witness" of §4.1 — always rebuildable from the logs.
+
+    /// Mirror a session's envelopes + chain head in ONE transaction —
+    /// per-row autocommit means one fsync per event, which the SQ5 inline
+    /// emission budget cannot afford. `INSERT OR IGNORE`: re-mirroring is a
+    /// no-op (event_id is the primary key), so self-healing after a crash
+    /// between file append and mirror is safe to run every time. §4.1: the
+    /// head mirror makes rewriting the log AND the index consistently more
+    /// work than casual tampering.
+    pub fn mirror_events<'a>(
+        &self,
+        envelopes: impl Iterator<Item = &'a gurgeh_schema::event::EventEnvelope>,
+        project_hash: &str,
+        head: Option<(&Uuid, u64, &str)>,
+    ) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT OR IGNORE INTO events
+                    (event_id, session_uuid, project_hash, kind, seq, occurred_at, attribution, body)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            )?;
+            for envelope in envelopes {
+                stmt.execute(params![
+                    envelope.event_id,
+                    envelope.record.session.session_uuid.to_string(),
+                    project_hash,
+                    envelope.record.kind,
+                    envelope.log.seq as i64,
+                    envelope.record.occurred_at.to_rfc3339(),
+                    serde_json::to_string(&envelope.record.attribution)?,
+                    envelope.record.body.to_string(),
+                ])?;
+            }
+        }
+        if let Some((session_uuid, seq, entry_hash)) = head {
+            tx.execute(
+                "INSERT OR REPLACE INTO log_heads (session_uuid, seq, entry_hash)
+                 VALUES (?1, ?2, ?3)",
+                params![session_uuid.to_string(), seq as i64, entry_hash],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The mirrored chain head for a session log, if any.
+    pub fn log_head(&self, session_uuid: &Uuid) -> Result<Option<(u64, String)>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT seq, entry_hash FROM log_heads WHERE session_uuid = ?1",
+                params![session_uuid.to_string()],
+                |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        Ok(row)
     }
 
     // ── Index management ─────────────────────────────────────

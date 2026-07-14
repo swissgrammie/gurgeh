@@ -50,9 +50,15 @@ const VENDORED_GITLEAKS: &str = include_str!("../rulesets/gitleaks.toml");
 
 // ─── Ruleset: vendored gitleaks + gurgeh-native supplements ────────
 
+/// A rule whose regex compiles ON FIRST USE. Eager compilation of all 222
+/// vendored patterns costs ~1.4s — paid per PROCESS, and the hook handler
+/// is a fresh process on every Stop, which blows the SQ5 p95 < 100 ms
+/// budget. Every content rule carries a keyword prefilter, so a typical
+/// payload compiles a handful of rules at most.
 struct CompiledRule {
     id: String,
-    regex: regex::Regex,
+    pattern: String,
+    regex: std::sync::OnceLock<Option<regex::Regex>>,
     /// Shannon-entropy gate on the candidate secret (gitleaks `entropy`).
     entropy: Option<f64>,
     /// Capture group holding the secret; 0 = whole match.
@@ -61,10 +67,30 @@ struct CompiledRule {
     keywords: Vec<String>,
 }
 
+impl CompiledRule {
+    /// The compiled regex, or `None` if the pattern fails to compile (the
+    /// failure is loud once, and [`Ruleset::compile_all`] turns a dead rule
+    /// into a red CI via the sanity test).
+    fn regex(&self) -> Option<&regex::Regex> {
+        self.regex
+            .get_or_init(|| match compile_rule_regex(&self.pattern) {
+                Ok(re) => Some(re),
+                Err(e) => {
+                    eprintln!("redaction: rule {} failed to compile: {e}", self.id);
+                    None
+                }
+            })
+            .as_ref()
+    }
+}
+
 pub struct Ruleset {
     rules: Vec<CompiledRule>,
+    /// Path-only rules guard file *names* (the DenyList covers that
+    /// boundary); their patterns are kept solely so `compile_all` can prove
+    /// they still compile.
+    sanity_only_patterns: Vec<(String, String)>,
     pub total_rules: usize,
-    pub compiled_rules: usize,
 }
 
 #[derive(Deserialize)]
@@ -116,41 +142,29 @@ impl Ruleset {
                 toml::from_str(VENDORED_GITLEAKS).expect("vendored gitleaks.toml parses");
             let total = cfg.rules.len();
             let mut rules = Vec::with_capacity(total);
-            let mut compiled = 0usize;
+            let mut sanity_only_patterns = Vec::new();
             for r in cfg.rules {
-                // Path-only rules guard file *names*; the DenyList covers
-                // that boundary. Their pattern must still compile (ruleset
-                // sanity), but only content rules join the scan set.
-                let pattern = match (&r.regex, &r.path) {
-                    (Some(re), _) => re.clone(),
-                    (None, Some(p)) => p.clone(),
-                    (None, None) => continue,
-                };
-                match compile_rule_regex(&pattern) {
-                    Ok(regex) => {
-                        compiled += 1;
-                        if r.regex.is_some() {
-                            rules.push(CompiledRule {
-                                id: r.id,
-                                regex,
-                                entropy: r.entropy,
-                                secret_group: r.secret_group.unwrap_or(0),
-                                keywords: r.keywords.iter().map(|k| k.to_lowercase()).collect(),
-                            });
-                        }
-                    }
-                    Err(e) => {
-                        // Counted, not silently dropped — the sanity test
-                        // (compiled == total) turns this into a red CI.
-                        eprintln!("redaction: rule {} failed to compile: {e}", r.id);
-                    }
+                match (&r.regex, &r.path) {
+                    // Content rules join the (lazily compiled) scan set.
+                    (Some(re), _) => rules.push(CompiledRule {
+                        id: r.id,
+                        pattern: re.clone(),
+                        regex: std::sync::OnceLock::new(),
+                        entropy: r.entropy,
+                        secret_group: r.secret_group.unwrap_or(0),
+                        keywords: r.keywords.iter().map(|k| k.to_lowercase()).collect(),
+                    }),
+                    // Path-only rules guard file *names*; the DenyList
+                    // covers that boundary. Kept for the compile sanity.
+                    (None, Some(p)) => sanity_only_patterns.push((r.id, p.clone())),
+                    (None, None) => {}
                 }
             }
             for rule in SUPPLEMENTAL_RULES {
-                let regex = compile_rule_regex(rule.pattern).expect("supplemental rule compiles");
                 rules.push(CompiledRule {
                     id: rule.id.to_string(),
-                    regex,
+                    pattern: rule.pattern.to_string(),
+                    regex: std::sync::OnceLock::new(),
                     entropy: rule.entropy,
                     secret_group: rule.secret_group,
                     keywords: rule.keywords.iter().map(|k| k.to_lowercase()).collect(),
@@ -158,10 +172,35 @@ impl Ruleset {
             }
             Ruleset {
                 rules,
+                sanity_only_patterns,
                 total_rules: total,
-                compiled_rules: compiled,
             }
         })
+    }
+
+    /// Force-compile every vendored pattern (content + path-only) and
+    /// return how many succeed. The sanity test asserts this equals
+    /// `total_rules` — a pattern the regex crate stops accepting is a red
+    /// CI, exactly as it was under eager compilation.
+    pub fn compile_all(&self) -> usize {
+        let content_ok = self
+            .rules
+            .iter()
+            .filter(|r| !SUPPLEMENTAL_RULES.iter().any(|s| s.id == r.id))
+            .filter(|r| r.regex().is_some())
+            .count();
+        let path_ok = self
+            .sanity_only_patterns
+            .iter()
+            .filter(|(id, pattern)| match compile_rule_regex(pattern) {
+                Ok(_) => true,
+                Err(e) => {
+                    eprintln!("redaction: rule {id} failed to compile: {e}");
+                    false
+                }
+            })
+            .count();
+        content_ok + path_ok
     }
 }
 
@@ -291,7 +330,11 @@ pub fn redact_for_egress(text: &str) -> Redacted {
         if !rule.keywords.is_empty() && !rule.keywords.iter().any(|k| lower.contains(k)) {
             continue;
         }
-        for caps in rule.regex.captures_iter(text) {
+        // Compilation happens here, on first keyword hit — see CompiledRule.
+        let Some(regex) = rule.regex() else {
+            continue;
+        };
+        for caps in regex.captures_iter(text) {
             let m = match caps.get(rule.secret_group).or_else(|| caps.get(0)) {
                 Some(m) => m,
                 None => continue,
@@ -647,4 +690,61 @@ pub fn scrub_tool_call(
         }
     }
     true
+}
+
+// ─── v3 event redactor (schema §5.2 slot, wired to this engine) ─────
+
+/// The shipped redaction engine plugged into the v3 event schema's
+/// redact-before-hash slot: walks every string in an event body through
+/// [`redact_for_egress`] and returns schema-level markers. Deterministic for
+/// a given (payload, [`DETECTOR_VERSION`]) — what keeps re-ingest stable
+/// under an unchanged policy.
+pub struct EngineRedactor;
+
+impl gurgeh_schema::event::Redactor for EngineRedactor {
+    fn redact(&self, body: &mut serde_json::Value) -> Vec<gurgeh_schema::event::RedactionMarker> {
+        let mut markers = Vec::new();
+        redact_value(body, "$", &mut markers);
+        markers
+    }
+
+    fn policy_version(&self) -> &str {
+        DETECTOR_VERSION
+    }
+}
+
+fn redact_value(
+    value: &mut serde_json::Value,
+    json_path: &str,
+    markers: &mut Vec<gurgeh_schema::event::RedactionMarker>,
+) {
+    match value {
+        serde_json::Value::String(s) => {
+            let redacted = redact_for_egress(s);
+            if !redacted.findings.is_empty() {
+                for finding in &redacted.findings {
+                    markers.push(gurgeh_schema::event::RedactionMarker {
+                        json_path: json_path.to_string(),
+                        rule_id: finding.rule_id.clone(),
+                        // Truncated (64-bit) digest per RQ1 — None for
+                        // no-hash classes.
+                        content_sha256: finding.original_sha256_16.clone(),
+                        policy_version: finding.detector_version.clone(),
+                    });
+                }
+                *s = redacted.text;
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for (i, item) in items.iter_mut().enumerate() {
+                redact_value(item, &format!("{json_path}[{i}]"), markers);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (key, item) in map.iter_mut() {
+                redact_value(item, &format!("{json_path}.{key}"), markers);
+            }
+        }
+        _ => {}
+    }
 }

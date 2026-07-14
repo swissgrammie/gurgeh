@@ -44,6 +44,15 @@ enum Commands {
         /// Ingest transcripts from an arbitrary directory instead of
         /// ~/.claude/projects (e.g. an export copied from another machine)
         path: Option<PathBuf>,
+        /// Keep hook-event spools even after their events are safely in the
+        /// event log (SQ3 escape hatch; also preserves full re-derivation
+        /// fidelity across future redaction-policy bumps)
+        #[arg(long)]
+        keep_spool: bool,
+        /// Explicitly re-derive events across a redaction-policy version
+        /// change (SQ4: a policy boundary is never crossed implicitly)
+        #[arg(long)]
+        policy_bump: bool,
     },
     /// List prompts — the unit of review (default: cwd project only)
     List {
@@ -153,8 +162,38 @@ enum Commands {
         #[command(subcommand)]
         action: HooksAction,
     },
+    /// Read or verify the append-only v3 event log (the machine-consumable surface)
+    Log {
+        #[command(subcommand)]
+        action: LogAction,
+    },
     /// Print version info
     Version,
+}
+
+#[derive(Subcommand)]
+enum LogAction {
+    /// Stream canonical event JSONL to stdout (default: cwd project's logs)
+    Emit {
+        /// Only this session's log — full UUID or a prefix (≥4 hex chars)
+        #[arg(long)]
+        session: Option<String>,
+        /// Only events with occurred_at at or after this RFC 3339 timestamp
+        #[arg(long)]
+        since: Option<String>,
+        /// Every project's logs, not just the cwd project's
+        #[arg(long, conflicts_with = "session")]
+        all: bool,
+    },
+    /// Recompute event ids + the hash chain; nonzero exit on divergence (CI gate)
+    Verify {
+        /// Only this session's log — full UUID or a prefix (≥4 hex chars)
+        #[arg(long)]
+        session: Option<String>,
+        /// Every project's logs, not just the cwd project's
+        #[arg(long, conflicts_with = "session")]
+        all: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -187,7 +226,19 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         return cmd_serve(cli.port, cli.all, cli.no_open);
     };
     match command {
-        Commands::Ingest { all, path } => cmd_ingest(all, path),
+        Commands::Ingest {
+            all,
+            path,
+            keep_spool,
+            policy_bump,
+        } => cmd_ingest(
+            all,
+            path,
+            ingest::IngestOptions {
+                keep_spool,
+                policy_bump,
+            },
+        ),
         Commands::List {
             runs,
             sessions,
@@ -237,6 +288,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         // generic error handler in main() (which would exit 1).
         Commands::HookHandler { event } => std::process::exit(cmd_hook_handler(&event)),
         Commands::Hooks { action } => cmd_hooks(action),
+        Commands::Log { action } => cmd_log(action),
         Commands::Version => {
             println!("gurgeh {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -337,7 +389,14 @@ fn cmd_hook_handler(event: &str) -> i32 {
     let spool = gurgeh_cli::hooks::SpoolWriter::new(events_dir.clone());
     gurgeh_cli::hooks::run_hook_handler(event, std::io::stdin().lock(), &spool, |transcript| {
         let store = open_store()?;
-        ingest::ingest_session_file(&store, transcript, &events_dir)?;
+        // SQ3: the hook path prunes clean ended spools by default;
+        // GURGEH_KEEP_SPOOL=1 is the always-on escape hatch for hooks
+        // (interactive ingest has the --keep-spool flag instead).
+        let opts = ingest::IngestOptions {
+            keep_spool: std::env::var("GURGEH_KEEP_SPOOL").is_ok_and(|v| !v.is_empty() && v != "0"),
+            policy_bump: false,
+        };
+        ingest::ingest_session_file_opts(&store, transcript, &events_dir, &opts)?;
         Ok(())
     })
 }
@@ -456,6 +515,7 @@ fn ingest_projects(
     projects: &[(String, PathBuf)],
     events_dir: &Path,
     verbose: bool,
+    opts: &ingest::IngestOptions,
 ) -> IngestPass {
     let mut pass = IngestPass {
         projects_found: true,
@@ -467,13 +527,14 @@ fn ingest_projects(
     let mut jj_statuses: Vec<gurgeh_reader::JjStatus> = Vec::new();
 
     for (project_path, project_dir) in projects {
-        let result = match ingest::ingest_project(store, project_path, project_dir, events_dir) {
-            Ok(r) => r,
-            Err(e) => {
-                pass.failures.push((project_path.clone(), e.to_string()));
-                continue;
-            }
-        };
+        let result =
+            match ingest::ingest_project_opts(store, project_path, project_dir, events_dir, opts) {
+                Ok(r) => r,
+                Err(e) => {
+                    pass.failures.push((project_path.clone(), e.to_string()));
+                    continue;
+                }
+            };
         pass.sessions += result.sessions;
         pass.runs += result.runs;
         pass.prompts += result.prompts;
@@ -515,6 +576,15 @@ fn ingest_projects(
 fn perform_ingest(
     scope: &IngestScope,
     verbose: bool,
+) -> Result<IngestPass, Box<dyn std::error::Error>> {
+    perform_ingest_opts(scope, verbose, &ingest::IngestOptions::default())
+}
+
+/// [`perform_ingest`] with explicit SQ3/SQ4 knobs (`gurgeh ingest` flags).
+fn perform_ingest_opts(
+    scope: &IngestScope,
+    verbose: bool,
+    opts: &ingest::IngestOptions,
 ) -> Result<IngestPass, Box<dyn std::error::Error>> {
     let store = open_store()?;
 
@@ -558,16 +628,66 @@ fn perform_ingest(
         .map(|home| PathBuf::from(home).join(".gurgeh").join("events"))
         .unwrap_or_default();
 
-    Ok(ingest_projects(&store, &projects, &events_dir, verbose))
+    Ok(ingest_projects(
+        &store,
+        &projects,
+        &events_dir,
+        verbose,
+        opts,
+    ))
 }
 
-fn cmd_ingest(all: bool, path: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+/// `gurgeh log emit|verify` — scope resolution + dispatch into `log_cmd`.
+fn cmd_log(action: LogAction) -> Result<(), Box<dyn std::error::Error>> {
+    use gurgeh_cli::log_cmd::{cmd_log_emit, cmd_log_verify, LogScope};
+    let store = gurgeh_cli::open_store()?;
+    let scope =
+        |session: Option<String>, all: bool| -> Result<LogScope, Box<dyn std::error::Error>> {
+            Ok(LogScope {
+                session_prefix: session,
+                all,
+                project_path: cwd_project_path()?,
+            })
+        };
+    match action {
+        LogAction::Emit {
+            session,
+            since,
+            all,
+        } => {
+            let since = since
+                .map(|s| {
+                    chrono::DateTime::parse_from_rfc3339(&s)
+                        .map(|dt| dt.with_timezone(&chrono::Utc))
+                        .map_err(|e| {
+                            format!("--since must be RFC 3339 (e.g. 2026-07-14T00:00:00Z): {e}")
+                        })
+                })
+                .transpose()?;
+            cmd_log_emit(&store, &scope(session, all)?, since)
+        }
+        LogAction::Verify { session, all } => {
+            if cmd_log_verify(&store, &scope(session, all)?)? {
+                Ok(())
+            } else {
+                // Nonzero exit is the CI policy-gate primitive (design §8).
+                Err("event log verification failed — the hash chain diverges (see above)".into())
+            }
+        }
+    }
+}
+
+fn cmd_ingest(
+    all: bool,
+    path: Option<PathBuf>,
+    opts: ingest::IngestOptions,
+) -> Result<(), Box<dyn std::error::Error>> {
     let scope = match path {
         Some(p) => IngestScope::Path(p),
         None if all => IngestScope::All,
         None => IngestScope::Cwd,
     };
-    let pass = perform_ingest(&scope, true)?;
+    let pass = perform_ingest_opts(&scope, true, &opts)?;
 
     if !pass.projects_found {
         match scope {
@@ -1471,7 +1591,13 @@ mod tests {
             ("/proj/good".to_string(), good_dir.path().to_path_buf()),
         ];
 
-        let pass = ingest_projects(&store, &projects, events.path(), false);
+        let pass = ingest_projects(
+            &store,
+            &projects,
+            events.path(),
+            false,
+            &ingest::IngestOptions::default(),
+        );
 
         // Restore permissions so TempDir can clean up.
         let mut perms = std::fs::metadata(bad_dir.path()).unwrap().permissions();

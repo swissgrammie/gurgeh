@@ -91,8 +91,12 @@ fn vendored_gitleaks_ruleset_compiles_rule_for_rule() {
         "vendored gitleaks should carry its full rule corpus, got {}",
         rs.total_rules
     );
+    // Rules compile lazily in production (SQ5: a fresh hook process cannot
+    // afford ~1.4s of eager compilation); this force-compiles all of them
+    // so a refresh that ships a dead rule is STILL a red CI.
     assert_eq!(
-        rs.compiled_rules, rs.total_rules,
+        rs.compile_all(),
+        rs.total_rules,
         "every vendored rule must compile under the Rust regex crate — a \
          refresh that ships a dead rule must be a red CI"
     );

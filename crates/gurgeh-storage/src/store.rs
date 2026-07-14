@@ -63,6 +63,25 @@ impl LocalStore {
         &self.layout
     }
 
+    // ── v3 event log (design §4, §6.1) ───────────────────────
+
+    /// Append already-redacted v3 event records to their sessions'
+    /// append-only logs, deduplicated on `event_id` (§4.2: re-ingest is a
+    /// no-op), hash-chained (§4.1), with rows + chain heads mirrored into
+    /// index.db. Callers serialize per project via the ingest lock.
+    pub fn append_events(
+        &self,
+        records: &[gurgeh_schema::event::EventRecord],
+    ) -> Result<crate::event_log::AppendReport> {
+        crate::event_log::append_events(&self.layout, &self.index, records)
+    }
+
+    /// The mirrored chain head for a session log (§4.1's second witness);
+    /// `None` when no events were ever logged for the session.
+    pub fn event_log_head(&self, session_uuid: &Uuid) -> Result<Option<(u64, String)>> {
+        self.index.log_head(session_uuid)
+    }
+
     // ── Atomic write helpers ─────────────────────────────────
 
     fn atomic_write_json(&self, tmp_path: &Path, final_path: &Path, data: &[u8]) -> Result<u64> {

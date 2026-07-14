@@ -1,4 +1,5 @@
 pub mod error;
+pub mod event_log;
 pub mod filter;
 pub mod index;
 pub mod layout;

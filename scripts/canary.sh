@@ -156,6 +156,12 @@ fi
 say "claude session output:"
 cat "$CLAUDE_LOG"
 
+# Snapshot the spool BEFORE any further ingest: SQ3 prune-after-log means a
+# clean ended session's spool is legitimately deleted once its events are in
+# the v3 log — the batch ingest below may prune it, and the spool-shape
+# assertions (4) read this snapshot instead of the live directory.
+cp -R "$HOME/.gurgeh/events" "$CANARY_HOME/events-snapshot" 2>/dev/null || true
+
 # ── Assertion 1: transcript exists under $HOME/.claude/projects ──────────
 
 say "assert: transcript file exists under $HOME/.claude/projects/"
@@ -194,11 +200,11 @@ echo "prompts extracted: $PROMPT_COUNT"
 # not post-tool-use; the successful echo/Write calls provide the post-tool-use
 # lines this assertion requires.
 
-say "assert: hook-event spool exists with >=1 post-tool-use line"
-EVENTS_DIR="$HOME/.gurgeh/events"
+say "assert: hook-event spool (snapshot) exists with >=1 post-tool-use line"
+EVENTS_DIR="$CANARY_HOME/events-snapshot"
 SPOOL_FILES=$(find "$EVENTS_DIR" -type f -name '*.jsonl' 2>/dev/null || true)
 [[ -n "$SPOOL_FILES" ]] ||
-  fail 13 "no spool .jsonl under $EVENTS_DIR — hooks did not fire headlessly"
+  fail 13 "no spool .jsonl in the pre-ingest snapshot ($EVENTS_DIR) — hooks did not fire headlessly"
 # shellcheck disable=SC2086
 POST_TOOL_USE=$(cat $SPOOL_FILES | jq -s '[.[] | select(.hook_event == "post-tool-use")] | length')
 # shellcheck disable=SC2086
@@ -239,5 +245,58 @@ if [[ "$FALSE_OBSERVED" -lt 1 ]]; then
   fail 15 "'false' is not recorded with exit_code 1 + observed"
 fi
 echo "found $FALSE_OBSERVED matching command record(s)"
+
+# ── Assertion 7 (ITW-28): v3 event log written with the right shape ──────
+
+say "assert: v3 event log (.gel.jsonl) exists, schema gurgeh/event/3, observed kinds present"
+GEL_FILES=$(find "$HOME/.gurgeh/log" -type f -name '*.gel.jsonl' 2>/dev/null || true)
+[[ -n "$GEL_FILES" ]] ||
+  fail 16 "no .gel.jsonl under $HOME/.gurgeh/log — v3 event emission did not run"
+# shellcheck disable=SC2086
+if ! cat $GEL_FILES | jq -e -s '
+  (length > 0)
+  and (all(.[]; .event_id | startswith("sha256:")))
+  and (all(.[]; .record.schema == "gurgeh/event/3"))
+  and ([.[] | .record.kind] | index("tool.completed") != null)
+  and ([.[] | .record.kind] | index("tool.failed") != null)
+  and ([.[] | .record.kind] | index("outcome.derived") != null)
+' >/dev/null; then
+  # shellcheck disable=SC2086
+  cat $GEL_FILES | jq -s '[.[] | .record.kind]' >&2
+  fail 16 "v3 event log shape assertion failed (ids/schema/kinds above)"
+fi
+# shellcheck disable=SC2086
+echo "v3 event kinds: $(cat $GEL_FILES | jq -s -c '[.[] | .record.kind] | group_by(.) | map({(.[0]): length}) | add')"
+
+# ── Assertion 8 (SQ3): the clean ended spool was pruned after logging ────
+
+say "assert: live spool pruned after batch ingest (SQ3 prune-after-log)"
+LIVE_SPOOLS=$(find "$HOME/.gurgeh/events" -type f -name '*.jsonl' 2>/dev/null || true)
+[[ -z "$LIVE_SPOOLS" ]] ||
+  fail 17 "spool files survived a clean ended ingest — SQ3 prune gate did not fire: $LIVE_SPOOLS"
+
+# ── Assertion 9: gurgeh log verify / emit (the CI policy-gate surface) ───
+
+say "assert: gurgeh log verify --all exits 0 on the fresh log"
+(cd "$SCRATCH" && "$GURGEH_BIN" log verify --all) ||
+  fail 18 "gurgeh log verify failed on a freshly captured log"
+
+say "assert: gurgeh log emit --all streams >=1 parseable v3 event"
+EMITTED=$(cd "$SCRATCH" && "$GURGEH_BIN" log emit --all | jq -s 'length')
+[[ "$EMITTED" -ge 1 ]] || fail 18 "gurgeh log emit produced nothing"
+echo "emitted events: $EMITTED"
+
+# ── Assertion 10 (SQ5): per-turn inline emission p95 < 100 ms ────────────
+
+say "assert: emission wall-time p95 < 100 ms (SQ5 tripwire)"
+EMISSION_LOG="$HOME/.gurgeh/events/emission.log"
+[[ -f "$EMISSION_LOG" ]] ||
+  fail 19 "no emission.log — SQ5 per-turn timing was not recorded"
+P95=$(awk '{for(i=1;i<=NF;i++) if($i ~ /^emit_ms=/){sub("emit_ms=","",$i); print $i}}' "$EMISSION_LOG" \
+  | sort -n | awk '{a[NR]=$1} END {if (NR==0) exit 1; idx=int(NR*0.95); if (idx<1) idx=1; print a[idx]}') ||
+  fail 19 "emission.log has no emit_ms samples"
+echo "emission p95: ${P95}ms over $(wc -l <"$EMISSION_LOG" | tr -d ' ') Stop(s)"
+[[ "$P95" -lt 100 ]] ||
+  fail 19 "emission p95 ${P95}ms >= 100ms — the SQ5 decision says: build the background canonicalizer"
 
 say "CANARY PASS — Claude Code $(claude --version) capture path verified end-to-end"

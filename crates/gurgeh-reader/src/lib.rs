@@ -4,6 +4,7 @@
 //! assembles them into Sessions, and groups Sessions into Runs.
 
 pub mod error;
+pub mod event_capture;
 pub mod git;
 pub mod hook_events;
 pub mod jj;

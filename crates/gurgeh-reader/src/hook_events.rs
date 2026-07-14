@@ -420,7 +420,7 @@ fn tool_names_match(a: &str, b: &str) -> bool {
 }
 
 /// "PostToolUse", "post-tool-use", "post_tool_use" → "posttooluse".
-fn normalize_event_name(name: &str) -> String {
+pub(crate) fn normalize_event_name(name: &str) -> String {
     name.chars()
         .filter(|c| *c != '-' && *c != '_')
         .map(|c| c.to_ascii_lowercase())

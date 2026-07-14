@@ -12,6 +12,7 @@ pub mod gitlab;
 pub mod hooks;
 pub mod hooks_config;
 pub mod ingest;
+pub mod log_cmd;
 pub mod mr_init;
 pub mod mr_update;
 pub mod remote;
