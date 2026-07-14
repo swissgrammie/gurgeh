@@ -72,6 +72,47 @@ fn run_git_checked(
     Ok(output)
 }
 
+/// Resolve the single git repo a prompt can be committed in.
+///
+/// Phase-1 scope (ITW-64): actions are single-repo. A prompt whose changes
+/// span several repos refuses with the repo names — never `git add -A` in
+/// the wrong root. A workspace prompt whose changes all landed in ONE clone
+/// commits there, even though the session cwd (the workspace dir) isn't a
+/// repo.
+fn resolve_commit_repo(prompt: &gurgeh_schema::Prompt) -> Result<String, String> {
+    if prompt.repo_roots.len() > 1 {
+        let names: Vec<&str> = prompt
+            .repo_roots
+            .iter()
+            .map(|r| gurgeh_reader::repo_display_name(r))
+            .collect();
+        return Err(format!(
+            "this prompt changed {} repos ({}) — gurgeh commit is single-repo for now. \
+             Commit each repo separately (git/jj inside the repo); per-repo `gurgeh commit` \
+             is planned.",
+            names.len(),
+            names.join(", ")
+        ));
+    }
+
+    let base = prompt
+        .repo_root
+        .clone()
+        .unwrap_or_else(|| prompt.project_path.clone());
+    if gurgeh_reader::is_git_available(&base) {
+        return Ok(base);
+    }
+    // Workspace session, exactly one repo touched: unambiguous.
+    if let [only] = prompt.repo_roots.as_slice() {
+        if gurgeh_reader::is_git_available(only) {
+            return Ok(only.clone());
+        }
+    }
+    Err(format!(
+        "git is not available or {base} is not inside a git repository"
+    ))
+}
+
 pub fn cmd_commit(
     prompt_id_str: &str,
     per_task: bool,
@@ -87,20 +128,9 @@ pub fn cmd_commit(
         .get_prompt(prompt_id)?
         .ok_or_else(|| format!("Prompt not found: {}", prompt_id_str))?;
 
-    // 3. Get the repo path
-    let repo_path = prompt
-        .repo_root
-        .clone()
-        .unwrap_or_else(|| prompt.project_path.clone());
-
-    // 4. Check that git is available
-    if !gurgeh_reader::is_git_available(&repo_path) {
-        return Err(format!(
-            "git is not available or {} is not inside a git repository",
-            repo_path
-        )
-        .into());
-    }
+    // 3+4. Resolve the one repo this prompt can be committed in (multi-repo
+    // prompts refuse with the repo names — ITW-64 guard rails).
+    let repo_path = resolve_commit_repo(&prompt)?;
 
     // 5. Branch: per-task commits or single prompt commit
     if per_task {
@@ -456,6 +486,60 @@ mod tests {
             unexplained_files: vec![],
             review: ReviewState::default(),
         }
+    }
+
+    // ── multi-repo guard rails (ITW-64) ─────────────────────────────
+
+    #[test]
+    fn commit_repo_refuses_multi_repo_prompt_naming_the_repos() {
+        let ws = tempfile::TempDir::new().unwrap();
+        let mut prompt = make_prompt(ws.path().to_str().unwrap());
+        prompt.repo_roots = vec![
+            ws.path().join("repo-a").to_str().unwrap().to_string(),
+            ws.path().join("repo-b").to_str().unwrap().to_string(),
+        ];
+
+        let err = resolve_commit_repo(&prompt).unwrap_err();
+
+        assert!(err.contains("repo-a"), "names the repos touched: {err}");
+        assert!(err.contains("repo-b"), "names the repos touched: {err}");
+        assert!(
+            err.contains("single-repo"),
+            "explains the phase-1 limitation: {err}"
+        );
+    }
+
+    #[test]
+    fn commit_repo_uses_the_single_discovered_root_for_workspace_prompts() {
+        // Session started in a plain workspace dir but every change landed in
+        // ONE clone: committing there is unambiguous.
+        let ws = tempfile::TempDir::new().unwrap();
+        let repo = init_git_repo();
+        let mut prompt = make_prompt(ws.path().to_str().unwrap());
+        prompt.repo_roots = vec![repo.path().to_str().unwrap().to_string()];
+
+        let resolved = resolve_commit_repo(&prompt).unwrap();
+
+        assert_eq!(resolved, repo.path().to_str().unwrap());
+    }
+
+    #[test]
+    fn commit_repo_keeps_the_legacy_single_repo_path() {
+        let repo = init_git_repo();
+        let prompt = make_prompt(repo.path().to_str().unwrap());
+        let resolved = resolve_commit_repo(&prompt).unwrap();
+        assert_eq!(resolved, repo.path().to_str().unwrap());
+    }
+
+    #[test]
+    fn commit_repo_errors_when_nothing_is_a_git_repo() {
+        let ws = tempfile::TempDir::new().unwrap();
+        let prompt = make_prompt(ws.path().to_str().unwrap());
+        let err = resolve_commit_repo(&prompt).unwrap_err();
+        assert!(
+            err.contains("not inside a git repository"),
+            "names the failure: {err}"
+        );
     }
 
     fn task(name: &str, completed_secs: i64, snap_id: &str) -> Task {
