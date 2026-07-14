@@ -22,8 +22,9 @@ pub use git::{
 };
 pub use hook_events::{merge_hook_events, read_spool, HookEvent, MergeReport, SpoolRead};
 pub use jj::{
-    aggregate_run_diff, attribute_team_changes, extract_session_changes, is_jj_available,
-    jj_status, merge_jj_into_sessions, per_commit_diffs, CommitDiff, JjStatus,
+    aggregate_multi_root_diff, aggregate_run_diff, attribute_team_changes, extract_session_changes,
+    group_changes_by_root, is_jj_available, jj_status, merge_jj_into_sessions, per_commit_diffs,
+    per_commit_diffs_multi_root, CommitDiff, JjStatus,
 };
 pub use jsonl::{
     check_specs_for_files, extract_spec_references, parse_jsonl_file, parse_jsonl_reader,
@@ -40,3 +41,4 @@ pub use tasks::{
     correlate_snapshots_to_tasks, detect_task_file_overlaps, extract_tasks,
     order_tasks_chronologically, FileOverlap,
 };
+pub use workspace::{discover_repo_roots, repo_display_name};

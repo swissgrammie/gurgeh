@@ -11,6 +11,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use gurgeh_reader::repo_display_name;
 use gurgeh_schema::{
     ExitCodeSource, ReviewCurrentResponse, ReviewScope, ReviewStatus, RunOutcome, RunType,
 };
@@ -236,6 +237,10 @@ struct DiffEntry {
     path: String,
     diff: String,
     source: String,
+    /// Repo directory name for multi-repo prompts (ITW-63); None = the
+    /// single root every pre-workspace client assumes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repo: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -301,6 +306,10 @@ enum TimelineEntry {
         lines_removed: u32,
         timestamp: String,
         task_name: Option<String>,
+        /// Repo directory name; only set for multi-repo prompts (ITW-63) so
+        /// single-repo timelines render without grouping chrome.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        repo: Option<String>,
     },
     #[serde(rename = "git_commit")]
     GitCommit {
@@ -439,18 +448,20 @@ async fn get_run_diff(
         .collect();
 
     let repo_path = run.repo_root.as_deref().unwrap_or(&run.project_path);
-    let hunks = if gurgeh_reader::is_jj_available(repo_path) {
-        gurgeh_reader::aggregate_run_diff(repo_path, &all_changes).unwrap_or_default()
-    } else {
-        vec![]
-    };
-
-    let result: Vec<DiffEntry> = hunks
+    // Multi-root aware (ITW-63): aggregate per repo group; single-root runs
+    // serialize exactly as before (no `repo` key).
+    let groups = gurgeh_reader::aggregate_multi_root_diff(repo_path, &all_changes);
+    let multi = groups.len() > 1;
+    let result: Vec<DiffEntry> = groups
         .into_iter()
-        .map(|h| DiffEntry {
-            path: h.path,
-            diff: h.diff,
-            source: format!("{:?}", h.source).to_lowercase(),
+        .flat_map(|(root, hunks)| {
+            let repo = multi.then(|| repo_display_name(&root).to_string());
+            hunks.into_iter().map(move |h| DiffEntry {
+                path: h.path,
+                diff: h.diff,
+                source: format!("{:?}", h.source).to_lowercase(),
+                repo: repo.clone(),
+            })
         })
         .collect();
 
@@ -473,11 +484,9 @@ async fn get_run_commits(
         .collect();
 
     let repo_path = run.repo_root.as_deref().unwrap_or(&run.project_path);
-    let commits = if gurgeh_reader::is_jj_available(repo_path) {
-        gurgeh_reader::per_commit_diffs(repo_path, &all_changes).unwrap_or_default()
-    } else {
-        vec![]
-    };
+    // Multi-root aware (ITW-63): per-commit diffs resolve against each
+    // commit's own repo, tagged for the client.
+    let commits = gurgeh_reader::per_commit_diffs_multi_root(repo_path, &all_changes);
 
     let result: Vec<serde_json::Value> = commits
         .into_iter()
@@ -501,6 +510,8 @@ async fn get_run_commits(
                 "lines_added": c.lines_added,
                 "lines_removed": c.lines_removed,
                 "hunks": hunks,
+                "repo": c.repo_root.as_deref().map(repo_display_name),
+                "repo_root": c.repo_root,
             })
         })
         .collect();
@@ -825,6 +836,15 @@ async fn get_prompt_conversation(
                 lines_removed: snapshot.lines_removed,
                 timestamp: snapshot.timestamp.to_rfc3339(),
                 task_name,
+                repo: (prompt.repo_roots.len() > 1)
+                    .then(|| {
+                        snapshot
+                            .repo_root
+                            .as_deref()
+                            .or(prompt.repo_root.as_deref())
+                            .map(|r| repo_display_name(r).to_string())
+                    })
+                    .flatten(),
             },
         ));
     }

@@ -226,11 +226,15 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Commands::Demo { port, no_open } => cmd_demo(port, no_open),
         Commands::Review { port, all, no_open } => cmd_review(port, all, no_open),
         Commands::MrUpdate { status, retry } => {
-            eprintln!("note: `gurgeh mr-update` is now `gurgeh pr` (alias: `gurgeh mr`); the old name keeps working for now.");
+            eprintln!(
+                "note: `gurgeh mr-update` is now `gurgeh pr` (alias: `gurgeh mr`); the old name keeps working for now."
+            );
             cmd_mr_update(status, retry)
         }
         Commands::MrInit => {
-            eprintln!("note: `gurgeh mr-init` is now `gurgeh pr --init`; the old name keeps working for now.");
+            eprintln!(
+                "note: `gurgeh mr-init` is now `gurgeh pr --init`; the old name keeps working for now."
+            );
             cmd_mr_init()
         }
         // Observational hook path: always exits 0, never reaches the
@@ -848,6 +852,9 @@ fn cmd_show(id_str: &str) -> Result<(), Box<dyn std::error::Error>> {
         println!("Message: {}", prompt.user_message);
         println!("Type: {:?}", prompt.prompt_type);
         println!("Project: {}", prompt.project_path);
+        if let Some(line) = format_repos_line(&prompt.repo_roots) {
+            println!("{line}");
+        }
         println!(
             "Time: {} → {}",
             prompt.started_at.format("%Y-%m-%d %H:%M:%S"),
@@ -996,6 +1003,34 @@ fn cmd_show(id_str: &str) -> Result<(), Box<dyn std::error::Error>> {
     std::process::exit(1);
 }
 
+use gurgeh_reader::repo_display_name;
+
+/// Render per-repo diff groups (ITW-63). One root → exactly the legacy
+/// output; several → a `═ <repo> ═` section per repo, in sorted root order.
+fn render_diff_groups(groups: &[(String, Vec<gurgeh_schema::DiffHunk>)]) -> String {
+    let mut out = String::new();
+    let multi = groups.len() > 1;
+    for (root, hunks) in groups {
+        if multi {
+            out.push_str(&format!("════ {} ════\n", repo_display_name(root)));
+        }
+        for hunk in hunks {
+            out.push_str(&format!("--- {}\n{}\n", hunk.path, hunk.diff));
+        }
+    }
+    out
+}
+
+/// "Repos: a, b" for multi-repo prompts; None when there's nothing worth
+/// saying (zero or one root — the single-repo case stays visually unchanged).
+fn format_repos_line(repo_roots: &[String]) -> Option<String> {
+    if repo_roots.len() < 2 {
+        return None;
+    }
+    let names: Vec<&str> = repo_roots.iter().map(|r| repo_display_name(r)).collect();
+    Some(format!("Repos: {}", names.join(", ")))
+}
+
 fn cmd_diff(id_str: &str) -> Result<(), Box<dyn std::error::Error>> {
     let store = open_store()?;
     let (id, kind) = resolve_id(&store, id_str)?;
@@ -1007,15 +1042,14 @@ fn cmd_diff(id_str: &str) -> Result<(), Box<dyn std::error::Error>> {
             .ok_or_else(|| format!("Prompt vanished during lookup: {id}"))?;
         let repo_path = prompt.repo_root.as_deref().unwrap_or(&prompt.project_path);
 
-        if gurgeh_reader::is_jj_available(repo_path) && !prompt.jj_snapshots.is_empty() {
-            let diff = gurgeh_reader::aggregate_run_diff(repo_path, &prompt.jj_snapshots)?;
-            if diff.is_empty() {
+        if !prompt.jj_snapshots.is_empty() {
+            // Multi-root aware (ITW-63): snapshots aggregate per repo; roots
+            // without jj degrade individually, not all-or-nothing.
+            let groups = gurgeh_reader::aggregate_multi_root_diff(repo_path, &prompt.jj_snapshots);
+            if groups.is_empty() {
                 println!("No jj diff available for this prompt's time range.");
             } else {
-                for hunk in &diff {
-                    println!("--- {}", hunk.path);
-                    println!("{}", hunk.diff);
-                }
+                print!("{}", render_diff_groups(&groups));
             }
         } else {
             println!("No jj snapshots for this prompt — showing file summary instead:\n");
@@ -1040,26 +1074,22 @@ fn cmd_diff(id_str: &str) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(run) = store.get_run(id)? {
         let repo_path = run.repo_root.as_deref().unwrap_or(&run.project_path);
 
-        if gurgeh_reader::is_jj_available(repo_path) {
-            // Collect jj changes from all sessions in this run
-            let sessions = store.get_run_sessions(run.id)?;
-            let all_changes: Vec<gurgeh_schema::JjChange> = sessions
-                .iter()
-                .flat_map(|s| s.jj_changes.iter().cloned())
-                .collect();
+        // Collect jj changes from all sessions in this run
+        let sessions = store.get_run_sessions(run.id)?;
+        let all_changes: Vec<gurgeh_schema::JjChange> = sessions
+            .iter()
+            .flat_map(|s| s.jj_changes.iter().cloned())
+            .collect();
 
-            let diff = gurgeh_reader::aggregate_run_diff(repo_path, &all_changes)?;
-            if diff.is_empty() {
+        if !all_changes.is_empty() {
+            let groups = gurgeh_reader::aggregate_multi_root_diff(repo_path, &all_changes);
+            if groups.is_empty() {
                 println!("No jj diff available for this run's time range.");
             } else {
-                for hunk in &diff {
-                    println!("--- {}", hunk.path);
-                    println!("{}", hunk.diff);
-                }
+                print!("{}", render_diff_groups(&groups));
             }
         } else {
-            println!("jj not available — cannot show aggregate diff.");
-            println!("Showing file summary instead:\n");
+            println!("No jj snapshots for this run — showing file summary instead:\n");
             for f in &run.files_changed {
                 println!(
                     "  {:?} {} +{} -{}",
@@ -1436,6 +1466,58 @@ fn format_run_outcome(outcome: &gurgeh_schema::RunOutcome) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── multi-repo diff rendering (ITW-63) ──────────────────────────
+
+    fn hunk(path: &str) -> gurgeh_schema::DiffHunk {
+        gurgeh_schema::DiffHunk {
+            path: path.to_string(),
+            diff: format!("diff --git a/{path} b/{path}\n+x\n"),
+            source: gurgeh_schema::DiffSource::Jj,
+        }
+    }
+
+    #[test]
+    fn render_diff_groups_single_root_has_no_section_chrome() {
+        let groups = vec![("/ws/repo-a".to_string(), vec![hunk("src/lib.rs")])];
+        let out = render_diff_groups(&groups);
+        assert!(
+            out.contains("--- src/lib.rs"),
+            "legacy per-hunk header kept"
+        );
+        assert!(
+            !out.contains("repo-a"),
+            "single-root prompts render exactly as today: {out}"
+        );
+    }
+
+    #[test]
+    fn render_diff_groups_multi_root_sections_by_repo_name() {
+        let groups = vec![
+            ("/ws/repo-a".to_string(), vec![hunk("src/lib.rs")]),
+            ("/ws/repo-b".to_string(), vec![hunk("README.md")]),
+        ];
+        let out = render_diff_groups(&groups);
+        let a_pos = out.find("═ repo-a ═").expect("repo-a section header");
+        let b_pos = out.find("═ repo-b ═").expect("repo-b section header");
+        assert!(a_pos < b_pos, "sections in sorted root order");
+        assert!(out.find("--- src/lib.rs").unwrap() > a_pos);
+        assert!(out.find("--- README.md").unwrap() > b_pos);
+        assert!(
+            !out.contains("/ws/repo-a"),
+            "repo shown by name, not full path noise: {out}"
+        );
+    }
+
+    #[test]
+    fn format_repos_line_only_appears_for_multi_repo_prompts() {
+        assert_eq!(format_repos_line(&[]), None);
+        assert_eq!(format_repos_line(&["/ws/solo".to_string()]), None);
+        assert_eq!(
+            format_repos_line(&["/ws/repo-a".to_string(), "/ws/repo-b".to_string()]),
+            Some("Repos: repo-a, repo-b".to_string())
+        );
+    }
 
     /// Decision #21: one broken project must not abort the others.
     #[cfg(unix)]

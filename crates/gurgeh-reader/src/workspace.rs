@@ -50,6 +50,15 @@ pub fn discover_repo_roots(cwd: &str, files: &[String]) -> Vec<String> {
     roots
 }
 
+/// Repo shown by directory name, not full path noise (dashboards, CLI
+/// sections, error messages).
+pub fn repo_display_name(root: &str) -> &str {
+    Path::new(root)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(root)
+}
+
 /// Nearest ancestor of `dir` (including `dir` itself) containing `.jj` or
 /// `.git`. Lexical walk — no canonicalization, so the returned root keeps the
 /// same path form the session recorded.

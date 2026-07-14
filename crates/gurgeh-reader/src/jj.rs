@@ -118,6 +118,15 @@ pub fn extract_session_changes(
     Ok(changes)
 }
 
+/// Parse a jj template timestamp. jj emits "2026-07-14 11:04:22.000 +02:00";
+/// RFC3339 is accepted too, defensively. `None` = unparseable.
+fn parse_jj_timestamp(s: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(s)
+        .ok()
+        .or_else(|| chrono::DateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.3f %z").ok())
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
 /// Parse a single line from jj log output.
 fn parse_jj_log_line(line: &str, repo_path: &str) -> Result<Option<JjChange>> {
     let parts: Vec<&str> = line.splitn(4, '\t').collect();
@@ -128,9 +137,7 @@ fn parse_jj_log_line(line: &str, repo_path: &str) -> Result<Option<JjChange>> {
     let change_id = parts[0].to_string();
     let commit_id = parts[1].to_string();
     let description = parts[2].to_string();
-    let timestamp = parts[3]
-        .parse::<DateTime<Utc>>()
-        .unwrap_or_else(|_| Utc::now());
+    let timestamp = parse_jj_timestamp(parts[3]).unwrap_or_else(Utc::now);
 
     // Get diff for this change
     let (files, lines_added, lines_removed) = extract_change_diff(repo_path, &change_id)?;
@@ -186,23 +193,76 @@ pub fn aggregate_run_diff(repo_path: &str, all_changes: &[JjChange]) -> Result<V
         return Ok(Vec::new());
     }
 
-    // Sort changes by timestamp
-    let mut sorted: Vec<&JjChange> = all_changes.iter().collect();
-    sorted.sort_by_key(|c| c.timestamp);
-
-    let first_change = &sorted[0].change_id;
-    let last_change = &sorted[sorted.len() - 1].change_id;
-
-    // Get the parent of the first change for the "from" point
-    // In jj, the parent operator is `-`, not `~`
-    let from_rev = format!("{}-", first_change);
+    // Range by topology, not timestamps: jj/git timestamps are second-
+    // precision, so same-second commits tie and a timestamp sort can pick an
+    // inverted (empty) range. roots()/heads() of the change set are exact.
+    // In jj, the parent operator is `-`, not `~`.
+    let set = all_changes
+        .iter()
+        .map(|c| c.change_id.as_str())
+        .collect::<Vec<_>>()
+        .join("|");
+    let from_rev = format!("roots({set})-");
+    let to_rev = format!("heads({set})");
 
     let output = run_jj_command(
         repo_path,
-        &["diff", "--from", &from_rev, "--to", last_change, "--git"],
+        &["diff", "--from", &from_rev, "--to", &to_rev, "--git"],
     )?;
 
     parse_git_diff_into_hunks(&output)
+}
+
+/// Group changes by the repo they came from (multi-repo workspace sessions,
+/// ITW-63): tagged changes bucket under their `repo_root`, legacy/untagged
+/// ones under `fallback_root` (the prompt/run `repo_root`). Groups are sorted
+/// by root for stable section ordering; order within a group is preserved.
+pub fn group_changes_by_root(
+    fallback_root: &str,
+    changes: &[JjChange],
+) -> Vec<(String, Vec<JjChange>)> {
+    let mut map: std::collections::BTreeMap<String, Vec<JjChange>> =
+        std::collections::BTreeMap::new();
+    for change in changes {
+        let root = change
+            .repo_root
+            .clone()
+            .unwrap_or_else(|| fallback_root.to_string());
+        map.entry(root).or_default().push(change.clone());
+    }
+    map.into_iter().collect()
+}
+
+/// Multi-root aggregate diff: one `aggregate_run_diff` per repo group. Roots
+/// without jj (or with nothing to show) are skipped — degradation stays
+/// per-root, never all-or-nothing.
+pub fn aggregate_multi_root_diff(
+    fallback_root: &str,
+    changes: &[JjChange],
+) -> Vec<(String, Vec<DiffHunk>)> {
+    group_changes_by_root(fallback_root, changes)
+        .into_iter()
+        .filter_map(|(root, group)| match aggregate_run_diff(&root, &group) {
+            Ok(hunks) if !hunks.is_empty() => Some((root, hunks)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Multi-root per-commit diffs: one `per_commit_diffs` per repo group, each
+/// commit tagged with its root, merged back into one timestamp-sorted list.
+pub fn per_commit_diffs_multi_root(fallback_root: &str, changes: &[JjChange]) -> Vec<CommitDiff> {
+    let mut commits: Vec<CommitDiff> = Vec::new();
+    for (root, group) in group_changes_by_root(fallback_root, changes) {
+        if let Ok(mut root_commits) = per_commit_diffs(&root, &group) {
+            for commit in &mut root_commits {
+                commit.repo_root = Some(root.clone());
+            }
+            commits.extend(root_commits);
+        }
+    }
+    commits.sort_by_key(|c| c.timestamp);
+    commits
 }
 
 /// Compute per-commit diffs for a set of jj changes.
@@ -230,6 +290,7 @@ pub fn per_commit_diffs(repo_path: &str, all_changes: &[JjChange]) -> Result<Vec
             lines_added: change.lines_added,
             lines_removed: change.lines_removed,
             hunks,
+            repo_root: None,
         });
     }
 
@@ -247,6 +308,9 @@ pub struct CommitDiff {
     pub lines_added: u32,
     pub lines_removed: u32,
     pub hunks: Vec<DiffHunk>,
+    /// Repo this commit belongs to (multi-repo workspace sessions, ITW-63).
+    /// `None` = single-root capture via [`per_commit_diffs`].
+    pub repo_root: Option<String>,
 }
 
 /// Parse a git-format diff into DiffHunk structs.
@@ -831,6 +895,122 @@ new file mode 100644
             2,
             "both roots recorded even when one lacks jj"
         );
+    }
+
+    fn mk_change(change_id: &str, root: Option<&str>, seconds: i64) -> JjChange {
+        JjChange {
+            change_id: change_id.to_string(),
+            commit_id: format!("{change_id}-commit"),
+            description: "x".to_string(),
+            timestamp: Utc::now() + chrono::Duration::seconds(seconds),
+            files: vec![],
+            lines_added: 0,
+            lines_removed: 0,
+            attributed_session_id: None,
+            task_id: None,
+            repo_root: root.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn group_changes_by_root_buckets_tagged_and_falls_back_untagged() {
+        // Legacy (untagged) changes belong to the fallback root; tagged ones
+        // to their own repo. Groups come back sorted by root for stable
+        // section ordering.
+        let changes = vec![
+            mk_change("c1", Some("/ws/repo-b"), 0),
+            mk_change("c2", None, 1),
+            mk_change("c3", Some("/ws/repo-a"), 2),
+            mk_change("c4", Some("/ws/repo-b"), 3),
+        ];
+        let groups = group_changes_by_root("/legacy", &changes);
+        let roots: Vec<&str> = groups.iter().map(|(r, _)| r.as_str()).collect();
+        assert_eq!(roots, vec!["/legacy", "/ws/repo-a", "/ws/repo-b"]);
+        let b = &groups[2].1;
+        let b_ids: Vec<&str> = b.iter().map(|c| c.change_id.as_str()).collect();
+        assert_eq!(b_ids, vec!["c1", "c4"], "order within a group preserved");
+        assert_eq!(groups[0].1[0].change_id, "c2", "untagged → fallback root");
+    }
+
+    #[test]
+    fn aggregate_multi_root_diff_returns_hunks_per_repo() {
+        // End-to-end over a real workspace: capture tags the changes, then
+        // the multi-root aggregate produces one hunk set per repo, keyed by
+        // the root — the shape `gurgeh diff`/the dashboard section by.
+        if !jj_binary_present() {
+            eprintln!("skipping: jj binary not installed");
+            return;
+        }
+        let ws = tempfile::TempDir::new().unwrap();
+        let repo_a = ws.path().join("repo-a");
+        let repo_b = ws.path().join("repo-b");
+        init_jj_repo_with_commit(&repo_a, "a.txt");
+        init_jj_repo_with_commit(&repo_b, "b.txt");
+        let ws_path = ws.path().to_str().unwrap();
+        let mut session =
+            workspace_session(ws_path, &[&repo_a.join("a.txt"), &repo_b.join("b.txt")]);
+        merge_jj_into_sessions(std::slice::from_mut(&mut session), ws_path);
+
+        let groups = aggregate_multi_root_diff(ws_path, &session.jj_changes);
+
+        assert_eq!(groups.len(), 2, "one diff group per repo");
+        let by_root: std::collections::HashMap<&str, &Vec<DiffHunk>> =
+            groups.iter().map(|(r, h)| (r.as_str(), h)).collect();
+        let a_hunks = by_root[repo_a.to_str().unwrap()];
+        assert!(
+            a_hunks.iter().any(|h| h.path == "a.txt"),
+            "repo-a group diffs repo-a's file: {a_hunks:?}"
+        );
+        let b_hunks = by_root[repo_b.to_str().unwrap()];
+        assert!(
+            b_hunks.iter().any(|h| h.path == "b.txt"),
+            "repo-b group diffs repo-b's file: {b_hunks:?}"
+        );
+    }
+
+    #[test]
+    fn per_commit_diffs_multi_root_tags_and_sorts_across_repos() {
+        if !jj_binary_present() {
+            eprintln!("skipping: jj binary not installed");
+            return;
+        }
+        let ws = tempfile::TempDir::new().unwrap();
+        let repo_a = ws.path().join("repo-a");
+        let repo_b = ws.path().join("repo-b");
+        init_jj_repo_with_commit(&repo_a, "a.txt");
+        init_jj_repo_with_commit(&repo_b, "b.txt");
+        let ws_path = ws.path().to_str().unwrap();
+        let mut session =
+            workspace_session(ws_path, &[&repo_a.join("a.txt"), &repo_b.join("b.txt")]);
+        merge_jj_into_sessions(std::slice::from_mut(&mut session), ws_path);
+
+        let commits = per_commit_diffs_multi_root(ws_path, &session.jj_changes);
+
+        assert!(
+            commits.len() >= 2,
+            "commits from both repos present: {}",
+            commits.len()
+        );
+        let roots: std::collections::HashSet<Option<&str>> =
+            commits.iter().map(|c| c.repo_root.as_deref()).collect();
+        assert!(roots.contains(&repo_a.to_str()));
+        assert!(roots.contains(&repo_b.to_str()));
+        assert!(
+            commits.windows(2).all(|w| w[0].timestamp <= w[1].timestamp),
+            "merged commit list sorted by timestamp"
+        );
+    }
+
+    #[test]
+    fn parses_jj_log_timestamp_format() {
+        // jj templates emit "2026-07-14 11:04:22.000 +02:00" — not RFC3339.
+        // Parsing must not silently fall back to `now`, or timeline order and
+        // aggregate ranges go wrong.
+        let parsed = parse_jj_timestamp("2026-07-14 11:04:22.000 +02:00").expect("parses");
+        assert_eq!(parsed.to_rfc3339(), "2026-07-14T09:04:22+00:00");
+        // RFC3339 input still accepted (defensive: jj may change templates).
+        assert!(parse_jj_timestamp("2026-07-14T09:04:22Z").is_some());
+        assert!(parse_jj_timestamp("not a date").is_none());
     }
 
     #[test]

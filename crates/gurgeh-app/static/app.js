@@ -870,7 +870,13 @@
     const info = el('div', { className: 'snapshot-info' });
 
     const desc = snap.description || snap.task_name || 'snapshot';
-    info.appendChild(el('div', { className: 'snapshot-desc' }, desc));
+    const descEl = el('div', { className: 'snapshot-desc' }, desc);
+    // Multi-repo prompts (ITW-63): the server sets `repo` only when the
+    // prompt spans several repos, so single-repo timelines stay chip-free.
+    if (snap.repo) {
+      descEl.appendChild(el('span', { className: 'repo-chip' }, snap.repo));
+    }
+    info.appendChild(descEl);
 
     const statsLine = el('div', { className: 'snapshot-stats' });
     if (snap.files && snap.files.length > 0) {
@@ -964,6 +970,21 @@
         body.appendChild(el('div', { className: 'unexplained-file mono' }, f));
       });
       panel.appendChild(body);
+      sidebar.appendChild(panel);
+    }
+
+    // Repos panel — only for multi-repo workspace prompts (ITW-63).
+    const repoRoots = prompt.repo_roots || [];
+    if (repoRoots.length > 1) {
+      const panel = el('div', { className: 'sidebar-panel' });
+      panel.appendChild(el('div', { className: 'sidebar-title' },
+        el('span', null, `Repos (${repoRoots.length})`),
+      ));
+      const list = el('div', { className: 'repo-list' });
+      repoRoots.forEach((r) => {
+        list.appendChild(el('div', { className: 'repo-list-item mono' }, projectName(r)));
+      });
+      panel.appendChild(list);
       sidebar.appendChild(panel);
     }
 
