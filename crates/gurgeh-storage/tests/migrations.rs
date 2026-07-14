@@ -90,7 +90,10 @@ fn fresh_db_is_stamped_with_the_latest_schema_version() {
 
     assert_eq!(user_version(&path), 2, "fresh DB lands on the ladder's top");
     let tables = table_names(&path);
-    assert!(tables.contains(&"events".to_string()), "v2 adds events: {tables:?}");
+    assert!(
+        tables.contains(&"events".to_string()),
+        "v2 adds events: {tables:?}"
+    );
     assert!(
         tables.contains(&"log_heads".to_string()),
         "v2 adds log_heads: {tables:?}"

@@ -44,6 +44,9 @@ pub enum StorageError {
          upgrade gurgeh (a newer schema is never downgraded and never guessed at)"
     )]
     SchemaTooNew { found: u32, supported: u32 },
+
+    #[error("event refused before hashing: {0}")]
+    EventCanonicalization(String),
 }
 
 impl StorageError {

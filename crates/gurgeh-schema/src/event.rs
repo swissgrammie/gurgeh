@@ -124,8 +124,7 @@ impl EventRecord {
     /// RFC 8785 (JCS) canonical form of this record — the exact bytes the
     /// event id hashes. Rejects numbers JCS cannot represent exactly (§3).
     pub fn canonical_json(&self) -> Result<String, EventError> {
-        let value =
-            serde_json::to_value(self).map_err(|e| EventError::Serialize(e.to_string()))?;
+        let value = serde_json::to_value(self).map_err(|e| EventError::Serialize(e.to_string()))?;
         validate_numbers(&value, "$")?;
         serde_json_canonicalizer::to_string(&value)
             .map_err(|e| EventError::Serialize(e.to_string()))

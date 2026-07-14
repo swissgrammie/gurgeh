@@ -112,7 +112,10 @@ fn integer_beyond_2_pow_53_minus_1_is_rejected() {
     assert!(record.canonical_json().is_ok(), "2^53−1 itself is fine");
 
     record.body["big_counter"] = json!(-9_007_199_254_740_991i64);
-    assert!(record.canonical_json().is_ok(), "negative bound is symmetric");
+    assert!(
+        record.canonical_json().is_ok(),
+        "negative bound is symmetric"
+    );
 }
 
 // ── §2.2: attribution — observed vs inferred, sources named ─────────
@@ -190,10 +193,7 @@ fn merkle_scope_root_is_order_independent_and_content_bound() {
     );
     // New events joining the scope diverge the root — that divergence is how
     // consumers compute approval coverage.
-    assert_ne!(
-        merkle_scope_root(&["sha256:aaaa".to_string()]),
-        root_ab
-    );
+    assert_ne!(merkle_scope_root(&["sha256:aaaa".to_string()]), root_ab);
 }
 
 #[test]
@@ -258,10 +258,16 @@ fn redaction_runs_before_hashing_by_construction() {
     record.redactions = redactor.redact(&mut record.body);
     let redacted_id = record.event_id().unwrap();
 
-    assert_ne!(unredacted_id, redacted_id, "the id commits to the redacted form");
+    assert_ne!(
+        unredacted_id, redacted_id,
+        "the id commits to the redacted form"
+    );
     let canonical = record.canonical_json().unwrap();
     assert!(!canonical.contains(r#""command":"false""#), "secret gone");
-    assert!(canonical.contains("test:blank-command"), "marker in the hashed bytes");
+    assert!(
+        canonical.contains("test:blank-command"),
+        "marker in the hashed bytes"
+    );
     assert!(
         canonical.contains(r#""policy_version":"test-policy-v1""#),
         "SQ4: policy_version is marker-level: {canonical}"
