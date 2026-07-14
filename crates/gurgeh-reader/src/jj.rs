@@ -480,12 +480,19 @@ pub fn merge_jj_into_sessions(sessions: &mut [Session], repo_path: &str) -> JjSt
             .collect();
         let roots = crate::workspace::discover_repo_roots(repo_path, &files);
 
+        // Grace period past ended_at: uncommitted work only becomes a jj
+        // snapshot when ingest's own probe amends @ — always AFTER the turn
+        // ended (Stop-hook spawn latency). A strict window would miss every
+        // working-copy change of a hook-captured turn. 60s is far above hook
+        // latency while staying well under human turnaround between prompts.
+        let window_end = session.ended_at + chrono::Duration::seconds(60);
+
         let mut changes: Vec<JjChange> = Vec::new();
         for root in &roots {
             if !probe(root, &mut status_cache).is_available() {
                 continue;
             }
-            match extract_session_changes(root, session.started_at, session.ended_at) {
+            match extract_session_changes(root, session.started_at, window_end) {
                 Ok(mut root_changes) => {
                     for change in &mut root_changes {
                         change.repo_root = Some(root.clone());
@@ -853,6 +860,38 @@ new file mode 100644
         assert!(
             session.jj_changes.iter().all(|c| c.repo_root.is_some()),
             "multi-root capture never emits untagged changes"
+        );
+    }
+
+    #[test]
+    fn merge_catches_snapshots_landing_just_after_session_end() {
+        // The Stop-hook race: uncommitted work is snapshotted into @ when
+        // ingest's own jj probe runs — always AFTER the session's ended_at
+        // (hook spawn latency). A strict window misses every working-copy
+        // change of a hook-captured turn; the grace period closes it.
+        if !jj_binary_present() {
+            eprintln!("skipping: jj binary not installed");
+            return;
+        }
+        let ws = tempfile::TempDir::new().unwrap();
+        let repo = ws.path().join("repo-late");
+        // The commit's committer date is NOW…
+        init_jj_repo_with_commit(&repo, "late.txt");
+        let ws_path = ws.path().to_str().unwrap();
+        let mut session = workspace_session(ws_path, &[&repo.join("late.txt")]);
+        // …but the session ended 30 seconds AGO (hook fired, ingest is now).
+        session.started_at = Utc::now() - chrono::Duration::hours(1);
+        session.ended_at = Utc::now() - chrono::Duration::seconds(30);
+
+        merge_jj_into_sessions(std::slice::from_mut(&mut session), ws_path);
+
+        assert!(
+            session
+                .jj_changes
+                .iter()
+                .any(|c| c.repo_root.as_deref() == repo.to_str()),
+            "snapshot landing within the post-session grace window is captured; got {:?}",
+            session.jj_changes
         );
     }
 
