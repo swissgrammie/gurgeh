@@ -158,6 +158,11 @@ pub struct Session {
 
     pub project_path: String,
     pub repo_root: Option<String>,
+    /// All repo roots discovered from this session's changed files (multi-repo
+    /// workspace sessions, ITW-62). Sorted + deduped. Empty = legacy data or
+    /// nothing discovered (fall back to `repo_root`).
+    #[serde(default)]
+    pub repo_roots: Vec<String>,
     pub branch: Option<String>,
 
     pub started_at: DateTime<Utc>,
@@ -221,6 +226,7 @@ impl Session {
             slug: None,
             project_path,
             repo_root: None,
+            repo_roots: vec![],
             branch: None,
             started_at: now,
             ended_at: now,
@@ -367,6 +373,11 @@ pub struct JjChange {
     /// Which task this snapshot belongs to. None if not yet assigned.
     #[serde(default)]
     pub task_id: Option<String>,
+    /// Repo root this change was extracted from (multi-repo workspace
+    /// sessions, ITW-62). `None` = legacy data or single-root capture;
+    /// readers fall back to the owning session/prompt `repo_root`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_root: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -443,6 +454,11 @@ pub struct Prompt {
 
     pub project_path: String,
     pub repo_root: Option<String>,
+    /// Union of member sessions' discovered repo roots (multi-repo workspace
+    /// sessions, ITW-62). Sorted + deduped. Empty = legacy data or nothing
+    /// discovered (fall back to `repo_root`).
+    #[serde(default)]
+    pub repo_roots: Vec<String>,
     pub branch: Option<String>,
 
     pub started_at: DateTime<Utc>,
@@ -473,6 +489,7 @@ impl Prompt {
             prompt_type: PromptType::Interactive,
             project_path,
             repo_root: None,
+            repo_roots: vec![],
             branch: None,
             started_at: now,
             ended_at: now,
@@ -1378,6 +1395,7 @@ mod tests {
             lines_removed: 20,
             attributed_session_id: None,
             task_id: None,
+            repo_root: None,
         };
         let json = serde_json::to_value(&change).unwrap();
         assert_eq!(json["description"], "impl: src/reader/jsonl.rs");
@@ -1777,6 +1795,63 @@ mod tests {
         };
         let json = serde_json::to_value(&f).unwrap();
         assert!(json["rationale"].is_null());
+    }
+
+    // ── multi-repo workspace sessions (ITW-62): additive schema fields ──
+
+    #[test]
+    fn legacy_jj_change_without_repo_root_deserializes_as_none() {
+        // Stored data predating multi-root capture has no repo_root key; it
+        // must load unchanged (None = "the owning session's repo_root").
+        let json = r#"{
+            "change_id": "abc",
+            "commit_id": "def",
+            "description": "x",
+            "timestamp": "2026-03-15T10:00:00Z",
+            "files": ["src/lib.rs"],
+            "lines_added": 1,
+            "lines_removed": 0,
+            "attributed_session_id": null
+        }"#;
+        let c: JjChange = serde_json::from_str(json).expect("legacy JjChange loads");
+        assert_eq!(c.repo_root, None);
+    }
+
+    #[test]
+    fn jj_change_repo_root_roundtrips() {
+        let mut c: JjChange = serde_json::from_str(
+            r#"{
+            "change_id": "abc",
+            "commit_id": "def",
+            "description": "x",
+            "timestamp": "2026-03-15T10:00:00Z",
+            "files": [],
+            "lines_added": 0,
+            "lines_removed": 0,
+            "attributed_session_id": null
+        }"#,
+        )
+        .unwrap();
+        c.repo_root = Some("/ws/repo-a".to_string());
+        let json = serde_json::to_string(&c).unwrap();
+        let back: JjChange = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.repo_root.as_deref(), Some("/ws/repo-a"));
+    }
+
+    #[test]
+    fn legacy_session_and_prompt_without_repo_roots_deserialize_empty() {
+        // Additive multi-root field: absent key → empty vec, no migration.
+        let session = Session::new("s".to_string(), "/ws".to_string());
+        let mut v = serde_json::to_value(&session).unwrap();
+        v.as_object_mut().unwrap().remove("repo_roots");
+        let back: Session = serde_json::from_value(v).expect("legacy Session loads");
+        assert!(back.repo_roots.is_empty());
+
+        let prompt = Prompt::new("do it".to_string(), "/ws".to_string());
+        let mut v = serde_json::to_value(&prompt).unwrap();
+        v.as_object_mut().unwrap().remove("repo_roots");
+        let back: Prompt = serde_json::from_value(v).expect("legacy Prompt loads");
+        assert!(back.repo_roots.is_empty());
     }
 
     #[test]

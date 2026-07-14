@@ -83,8 +83,13 @@ pub fn extract_session_changes(
         return Ok(Vec::new());
     }
 
-    let start_str = start.to_rfc3339();
-    let end_str = end.to_rfc3339();
+    // jj's revset date parser rejects fractional seconds (chrono's default
+    // to_rfc3339 output ⇒ "Invalid date pattern" on every query — silently
+    // eaten by the graceful-degradation path). Truncate to whole seconds:
+    // floor the start, ceil the end so the window never narrows.
+    let start_str = start.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let end_str =
+        (end + chrono::Duration::seconds(1)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
 
     let revset = format!(
         "committer_date(after:\"{}\") & committer_date(before:\"{}\")",
@@ -140,6 +145,7 @@ fn parse_jj_log_line(line: &str, repo_path: &str) -> Result<Option<JjChange>> {
         lines_removed,
         attributed_session_id: None,
         task_id: None,
+        repo_root: None,
     }))
 }
 
@@ -381,29 +387,71 @@ fn fallback_attribution(
 // Merge with JSONL data
 // ─────────────────────────────────────────────────────────────
 
-/// Merge jj changes into sessions (by time range).
+/// Merge jj changes into sessions (by time range), multi-root aware
+/// (ITW-62): each session's repo roots are discovered from its changed
+/// files (plus the project cwd), the window query runs once per root, and
+/// every extracted change is tagged with the root it came from.
 ///
-/// Returns the [`JjStatus`] the probe found so callers can report the
-/// degradation instead of silently losing snapshot detail (the jj-less
-/// golden path). When jj is unavailable the merge is a no-op.
+/// Returns the aggregate [`JjStatus`] across all probed roots so callers can
+/// report the degradation instead of silently losing snapshot detail
+/// (`BinaryMissing` > `NotAJjRepo` > `Available` — any missing binary wins;
+/// any non-jj root still deserves the colocate nudge). When nothing is
+/// discovered the probe falls back to the project path, exactly the legacy
+/// single-root behavior.
 pub fn merge_jj_into_sessions(sessions: &mut [Session], repo_path: &str) -> JjStatus {
-    let status = jj_status(repo_path);
-    if !status.is_available() {
-        return status;
-    }
+    // Roots repeat across sessions of one project; probe each root once.
+    let mut status_cache: std::collections::HashMap<String, JjStatus> =
+        std::collections::HashMap::new();
+    let probe = |root: &str, cache: &mut std::collections::HashMap<String, JjStatus>| {
+        *cache
+            .entry(root.to_string())
+            .or_insert_with(|| jj_status(root))
+    };
 
     for session in sessions.iter_mut() {
-        match extract_session_changes(repo_path, session.started_at, session.ended_at) {
-            Ok(changes) => {
-                session.jj_changes = changes;
+        let files: Vec<String> = session
+            .files_changed
+            .iter()
+            .map(|f| f.path.clone())
+            .collect();
+        let roots = crate::workspace::discover_repo_roots(repo_path, &files);
+
+        let mut changes: Vec<JjChange> = Vec::new();
+        for root in &roots {
+            if !probe(root, &mut status_cache).is_available() {
+                continue;
             }
-            Err(_) => {
-                // Graceful degradation: leave jj_changes empty
+            match extract_session_changes(root, session.started_at, session.ended_at) {
+                Ok(mut root_changes) => {
+                    for change in &mut root_changes {
+                        change.repo_root = Some(root.clone());
+                    }
+                    changes.extend(root_changes);
+                }
+                Err(_) => {
+                    // Graceful degradation: this root contributes nothing.
+                }
             }
         }
+        changes.sort_by_key(|c| c.timestamp);
+        session.jj_changes = changes;
+        session.repo_roots = roots;
     }
 
-    status
+    if status_cache.is_empty() {
+        // No repo found near the cwd or any changed file (or no sessions):
+        // probe the project path so the degradation is named the same way it
+        // always was for a repo-less project.
+        return jj_status(repo_path);
+    }
+    let statuses: Vec<JjStatus> = status_cache.into_values().collect();
+    if statuses.contains(&JjStatus::BinaryMissing) {
+        JjStatus::BinaryMissing
+    } else if statuses.contains(&JjStatus::NotAJjRepo) {
+        JjStatus::NotAJjRepo
+    } else {
+        JjStatus::Available
+    }
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -492,6 +540,7 @@ new file mode 100644
             lines_removed: 5,
             attributed_session_id: None,
             task_id: None,
+            repo_root: None,
         }];
 
         attribute_team_changes(&mut changes, &team_info, &[]);
@@ -537,6 +586,7 @@ new file mode 100644
             lines_removed: 3,
             attributed_session_id: None,
             task_id: None,
+            repo_root: None,
         }];
 
         attribute_team_changes(&mut changes, &team_info, &[]);
@@ -570,6 +620,7 @@ new file mode 100644
             lines_removed: 1,
             attributed_session_id: None,
             task_id: None,
+            repo_root: None,
         }];
 
         attribute_team_changes(&mut changes, &team_info, &[]);
@@ -639,6 +690,149 @@ new file mode 100644
         assert_ne!(status, JjStatus::Available);
     }
 
+    // ── multi-repo workspace sessions (ITW-62) ───────────────────────
+
+    /// `jj git init` + one committed file, identity supplied via env so the
+    /// test never depends on the machine's jj config.
+    fn init_jj_repo_with_commit(root: &std::path::Path, filename: &str) {
+        std::fs::create_dir_all(root).unwrap();
+        let jj = |args: &[&str]| {
+            let out = Command::new("jj")
+                .args(args)
+                .env("JJ_USER", "test")
+                .env("JJ_EMAIL", "test@example.com")
+                .current_dir(root)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "jj {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        jj(&["git", "init"]);
+        std::fs::write(root.join(filename), "workspace test content\n").unwrap();
+        jj(&["commit", "-m", &format!("edit {filename}")]);
+    }
+
+    fn jj_binary_present() -> bool {
+        Command::new("jj")
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+
+    fn workspace_session(project_path: &str, touched: &[&std::path::Path]) -> Session {
+        let mut session = Session::new("ws-session".to_string(), project_path.to_string());
+        session.started_at = Utc::now() - chrono::Duration::hours(1);
+        session.ended_at = Utc::now() + chrono::Duration::hours(1);
+        session.files_changed = touched
+            .iter()
+            .map(|p| gurgeh_schema::FileChange {
+                path: p.to_str().unwrap().to_string(),
+                change_type: gurgeh_schema::ChangeType::Modified,
+                previous_path: None,
+                lines_added: 1,
+                lines_removed: 0,
+                discussed_in_conversation: None,
+            })
+            .collect();
+        session
+    }
+
+    #[test]
+    fn merge_tags_changes_with_their_repo_roots_across_a_workspace() {
+        // The heirloomx shape: session cwd is a plain workspace directory,
+        // Write/Edit changes land in two jj-colocated clones inside it. The
+        // merge must find BOTH repos' commits and tag each change with the
+        // repo it came from.
+        if !jj_binary_present() {
+            eprintln!("skipping: jj binary not installed");
+            return;
+        }
+        let ws = tempfile::TempDir::new().unwrap();
+        let repo_a = ws.path().join("repo-a");
+        let repo_b = ws.path().join("repo-b");
+        init_jj_repo_with_commit(&repo_a, "a.txt");
+        init_jj_repo_with_commit(&repo_b, "b.txt");
+
+        let ws_path = ws.path().to_str().unwrap();
+        let mut session =
+            workspace_session(ws_path, &[&repo_a.join("a.txt"), &repo_b.join("b.txt")]);
+
+        let status = merge_jj_into_sessions(std::slice::from_mut(&mut session), ws_path);
+
+        assert_eq!(status, JjStatus::Available, "all touched roots have jj");
+        assert_eq!(
+            session.repo_roots,
+            vec![
+                repo_a.to_str().unwrap().to_string(),
+                repo_b.to_str().unwrap().to_string()
+            ],
+            "both roots discovered, sorted"
+        );
+        let roots_seen: std::collections::HashSet<Option<&str>> = session
+            .jj_changes
+            .iter()
+            .map(|c| c.repo_root.as_deref())
+            .collect();
+        assert!(
+            roots_seen.contains(&repo_a.to_str()),
+            "changes from repo-a tagged with its root; got {roots_seen:?}"
+        );
+        assert!(
+            roots_seen.contains(&repo_b.to_str()),
+            "changes from repo-b tagged with its root; got {roots_seen:?}"
+        );
+        assert!(
+            session.jj_changes.iter().all(|c| c.repo_root.is_some()),
+            "multi-root capture never emits untagged changes"
+        );
+    }
+
+    #[test]
+    fn merge_reports_colocation_gap_while_capturing_available_roots() {
+        // One clone is jj-colocated, the other is git-only: the jj repo's
+        // changes are still captured, and the returned status names the gap
+        // (NotAJjRepo) so the colocate nudge fires.
+        if !jj_binary_present() {
+            eprintln!("skipping: jj binary not installed");
+            return;
+        }
+        let ws = tempfile::TempDir::new().unwrap();
+        let repo_a = ws.path().join("colocated");
+        init_jj_repo_with_commit(&repo_a, "a.txt");
+        let repo_b = ws.path().join("git-only");
+        std::fs::create_dir_all(repo_b.join(".git")).unwrap();
+        std::fs::write(repo_b.join("b.txt"), "x\n").unwrap();
+
+        let ws_path = ws.path().to_str().unwrap();
+        let mut session =
+            workspace_session(ws_path, &[&repo_a.join("a.txt"), &repo_b.join("b.txt")]);
+
+        let status = merge_jj_into_sessions(std::slice::from_mut(&mut session), ws_path);
+
+        assert_eq!(
+            status,
+            JjStatus::NotAJjRepo,
+            "a git-only root is an honest colocation gap"
+        );
+        assert!(
+            session
+                .jj_changes
+                .iter()
+                .any(|c| c.repo_root.as_deref() == repo_a.to_str()),
+            "the colocated repo's changes are captured despite the gap"
+        );
+        assert_eq!(
+            session.repo_roots.len(),
+            2,
+            "both roots recorded even when one lacks jj"
+        );
+    }
+
     #[test]
     fn test_extract_changes_no_jj() {
         // Should return empty vec, not error
@@ -679,6 +873,7 @@ new file mode 100644
             lines_removed: 3,
             attributed_session_id: None,
             task_id: None,
+            repo_root: None,
         };
 
         let result = fallback_attribution(&change, &[], &team_info);

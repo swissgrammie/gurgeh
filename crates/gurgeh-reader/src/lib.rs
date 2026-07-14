@@ -13,6 +13,7 @@ pub mod redaction;
 pub mod runs;
 pub mod scope;
 pub mod tasks;
+pub mod workspace;
 
 // Re-exports for convenience
 pub use error::{ReaderError, Result};

@@ -231,6 +231,17 @@ fn populate_prompt(prompt: &mut Prompt, session_ids: &[Uuid], sessions: &[&Sessi
         prompt.jj_snapshots.extend(s.jj_changes.clone());
     }
 
+    // Union of member sessions' discovered repo roots (multi-repo workspace
+    // sessions, ITW-62): sorted + deduped, so the prompt knows every repo it
+    // touched.
+    let mut repo_roots: Vec<String> = sessions
+        .iter()
+        .flat_map(|s| s.repo_roots.iter().cloned())
+        .collect();
+    repo_roots.sort();
+    repo_roots.dedup();
+    prompt.repo_roots = repo_roots;
+
     // Extract tasks from the first session's conversation
     if let Some(first_session) = sessions.first() {
         let mut tasks = extract_tasks(&first_session.conversation, prompt.id);
@@ -429,6 +440,32 @@ mod tests {
             discussed_in_conversation: Some(true),
         });
         s
+    }
+
+    #[test]
+    fn prompt_repo_roots_is_the_union_of_member_sessions_roots() {
+        // Multi-repo workspace sessions (ITW-62): a Ralph pair whose
+        // iterations touched different repos — the prompt carries the sorted,
+        // deduplicated union.
+        let base = Utc::now();
+        let mut s1 = make_ralph_session(base, "ralph loop: fix tests");
+        s1.repo_roots = vec!["/ws/repo-b".to_string(), "/ws/repo-a".to_string()];
+        let mut s2 = make_ralph_session(base + Duration::minutes(5), "ralph loop: fix tests");
+        s2.repo_roots = vec!["/ws/repo-b".to_string(), "/ws/repo-c".to_string()];
+
+        let mut sessions = vec![s1, s2];
+        let prompts = group_sessions_into_prompts(&mut sessions, "/ws");
+
+        assert_eq!(prompts.len(), 1, "one ralph prompt over both sessions");
+        assert_eq!(
+            prompts[0].repo_roots,
+            vec![
+                "/ws/repo-a".to_string(),
+                "/ws/repo-b".to_string(),
+                "/ws/repo-c".to_string()
+            ],
+            "sorted, deduplicated union across member sessions"
+        );
     }
 
     #[test]

@@ -397,6 +397,7 @@ mod tests {
             prompt_type: PromptType::Interactive,
             project_path: project_path.to_string(),
             repo_root: Some(project_path.to_string()),
+            repo_roots: vec![],
             branch: None,
             started_at,
             ended_at: started_at,
@@ -436,6 +437,7 @@ mod tests {
             lines_removed: 0,
             attributed_session_id: None,
             task_id: None,
+            repo_root: None,
         }
     }
 

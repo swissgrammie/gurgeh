@@ -808,6 +808,7 @@ mod tests {
             lines_removed: 0,
             attributed_session_id: None,
             task_id: task_id.map(|s| s.to_string()),
+            repo_root: None,
         }
     }
 
