@@ -271,7 +271,7 @@ fn occurred_at_regression_is_an_anomaly_note_never_an_error() {
 #[test]
 fn append_after_a_crashed_partial_line_recovers_and_chains_from_last_valid() {
     let h = harness();
-    h.store.append_events(&two_records()[..1].to_vec()).unwrap();
+    h.store.append_events(&two_records()[..1]).unwrap();
     let path = log_path(&h.store);
     // Simulate a crash mid-write: a partial line with no trailing newline.
     {
@@ -283,7 +283,7 @@ fn append_after_a_crashed_partial_line_recovers_and_chains_from_last_valid() {
         f.write_all(br#"{"event_id":"sha256:trunc"#).unwrap();
     }
 
-    let report = h.store.append_events(&two_records()[1..].to_vec()).unwrap();
+    let report = h.store.append_events(&two_records()[1..]).unwrap();
 
     assert_eq!(report.appended, 1);
     let log = read_log(&path);
@@ -311,7 +311,7 @@ fn append_repairs_index_rows_lost_to_a_crash_between_file_and_mirror() {
     // append self-heals the index from the file (the file is the source of
     // truth; the index is a rebuildable witness).
     let h = harness();
-    h.store.append_events(&two_records()[..1].to_vec()).unwrap();
+    h.store.append_events(&two_records()[..1]).unwrap();
     let session_uuid = session_ref().session_uuid;
     {
         let conn = rusqlite::Connection::open(h.store.layout().index_db_path()).unwrap();
@@ -328,7 +328,7 @@ fn append_repairs_index_rows_lost_to_a_crash_between_file_and_mirror() {
     }
     assert_eq!(index_head(&h.store), None);
 
-    h.store.append_events(&two_records()[1..].to_vec()).unwrap();
+    h.store.append_events(&two_records()[1..]).unwrap();
 
     let head = index_head(&h.store).expect("head restored");
     assert_eq!(head.0, 1, "head restored to the file's tail");
@@ -347,7 +347,7 @@ fn a_record_with_a_float_is_refused_not_silently_mangled() {
     let mut records = two_records();
     records[0].body["ratio"] = json!(0.5);
 
-    let err = h.store.append_events(&records).err().expect("must refuse");
+    let err = h.store.append_events(&records).expect_err("must refuse");
     assert!(err.to_string().contains("number"), "names the rule: {err}");
 
     assert!(

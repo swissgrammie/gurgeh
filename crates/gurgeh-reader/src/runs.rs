@@ -249,13 +249,9 @@ fn populate_run(run: &mut Run, session_ids: &[Uuid], sessions: &[&Session]) {
     // Aggregate file changes
     run.files_changed = compute_aggregate_files(sessions);
 
-    // Unexplained files
-    run.unexplained_files = run
-        .files_changed
-        .iter()
-        .filter(|f| f.discussed_in_conversation == Some(false))
-        .map(|f| f.path.clone())
-        .collect();
+    // Unexplained files: VCS-baseline when jj data exists, repo-scoped
+    // transcript heuristic otherwise (ITW-18).
+    run.unexplained_files = crate::unexplained::unexplained_files_for(sessions, &run.project_path);
 }
 
 fn compute_stats(sessions: &[&Session]) -> RunStats {
@@ -415,6 +411,50 @@ mod tests {
             discussed_in_conversation: Some(true),
         });
         s
+    }
+
+    #[test]
+    fn run_unexplained_is_scoped_to_the_repo_and_uses_vcs_baseline() {
+        // Runs share the prompt-level unexplained semantics (ITW-18):
+        // out-of-repo writes never flag, and when jj snapshots exist the
+        // VCS diff is the baseline — transcript-visible changes don't flag.
+        let mut s = make_simple_session(SessionOutcome::Success);
+        s.files_changed = vec![
+            FileChange {
+                path: "/project/src/a.rs".to_string(),
+                change_type: ChangeType::Modified,
+                previous_path: None,
+                lines_added: 1,
+                lines_removed: 0,
+                discussed_in_conversation: Some(false),
+            },
+            FileChange {
+                path: "/tmp/scratch.txt".to_string(),
+                change_type: ChangeType::Created,
+                previous_path: None,
+                lines_added: 1,
+                lines_removed: 0,
+                discussed_in_conversation: Some(false),
+            },
+        ];
+        s.jj_changes.push(gurgeh_schema::JjChange {
+            change_id: "zzzzzzzz".to_string(),
+            commit_id: "deadbeef".to_string(),
+            description: String::new(),
+            timestamp: Utc::now(),
+            files: vec!["src/a.rs".to_string(), "src/b.rs".to_string()],
+            lines_added: 1,
+            lines_removed: 0,
+            attributed_session_id: None,
+            task_id: None,
+            repo_root: Some("/project".to_string()),
+        });
+        let run = create_interactive_run(&s, "/project");
+        assert_eq!(
+            run.unexplained_files,
+            vec!["/project/src/b.rs".to_string()],
+            "run-level unexplained must be VCS-baseline and repo-scoped"
+        );
     }
 
     #[test]

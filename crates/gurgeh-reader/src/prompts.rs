@@ -266,13 +266,10 @@ fn populate_prompt(prompt: &mut Prompt, session_ids: &[Uuid], sessions: &[&Sessi
     // Aggregate file changes
     prompt.files_changed = compute_aggregate_files(sessions);
 
-    // Unexplained files
-    prompt.unexplained_files = prompt
-        .files_changed
-        .iter()
-        .filter(|f| f.discussed_in_conversation == Some(false))
-        .map(|f| f.path.clone())
-        .collect();
+    // Unexplained files: VCS-baseline when jj data exists, repo-scoped
+    // transcript heuristic otherwise (ITW-18).
+    prompt.unexplained_files =
+        crate::unexplained::unexplained_files_for(sessions, &prompt.project_path);
 }
 
 fn compute_stats(sessions: &[&Session], tasks: &[gurgeh_schema::Task]) -> PromptStats {
@@ -440,6 +437,93 @@ mod tests {
             discussed_in_conversation: Some(true),
         });
         s
+    }
+
+    fn fc(path: &str, discussed: Option<bool>) -> FileChange {
+        FileChange {
+            path: path.to_string(),
+            change_type: ChangeType::Modified,
+            previous_path: None,
+            lines_added: 1,
+            lines_removed: 0,
+            discussed_in_conversation: discussed,
+        }
+    }
+
+    fn jj_change(files: &[&str], repo_root: Option<&str>) -> gurgeh_schema::JjChange {
+        gurgeh_schema::JjChange {
+            change_id: "zzzzzzzz".to_string(),
+            commit_id: "deadbeef".to_string(),
+            description: String::new(),
+            timestamp: Utc::now(),
+            files: files.iter().map(|f| f.to_string()).collect(),
+            lines_added: 1,
+            lines_removed: 0,
+            attributed_session_id: None,
+            task_id: None,
+            repo_root: repo_root.map(|r| r.to_string()),
+        }
+    }
+
+    #[test]
+    fn unexplained_is_scoped_to_the_repo() {
+        // ITW-18 audit: 58% of real-session flags were writes OUTSIDE the
+        // repo (/tmp scratch, ~/.gstack state, memory dirs). A code-review
+        // flag must only fire for files the repo actually owns.
+        let mut s = make_simple_session(SessionOutcome::Success);
+        s.files_changed = vec![
+            fc("/project/src/a.rs", Some(false)),
+            fc("/tmp/scratch.txt", Some(false)),
+            fc("/Users/someone/.gstack/notes.md", Some(false)),
+        ];
+        let sessions = vec![&s];
+        let mut prompt = Prompt::new("msg".to_string(), "/project".to_string());
+        populate_prompt(&mut prompt, &[s.id], &sessions);
+        assert_eq!(
+            prompt.unexplained_files,
+            vec!["/project/src/a.rs".to_string()],
+            "out-of-repo writes must not raise the unexplained flag"
+        );
+    }
+
+    #[test]
+    fn vcs_baseline_flags_only_repo_changes_invisible_to_the_transcript() {
+        // The approved gate-#3 definition: unexplained = VCS-diff files minus
+        // transcript-visible changes. An Edit the reviewer can SEE in the
+        // transcript is explained by construction; a VCS change with no
+        // transcript trace is the headline story and must flag.
+        let mut s = make_simple_session(SessionOutcome::Success);
+        s.files_changed = vec![fc("/project/src/a.rs", Some(false))];
+        s.jj_changes
+            .push(jj_change(&["src/a.rs", "src/b.rs"], Some("/project")));
+        let sessions = vec![&s];
+        let mut prompt = Prompt::new("msg".to_string(), "/project".to_string());
+        populate_prompt(&mut prompt, &[s.id], &sessions);
+        assert_eq!(
+            prompt.unexplained_files,
+            vec!["/project/src/b.rs".to_string()],
+            "transcript-visible changes must not flag; VCS-only changes must"
+        );
+    }
+
+    #[test]
+    fn vcs_baseline_respects_prose_mentions() {
+        // A VCS-only change the conversation talked about is explained.
+        let mut s = make_simple_session(SessionOutcome::Success);
+        s.files_changed = vec![];
+        s.conversation[0].text = "I regenerated docs/notes.md as agreed".to_string();
+        s.jj_changes.push(jj_change(
+            &["docs/notes.md", "docs/other.md"],
+            Some("/project"),
+        ));
+        let sessions = vec![&s];
+        let mut prompt = Prompt::new("msg".to_string(), "/project".to_string());
+        populate_prompt(&mut prompt, &[s.id], &sessions);
+        assert_eq!(
+            prompt.unexplained_files,
+            vec!["/project/docs/other.md".to_string()],
+            "the prose-mentioned VCS change is explained; the unmentioned one flags"
+        );
     }
 
     #[test]

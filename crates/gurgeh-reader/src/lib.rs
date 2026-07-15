@@ -13,6 +13,7 @@ pub mod redaction;
 pub mod runs;
 pub mod scope;
 pub mod tasks;
+pub mod unexplained;
 pub mod workspace;
 
 // Re-exports for convenience
@@ -37,6 +38,8 @@ pub use scope::{
     resolve_upstream_baseline, upstream_ref_from_env, ScopeError, DEFAULT_UPSTREAM_REF,
     UPSTREAM_REF_ENV,
 };
+pub use unexplained::unexplained_files_for;
+
 pub use tasks::{
     correlate_snapshots_to_tasks, detect_task_file_overlaps, extract_tasks,
     order_tasks_chronologically, FileOverlap,

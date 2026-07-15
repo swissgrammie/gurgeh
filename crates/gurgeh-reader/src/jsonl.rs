@@ -631,6 +631,33 @@ fn extract_file_change(tool_name: &str, input: &Value, map: &mut HashMap<String,
     }
 }
 
+/// A whitespace-split bash token is only a plausible file path if it
+/// survives this filter. Real-session audit (ITW-18) showed the naive
+/// extraction flooding `files_changed` with unexpanded `$VAR`s, quoted
+/// operands, comparison tokens (`=60%`, `1MiB`), globs, and `/dev` sinks.
+/// Trailing command punctuation is stripped first: `> /tmp/x.log; echo`
+/// targets `/tmp/x.log`, not `x.log;`.
+fn sanitize_bash_path_token(tok: &str) -> Option<String> {
+    let t = tok.trim_end_matches([';', ',']);
+    if t.is_empty() || t.starts_with('-') {
+        return None;
+    }
+    if t.contains([
+        '$', '`', '"', '\'', '*', '?', '[', ']', '{', '}', '<', '>', '|', '&', '=', '(', ')',
+    ]) {
+        return None;
+    }
+    if t.starts_with("/dev/") {
+        return None;
+    }
+    // Path-shaped only: a bare word ("Available", "1MiB") is a shell operand,
+    // not a file the agent changed.
+    if !t.contains('/') && !t.contains('.') {
+        return None;
+    }
+    Some(t.to_string())
+}
+
 /// Extract file operations from bash commands (heuristic).
 /// Covers: rm, mv, cp, touch, sed -i, and output redirects (> / >>).
 fn extract_bash_file_ops(cmd: &str, map: &mut HashMap<String, FileChange>) {
@@ -640,8 +667,12 @@ fn extract_bash_file_ops(cmd: &str, map: &mut HashMap<String, FileChange>) {
     }
 
     let mut insert = |path: &str, change_type: ChangeType, previous: Option<String>| {
-        map.entry(path.to_string()).or_insert_with(|| FileChange {
-            path: path.to_string(),
+        let Some(path) = sanitize_bash_path_token(path) else {
+            return;
+        };
+        let previous = previous.and_then(|p| sanitize_bash_path_token(&p));
+        map.entry(path.clone()).or_insert_with(|| FileChange {
+            path,
             change_type,
             previous_path: previous,
             lines_added: 0,
@@ -997,6 +1028,18 @@ fn is_build_command(cmd: &str) -> bool {
 /// path-suffix aware: a fully-qualified mention of a *different* file with the
 /// same name does not count, and substrings inside longer tokens don't count.
 fn mark_discussed_files(session: &mut Session) {
+    let haystack = discussed_haystack(session);
+    for file_change in &mut session.files_changed {
+        file_change.discussed_in_conversation =
+            Some(text_mentions_path(&haystack, &file_change.path));
+    }
+}
+
+/// The text a reviewer can attribute changes to: conversation prose plus the
+/// explicit targets of NON-mutating tool calls (Read/Grep/...). A mutating
+/// call (Edit/Write/Bash) must never explain the very file it changed — that
+/// would make the unexplained-changes flag self-defeating.
+pub(crate) fn discussed_haystack(session: &Session) -> String {
     let mut haystack = String::new();
     for m in &session.conversation {
         haystack.push_str(&m.text);
@@ -1017,11 +1060,7 @@ fn mark_discussed_files(session: &mut Session) {
             }
         }
     }
-
-    for file_change in &mut session.files_changed {
-        file_change.discussed_in_conversation =
-            Some(text_mentions_path(&haystack, &file_change.path));
-    }
+    haystack
 }
 
 /// Path-suffix-aware mention check.
@@ -1031,7 +1070,7 @@ fn mark_discussed_files(session: &mut Session) {
 /// "reconfig.rsync" doesn't count), and (b) the token's path components are a
 /// mutual suffix of the target path's components (so "crates/x/src/lib.rs"
 /// doesn't explain "y/src/lib.rs", while a bare "lib.rs" explains either).
-fn text_mentions_path(text: &str, path: &str) -> bool {
+pub(crate) fn text_mentions_path(text: &str, path: &str) -> bool {
     let filename = Path::new(path)
         .file_name()
         .and_then(|f| f.to_str())
@@ -1796,6 +1835,42 @@ THIS IS NOT JSON
             "rm -rf targets must register as deletions"
         );
         assert_eq!(map["cache.db"].change_type, ChangeType::Deleted);
+    }
+
+    #[test]
+    fn test_bash_extraction_rejects_shell_garbage_tokens() {
+        // Every one of these is a real token the ITW-18 audit found flag-
+        // flooding real prompts: unexpanded variables, quoted operands,
+        // comparison tokens, /dev sinks, globs, and bare words are not files.
+        let mut map = HashMap::new();
+        extract_bash_file_ops(r#"gen-report > "$OUT_FILE""#, &mut map);
+        extract_bash_file_ops("run 2>&1 > $LOG", &mut map);
+        extract_bash_file_ops("cmd > /dev/null", &mut map);
+        extract_bash_file_ops("cmd > /dev/null; echo done", &mut map);
+        extract_bash_file_ops("ls > ni-*.png", &mut map);
+        extract_bash_file_ops("check --min >=60%", &mut map);
+        extract_bash_file_ops("filter --limit >1MiB", &mut map);
+        extract_bash_file_ops(r#"[ "$s" > Available ]"#, &mut map);
+        extract_bash_file_ops(r#"touch "$MARKER""#, &mut map);
+        extract_bash_file_ops("rm -f $TMPFILE", &mut map);
+        assert!(
+            map.is_empty(),
+            "shell-syntax tokens must not register as file changes, got: {:?}",
+            map.keys().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn test_bash_redirect_target_survives_trailing_semicolon() {
+        // `> /tmp/x.log; echo done` writes /tmp/x.log — the shell separator
+        // glued to the token must not corrupt the captured path.
+        let mut map = HashMap::new();
+        extract_bash_file_ops("cargo test > /tmp/out.txt; echo done", &mut map);
+        assert!(
+            map.contains_key("/tmp/out.txt"),
+            "trailing semicolon must be stripped from the redirect target, got: {:?}",
+            map.keys().collect::<Vec<_>>()
+        );
     }
 
     #[test]
