@@ -281,6 +281,16 @@ time; it's idempotent and picks up new clones.
 Note: `gurgeh commit`/`pr`/`review` are still single-repo — a multi-repo
 prompt refuses to commit and names the repos it touched instead.
 
+**Git worktrees.** Linked worktrees (`.git` as a file, the shape agent tools
+create for isolated conversations) are recognized as repo roots. A session
+that *enters* a worktree mid-conversation keeps its project identity and its
+capture hooks. A conversation *started inside* a fresh worktree gets its own
+project, and hooks fire only if the worktree contains `.claude/settings.json`
+(workspace-installed hook files are untracked, so a fresh checkout won't have
+them — `gurgeh ingest --all` recovers those sessions retroactively). Per-turn
+jj diffs need the worktree colocated: `jj git init --colocate` works inside a
+worktree too.
+
 ## What this iteration intentionally does NOT do
 
 These are bookmarked in `TODOS.md` (in the repo root) for future iterations:

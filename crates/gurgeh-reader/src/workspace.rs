@@ -81,7 +81,10 @@ fn enclosing_repo_root(
             found.clone_from(cached);
             break;
         }
-        if d.join(".jj").is_dir() || d.join(".git").is_dir() {
+        // `.git` may be a FILE (linked worktree / submodule checkout — the
+        // shape Claude Code's worktree isolation creates, ITW-68), so any
+        // existing `.git` counts. `.jj` is always a directory.
+        if d.join(".jj").is_dir() || d.join(".git").exists() {
             found = Some(d);
             break;
         }
@@ -187,6 +190,38 @@ mod tests {
         let files = vec![s(&repo.join("a.rs")), s(&repo.join("b.rs"))];
         let roots = discover_repo_roots(ws.path().to_str().unwrap(), &files);
         assert_eq!(roots, vec![s(&repo)]);
+    }
+
+    #[test]
+    fn git_file_worktree_is_discovered_as_a_repo_root() {
+        // A linked git worktree (or submodule checkout) has `.git` as a FILE
+        // pointing at the main repo — Claude Code's worktree isolation
+        // creates exactly this shape (ITW-68). It must count as a repo root.
+        let ws = TempDir::new().unwrap();
+        let wt = ws.path().join("feature-worktree");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(
+            wt.join(".git"),
+            "gitdir: /some/main/repo/.git/worktrees/feature-worktree\n",
+        )
+        .unwrap();
+        let files = vec![s(&wt.join("src").join("lib.rs"))];
+        let roots = discover_repo_roots(ws.path().to_str().unwrap(), &files);
+        assert_eq!(roots, vec![s(&wt)]);
+    }
+
+    #[test]
+    fn nested_git_file_worktree_shadows_enclosing_repo() {
+        // Worktree checked out INSIDE a real repo dir: nearest marker wins,
+        // same precedence rule as nested .git directories.
+        let ws = TempDir::new().unwrap();
+        let outer = mkrepo(ws.path(), "outer");
+        let wt = outer.join("wt");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: elsewhere\n").unwrap();
+        let files = vec![s(&wt.join("file.rs"))];
+        let roots = discover_repo_roots(ws.path().to_str().unwrap(), &files);
+        assert_eq!(roots, vec![s(&wt)], "worktree shadows the outer repo");
     }
 
     #[test]
