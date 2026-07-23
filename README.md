@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/swissgrammie/gurgeh/actions/workflows/ci.yml/badge.svg)](https://github.com/swissgrammie/gurgeh/actions/workflows/ci.yml)
 
-**The flight recorder for AI coding agents.** Gurgeh records what your agents actually did — turn by turn, observed not narrated — so you review it *before* the commit, before the push, before anyone else has to.
+**The per-turn record of what your AI coding agents actually did.** Gurgeh records your agents' work as it happens — observed, not narrated — so you review it *before* the commit, before the push, before anyone else has to.
 
 ![Gurgeh demo: a commit that looks fine, the agent's claim that 12 tests passed, and the observed exit code 1 that contradicts it](docs/assets/gurgeh-demo-45s.gif)
 
