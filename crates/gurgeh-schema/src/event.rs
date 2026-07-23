@@ -123,11 +123,14 @@ pub struct EventRecord {
 impl EventRecord {
     /// RFC 8785 (JCS) canonical form of this record — the exact bytes the
     /// event id hashes. Rejects numbers JCS cannot represent exactly (§3).
+    ///
+    /// Only `body` needs the number walk: every other record field is
+    /// strings, string timestamps, or number-free structs by construction —
+    /// so the record serializes straight into the canonicalizer without an
+    /// intermediate `Value` (this sits on the SQ5 inline-emission hot path).
     pub fn canonical_json(&self) -> Result<String, EventError> {
-        let value = serde_json::to_value(self).map_err(|e| EventError::Serialize(e.to_string()))?;
-        validate_numbers(&value, "$")?;
-        serde_json_canonicalizer::to_string(&value)
-            .map_err(|e| EventError::Serialize(e.to_string()))
+        validate_numbers(&self.body, "$.body")?;
+        serde_json_canonicalizer::to_string(self).map_err(|e| EventError::Serialize(e.to_string()))
     }
 
     /// Content address: `"sha256:" + hex(SHA-256(JCS(record)))` (§3). The

@@ -52,4 +52,6 @@ jobs:
           path: |
             ${{ runner.temp }}/gurgeh-canary/.claude/projects/
             ${{ runner.temp }}/gurgeh-canary/.gurgeh/events/
+            ${{ runner.temp }}/gurgeh-canary/.gurgeh/log/
+            ${{ runner.temp }}/gurgeh-canary/events-snapshot/
             ${{ runner.temp }}/gurgeh-canary/claude-output.txt

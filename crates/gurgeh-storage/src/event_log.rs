@@ -257,15 +257,16 @@ pub(crate) fn append_events(
             report.appended += 1;
         }
 
-        // Mirror into index.db: newly appended entries AND everything read
-        // from the file (INSERT OR IGNORE), so a crash between file append
-        // and mirror self-heals on the next append. Head last.
-        for envelope in existing.envelopes.iter().chain(appended_envelopes.iter()) {
-            index.insert_event_row(envelope, &ph)?;
-        }
-        if let Some(hash) = prev_hash {
-            index.set_log_head(&session_uuid, next_seq.saturating_sub(1), &hash)?;
-        }
+        // Mirror into index.db in ONE transaction: newly appended entries
+        // AND everything read from the file (INSERT OR IGNORE), so a crash
+        // between file append and mirror self-heals on the next append.
+        index.mirror_events(
+            existing.envelopes.iter().chain(appended_envelopes.iter()),
+            &ph,
+            prev_hash
+                .as_deref()
+                .map(|hash| (&session_uuid, next_seq.saturating_sub(1), hash)),
+        )?;
     }
     Ok(report)
 }

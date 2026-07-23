@@ -713,41 +713,47 @@ impl SqliteIndex {
     // protects; these rows are a query convenience and the "cheap second
     // witness" of §4.1 — always rebuildable from the logs.
 
-    /// Mirror one appended envelope. `INSERT OR IGNORE`: re-mirroring is a
+    /// Mirror a session's envelopes + chain head in ONE transaction —
+    /// per-row autocommit means one fsync per event, which the SQ5 inline
+    /// emission budget cannot afford. `INSERT OR IGNORE`: re-mirroring is a
     /// no-op (event_id is the primary key), so self-healing after a crash
-    /// between file append and mirror is safe to run every time.
-    pub fn insert_event_row(
+    /// between file append and mirror is safe to run every time. §4.1: the
+    /// head mirror makes rewriting the log AND the index consistently more
+    /// work than casual tampering.
+    pub fn mirror_events<'a>(
         &self,
-        envelope: &gurgeh_schema::event::EventEnvelope,
+        envelopes: impl Iterator<Item = &'a gurgeh_schema::event::EventEnvelope>,
         project_hash: &str,
+        head: Option<(&Uuid, u64, &str)>,
     ) -> Result<()> {
-        self.conn.execute(
-            "INSERT OR IGNORE INTO events
-                (event_id, session_uuid, project_hash, kind, seq, occurred_at, attribution, body)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                envelope.event_id,
-                envelope.record.session.session_uuid.to_string(),
-                project_hash,
-                envelope.record.kind,
-                envelope.log.seq as i64,
-                envelope.record.occurred_at.to_rfc3339(),
-                serde_json::to_string(&envelope.record.attribution)?,
-                envelope.record.body.to_string(),
-            ],
-        )?;
-        Ok(())
-    }
-
-    /// Mirror the chain head (`session_uuid`, `seq`, `entry_hash`) — §4.1:
-    /// rewriting the log AND the index consistently is more work than
-    /// casual tampering.
-    pub fn set_log_head(&self, session_uuid: &Uuid, seq: u64, entry_hash: &str) -> Result<()> {
-        self.conn.execute(
-            "INSERT OR REPLACE INTO log_heads (session_uuid, seq, entry_hash)
-             VALUES (?1, ?2, ?3)",
-            params![session_uuid.to_string(), seq as i64, entry_hash],
-        )?;
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT OR IGNORE INTO events
+                    (event_id, session_uuid, project_hash, kind, seq, occurred_at, attribution, body)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            )?;
+            for envelope in envelopes {
+                stmt.execute(params![
+                    envelope.event_id,
+                    envelope.record.session.session_uuid.to_string(),
+                    project_hash,
+                    envelope.record.kind,
+                    envelope.log.seq as i64,
+                    envelope.record.occurred_at.to_rfc3339(),
+                    serde_json::to_string(&envelope.record.attribution)?,
+                    envelope.record.body.to_string(),
+                ])?;
+            }
+        }
+        if let Some((session_uuid, seq, entry_hash)) = head {
+            tx.execute(
+                "INSERT OR REPLACE INTO log_heads (session_uuid, seq, entry_hash)
+                 VALUES (?1, ?2, ?3)",
+                params![session_uuid.to_string(), seq as i64, entry_hash],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
