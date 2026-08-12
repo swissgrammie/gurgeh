@@ -1,8 +1,13 @@
-//! End-to-end tests for CLI coherence (BUSINESS_PLAN §9 Decisions #19/#24):
+//! End-to-end tests for CLI coherence (`BUSINESS_PLAN` §9 Decisions #19/#24):
 //! `list` speaks prompts by default, `show`/`diff` resolve short ID
 //! prefixes, `commit --latest` skips the UUID ceremony, and the forge
 //! command is `gurgeh pr` (alias `mr`) with the legacy names kept working.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test fixture: integration-test helpers assert on real binaries/stores; unwrap/expect are the test idiom"
+)]
 use std::path::Path;
 use std::process::{Command, Output};
 

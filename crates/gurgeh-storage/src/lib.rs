@@ -1,3 +1,14 @@
+// rust-quality-kit enforcement allow (reason per the kit's anti-Goodhart
+// lock): missing_errors_doc/missing_panics_doc — internal crate
+// (publish=false); every error path is a typed thiserror enum; the kit
+// ships these as advisory warns and the audit verified compliance (§3).
+#![allow(
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+    clippy::multiple_crate_versions,
+    reason = "internal crate (publish=false): typed thiserror enums document the error paths; advisory warn lints; supply-chain: remaining duplicates are semver-pinned host pairs — hashbrown 0.16.1 (indexmap 2.13 <- h2 <- hyper <- axum/reqwest) vs 0.17.1 (hashlink 0.12.1 <- rusqlite 0.40), getrandom 0.2.17 (ring) vs 0.4.2 (uuid/tempfile) — not dedupable without breaking pinned constraints; hashbrown 0.15.5 + foldhash 0.1.5 are wasm32-wasip2-target-only via getrandom's wasip2 dep chain; windows-sys/targets are windows-only lockfile entries; winnow/toml and hashbrown 0.14 were deduped via cargo update (rusqlite 0.40, toml 1.1)"
+)]
+
 pub mod error;
 pub mod event_log;
 pub mod filter;
@@ -14,6 +25,12 @@ pub use layout::{claude_project_dir_name, project_hash, StorageLayout};
 pub use store::{LocalStore, SessionStore};
 
 #[cfg(test)]
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    reason = "test fixtures with known shapes — positional/counter assertion idiom (same shape as the tests/*.rs per-file allows, report §4.1 item 4)"
+)]
 mod tests {
     use super::*;
     use gurgeh_schema::*;
@@ -111,7 +128,7 @@ mod tests {
         );
         assert!(
             store
-                .list_prompts(PromptFilter::default())
+                .list_prompts(&PromptFilter::default())
                 .unwrap()
                 .is_empty(),
             "not listed"
@@ -618,7 +635,7 @@ mod tests {
         );
         assert_eq!(stored.review.assignee.as_deref(), Some("graham"));
 
-        let entries = store.list_prompts(PromptFilter::default()).unwrap();
+        let entries = store.list_prompts(&PromptFilter::default()).unwrap();
         assert_eq!(entries.len(), 1, "re-ingest must not duplicate prompts");
         assert_eq!(
             entries[0].review_status, "approved",
@@ -749,6 +766,13 @@ mod tests {
     }
 
     #[test]
+    // Sync test: the sleep guarantees distinct created_at timestamps. The
+    // disallowed-methods ban targets async code; the kit's clippy.toml
+    // reason sanctions sync-context sleeps explicitly.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "sync test; 2ms sleep guarantees distinct created_at timestamps"
+    )]
     fn pending_mr_list_orders_chronologically_by_created_at() {
         let dir = tempfile::tempdir().unwrap();
         let store = LocalStore::open(dir.path()).unwrap();

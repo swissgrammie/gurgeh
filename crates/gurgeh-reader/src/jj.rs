@@ -74,6 +74,11 @@ pub fn is_jj_available(repo_path: &str) -> bool {
 // ─────────────────────────────────────────────────────────────
 
 /// Extract jj changes within a session's time range.
+// Bounded chrono arithmetic: window widening by 1s cannot overflow.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "bounded chrono window widening (1s)"
+)]
 pub fn extract_session_changes(
     repo_path: &str,
     start: DateTime<Utc>,
@@ -91,10 +96,8 @@ pub fn extract_session_changes(
     let end_str =
         (end + chrono::Duration::seconds(1)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
 
-    let revset = format!(
-        "committer_date(after:\"{}\") & committer_date(before:\"{}\")",
-        start_str, end_str
-    );
+    let revset =
+        format!("committer_date(after:\"{start_str}\") & committer_date(before:\"{end_str}\")");
 
     let template = r#"change_id ++ "\t" ++ commit_id ++ "\t" ++ description.first_line() ++ "\t" ++ committer.timestamp() ++ "\n""#;
 
@@ -129,15 +132,15 @@ fn parse_jj_timestamp(s: &str) -> Option<DateTime<Utc>> {
 
 /// Parse a single line from jj log output.
 fn parse_jj_log_line(line: &str, repo_path: &str) -> Result<Option<JjChange>> {
-    let parts: Vec<&str> = line.splitn(4, '\t').collect();
-    if parts.len() < 4 {
+    let parts = line.splitn(4, '\t').collect::<Vec<_>>();
+    let [change_id, commit_id, description, timestamp, ..] = parts.as_slice() else {
         return Ok(None);
-    }
+    };
 
-    let change_id = parts[0].to_string();
-    let commit_id = parts[1].to_string();
-    let description = parts[2].to_string();
-    let timestamp = parse_jj_timestamp(parts[3]).unwrap_or_else(Utc::now);
+    let change_id = change_id.to_string();
+    let commit_id = commit_id.to_string();
+    let description = description.to_string();
+    let timestamp = parse_jj_timestamp(timestamp).unwrap_or_else(Utc::now);
 
     // Get diff for this change
     let (files, lines_added, lines_removed) = extract_change_diff(repo_path, &change_id)?;
@@ -157,6 +160,11 @@ fn parse_jj_log_line(line: &str, repo_path: &str) -> Result<Option<JjChange>> {
 }
 
 /// Extract diff info for a specific change.
+#[allow(
+    clippy::excessive_nesting,
+    clippy::arithmetic_side_effects,
+    reason = "sequential guard chain over diff lines; +/- counters bounded by diff size"
+)]
 fn extract_change_diff(repo_path: &str, change_id: &str) -> Result<(Vec<String>, u32, u32)> {
     let output = run_jj_command(repo_path, &["diff", "-r", change_id, "--git"])?;
 
@@ -210,7 +218,7 @@ pub fn aggregate_run_diff(repo_path: &str, all_changes: &[JjChange]) -> Result<V
         &["diff", "--from", &from_rev, "--to", &to_rev, "--git"],
     )?;
 
-    parse_git_diff_into_hunks(&output)
+    Ok(parse_git_diff_into_hunks(&output))
 }
 
 /// Group changes by the repo they came from (multi-repo workspace sessions,
@@ -254,12 +262,11 @@ pub fn aggregate_multi_root_diff(
 pub fn per_commit_diffs_multi_root(fallback_root: &str, changes: &[JjChange]) -> Vec<CommitDiff> {
     let mut commits: Vec<CommitDiff> = Vec::new();
     for (root, group) in group_changes_by_root(fallback_root, changes) {
-        if let Ok(mut root_commits) = per_commit_diffs(&root, &group) {
-            for commit in &mut root_commits {
-                commit.repo_root = Some(root.clone());
-            }
-            commits.extend(root_commits);
+        let mut root_commits = per_commit_diffs(&root, &group);
+        for commit in &mut root_commits {
+            commit.repo_root = Some(root.clone());
         }
+        commits.extend(root_commits);
     }
     commits.sort_by_key(|c| c.timestamp);
     commits
@@ -267,9 +274,9 @@ pub fn per_commit_diffs_multi_root(fallback_root: &str, changes: &[JjChange]) ->
 
 /// Compute per-commit diffs for a set of jj changes.
 /// Returns a vec of (JjChange metadata, hunks) tuples, one per commit.
-pub fn per_commit_diffs(repo_path: &str, all_changes: &[JjChange]) -> Result<Vec<CommitDiff>> {
+pub fn per_commit_diffs(repo_path: &str, all_changes: &[JjChange]) -> Vec<CommitDiff> {
     if all_changes.is_empty() || !is_jj_available(repo_path) {
-        return Ok(Vec::new());
+        return Vec::new();
     }
 
     let mut sorted: Vec<&JjChange> = all_changes.iter().collect();
@@ -279,7 +286,7 @@ pub fn per_commit_diffs(repo_path: &str, all_changes: &[JjChange]) -> Result<Vec
     for change in &sorted {
         let output = run_jj_command(repo_path, &["diff", "-r", &change.change_id, "--git"])
             .unwrap_or_default();
-        let hunks = parse_git_diff_into_hunks(&output).unwrap_or_default();
+        let hunks = parse_git_diff_into_hunks(&output);
 
         results.push(CommitDiff {
             change_id: change.change_id.clone(),
@@ -294,7 +301,7 @@ pub fn per_commit_diffs(repo_path: &str, all_changes: &[JjChange]) -> Result<Vec
         });
     }
 
-    Ok(results)
+    results
 }
 
 /// A single jj commit with its diff hunks.
@@ -313,8 +320,8 @@ pub struct CommitDiff {
     pub repo_root: Option<String>,
 }
 
-/// Parse a git-format diff into DiffHunk structs.
-fn parse_git_diff_into_hunks(diff_output: &str) -> Result<Vec<DiffHunk>> {
+/// Parse a git-format diff into `DiffHunk` structs.
+fn parse_git_diff_into_hunks(diff_output: &str) -> Vec<DiffHunk> {
     let mut hunks = Vec::new();
     let mut current_path = String::new();
     let mut current_diff = String::new();
@@ -353,7 +360,7 @@ fn parse_git_diff_into_hunks(diff_output: &str) -> Result<Vec<DiffHunk>> {
         });
     }
 
-    Ok(hunks)
+    hunks
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -361,6 +368,10 @@ fn parse_git_diff_into_hunks(diff_output: &str) -> Result<Vec<DiffHunk>> {
 // ─────────────────────────────────────────────────────────────
 
 /// Attribute jj changes to team members based on file ownership globs.
+#[allow(
+    clippy::excessive_nesting,
+    reason = "sequential guard chain over change files and owner matchers"
+)]
 pub fn attribute_team_changes(
     changes: &mut [JjChange],
     team_info: &RunTeamInfo,
@@ -396,24 +407,27 @@ pub fn attribute_team_changes(
             }
         }
 
-        change.attributed_session_id = if matched_owners.len() == 1 {
-            Some(*matched_owners.iter().next().unwrap())
-        } else if matched_owners.is_empty() {
-            // Fallback: attribute to lead
-            Some(team_info.lead_session_id)
-        } else {
-            // Multiple owners: try description-based fallback, else lead
-            fallback_attribution(change, sessions, team_info)
+        change.attributed_session_id = match matched_owners.iter().next() {
+            Some(owner) if matched_owners.len() == 1 => Some(*owner),
+            None => {
+                // Fallback: attribute to lead
+                Some(team_info.lead_session_id)
+            }
+            Some(_) => {
+                // Multiple owners: try description-based fallback, else lead
+                Some(fallback_attribution(change, sessions, team_info))
+            }
         };
     }
 }
 
 /// Fallback attribution: match commit description or timestamp proximity.
-fn fallback_attribution(
-    change: &JjChange,
-    sessions: &[Session],
-    team_info: &RunTeamInfo,
-) -> Option<Uuid> {
+// Timestamp-window arithmetic is bounded chrono math.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "bounded chrono window math (midpoint/distance)"
+)]
+fn fallback_attribution(change: &JjChange, sessions: &[Session], team_info: &RunTeamInfo) -> Uuid {
     // Check commit description for file paths matching ownership
     let desc_lower = change.description.to_lowercase();
 
@@ -422,7 +436,7 @@ fn fallback_attribution(
             // If the ownership pattern prefix appears in description
             let prefix = ownership.trim_end_matches("/**").trim_end_matches("/*");
             if desc_lower.contains(&prefix.to_lowercase()) {
-                return Some(teammate.session_id);
+                return teammate.session_id;
             }
         }
     }
@@ -433,18 +447,18 @@ fn fallback_attribution(
         if session.started_at <= change.timestamp && change.timestamp <= session.ended_at {
             let mid = session.started_at + (session.ended_at - session.started_at) / 2;
             let distance = (change.timestamp - mid).num_seconds().abs();
-            if best.is_none() || distance < best.unwrap().1 {
+            if best.is_none_or(|(_, best_distance)| distance < best_distance) {
                 best = Some((session.id, distance));
             }
         }
     }
 
     if let Some((sid, _)) = best {
-        return Some(sid);
+        return sid;
     }
 
     // Truly ambiguous: attribute to lead
-    Some(team_info.lead_session_id)
+    team_info.lead_session_id
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -462,6 +476,11 @@ fn fallback_attribution(
 /// any non-jj root still deserves the colocate nudge). When nothing is
 /// discovered the probe falls back to the project path, exactly the legacy
 /// single-root behavior.
+#[allow(
+    clippy::excessive_nesting,
+    clippy::arithmetic_side_effects,
+    reason = "sequential guard chain over changes and sessions; bounded chrono window math"
+)]
 pub fn merge_jj_into_sessions(sessions: &mut [Session], repo_path: &str) -> JjStatus {
     // Roots repeat across sessions of one project; probe each root once.
     let mut status_cache: std::collections::HashMap<String, JjStatus> =
@@ -502,16 +521,15 @@ pub fn merge_jj_into_sessions(sessions: &mut [Session], repo_path: &str) -> JjSt
             if !probe(root, &mut status_cache).is_available() {
                 continue;
             }
-            match extract_session_changes(root, session.started_at, window_end) {
-                Ok(mut root_changes) => {
-                    for change in &mut root_changes {
-                        change.repo_root = Some(root.clone());
-                    }
-                    changes.extend(root_changes);
+            if let Ok(mut root_changes) =
+                extract_session_changes(root, session.started_at, window_end)
+            {
+                for change in &mut root_changes {
+                    change.repo_root = Some(root.clone());
                 }
-                Err(_) => {
-                    // Graceful degradation: this root contributes nothing.
-                }
+                changes.extend(root_changes);
+            } else {
+                // Graceful degradation: this root contributes nothing.
             }
         }
         changes.sort_by_key(|c| c.timestamp);
@@ -559,13 +577,22 @@ fn run_jj_command(repo_path: &str, args: &[&str]) -> Result<String> {
 // ─────────────────────────────────────────────────────────────
 
 #[cfg(test)]
+// Skip-notices ("jj binary not installed") are deliberately printed to
+// stderr so a skipped test is visible in CI logs; test fixtures use
+// positional/counter idioms.
+#[allow(
+    clippy::print_stderr,
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test skip notices for machines without jj; test fixtures with known shapes"
+)]
 mod tests {
     use super::*;
     use gurgeh_schema::{RunTeamInfo, TeammateInfo};
 
     #[test]
     fn test_parse_git_diff_into_hunks() {
-        let diff = r#"diff --git a/src/lib.rs b/src/lib.rs
+        let diff = r"diff --git a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -1,3 +1,5 @@
@@ -580,9 +607,9 @@ new file mode 100644
 +++ b/src/new.rs
 @@ -0,0 +1,3 @@
 +pub fn new_fn() {}
-"#;
+";
 
-        let hunks = parse_git_diff_into_hunks(diff).unwrap();
+        let hunks = parse_git_diff_into_hunks(diff);
         assert_eq!(hunks.len(), 2);
         assert_eq!(hunks[0].path, "src/lib.rs");
         assert_eq!(hunks[1].path, "src/new.rs");
@@ -746,7 +773,7 @@ new file mode 100644
     fn jj_status_available_in_a_real_jj_workspace() {
         // Skip (not fail) on machines without the jj binary.
         let probe = Command::new("jj").arg("--version").output();
-        if !probe.map(|o| o.status.success()).unwrap_or(false) {
+        if !probe.is_ok_and(|o| o.status.success()) {
             eprintln!("skipping: jj binary not installed");
             return;
         }
@@ -861,8 +888,7 @@ new file mode 100644
         Command::new("jj")
             .arg("--version")
             .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
+            .is_ok_and(|o| o.status.success())
     }
 
     fn workspace_session(project_path: &str, touched: &[&std::path::Path]) -> Session {
@@ -1166,6 +1192,6 @@ new file mode 100644
         };
 
         let result = fallback_attribution(&change, &[], &team_info);
-        assert_eq!(result, Some(t1_id));
+        assert_eq!(result, t1_id);
     }
 }

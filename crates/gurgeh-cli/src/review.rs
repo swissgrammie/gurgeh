@@ -63,6 +63,10 @@ pub enum ReviewError {
 ///   * AM-09 — stale `origin/main` → `ReviewError::Scope(NoUpstreamBaseline)`
 ///     bubbles up; the server logs it and falls back to the placeholder so
 ///     the UI can render an error banner.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "counts bounded by real store sizes"
+)]
 pub fn build_review_current_response(
     repo_path: &str,
     store: &LocalStore,
@@ -88,7 +92,7 @@ pub fn build_review_current_response(
         project_path: Some(repo_path.to_string()),
         ..Default::default()
     };
-    let entries = store.list_prompts(filter)?;
+    let entries = store.list_prompts(&filter)?;
 
     let mut review_prompts: Vec<ReviewPrompt> = Vec::new();
     for entry in entries {
@@ -143,12 +147,21 @@ pub fn build_review_current_response(
 /// `files: Vec<ReviewFile>` is the union across tasks, with per-file line
 /// counts taken from `prompt.files_changed` when available (it is the
 /// authoritative source — populated by `gurgeh ingest`).
+#[allow(
+    clippy::excessive_nesting,
+    clippy::cast_possible_truncation,
+    reason = "sequential guard chain over prompt fields; counts bounded by real data"
+)]
 pub fn project_prompt(prompt: &Prompt) -> ReviewPrompt {
     let tasks: Vec<ReviewTask> = prompt
         .tasks
         .iter()
         .map(|t| {
-            let snap_ids: HashSet<&str> = t.snapshot_ids.iter().map(|s| s.as_str()).collect();
+            let snap_ids: HashSet<&str> = t
+                .snapshot_ids
+                .iter()
+                .map(std::string::String::as_str)
+                .collect();
             let mut files: HashSet<String> = HashSet::new();
             for snap in &prompt.jj_snapshots {
                 if snap_ids.contains(snap.change_id.as_str()) {
@@ -204,6 +217,10 @@ pub fn project_prompt(prompt: &Prompt) -> ReviewPrompt {
 /// Per the design doc, when there are multiple Prompts on one branch, each
 /// gets its own section in chronological order, and the `Gurgeh-Prompt`
 /// trailer carries the comma-joined list.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "render counters (i+1, prompts.len()) bounded by the prompt list"
+)]
 pub fn render_mr_description(
     prompts: &[ReviewPrompt],
     generated_at: chrono::DateTime<Utc>,
@@ -215,6 +232,12 @@ pub fn render_mr_description(
         .text
 }
 
+// out.len()-2 truncation and i+1 counters are bounded by the rendered
+// content and prompt list.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "render counters bounded by the prompt list and rendered content"
+)]
 fn render_mr_description_raw(
     prompts: &[ReviewPrompt],
     generated_at: chrono::DateTime<Utc>,
@@ -233,7 +256,7 @@ fn render_mr_description_raw(
     out.push_str("**Original prompt(s):**\n");
     for p in prompts {
         for line in p.user_message.lines() {
-            writeln!(&mut out, "> {line}").unwrap();
+            writeln!(&mut out, "> {line}").expect("writing to a String cannot fail");
         }
         out.push_str(">\n");
     }
@@ -247,7 +270,8 @@ fn render_mr_description_raw(
     // One section per prompt with its tasks + files.
     for (i, p) in prompts.iter().enumerate() {
         if prompts.len() > 1 {
-            writeln!(&mut out, "### Prompt {} of {}\n", i + 1, prompts.len()).unwrap();
+            writeln!(&mut out, "### Prompt {} of {}\n", i + 1, prompts.len())
+                .expect("writing to a String cannot fail");
         }
 
         if !p.tasks.is_empty() {
@@ -258,13 +282,14 @@ fn render_mr_description_raw(
                     _ => " ",
                 };
                 let suffix = match t.status {
-                    gurgeh_schema::TaskStatus::Completed => "".to_string(),
+                    gurgeh_schema::TaskStatus::Completed => String::new(),
                     gurgeh_schema::TaskStatus::Failed => " (failed)".to_string(),
                     gurgeh_schema::TaskStatus::InProgress => " (in progress)".to_string(),
                     gurgeh_schema::TaskStatus::Pending => " (pending)".to_string(),
                     gurgeh_schema::TaskStatus::Unknown => " (unknown)".to_string(),
                 };
-                writeln!(&mut out, "- [{mark}] {}{suffix}", t.name).unwrap();
+                writeln!(&mut out, "- [{mark}] {}{suffix}", t.name)
+                    .expect("writing to a String cannot fail");
             }
             out.push('\n');
         }
@@ -279,11 +304,13 @@ fn render_mr_description_raw(
                 total_added,
                 total_removed
             )
-            .unwrap();
+            .expect("writing to a String cannot fail");
             for f in &p.files {
                 match &f.rationale {
-                    Some(r) => writeln!(&mut out, "- `{}` — {}", f.path, r).unwrap(),
-                    None => writeln!(&mut out, "- `{}`", f.path).unwrap(),
+                    Some(r) => writeln!(&mut out, "- `{}` — {}", f.path, r)
+                        .expect("writing to a String cannot fail"),
+                    None => writeln!(&mut out, "- `{}`", f.path)
+                        .expect("writing to a String cannot fail"),
                 }
             }
             out.push('\n');
@@ -305,22 +332,27 @@ fn render_mr_description_raw(
         .iter()
         .flat_map(|p| p.session_ids.iter())
         .next()
-        .map(|u| u.to_string())
+        .map(std::string::ToString::to_string)
         .unwrap_or_default();
 
-    writeln!(&mut out, "Gurgeh-Prompt: {prompt_ids}").unwrap();
-    writeln!(&mut out, "Gurgeh-Session: {session_id}").unwrap();
+    writeln!(&mut out, "Gurgeh-Prompt: {prompt_ids}").expect("writing to a String cannot fail");
+    writeln!(&mut out, "Gurgeh-Session: {session_id}").expect("writing to a String cannot fail");
     writeln!(
         &mut out,
         "Gurgeh-Generated-At: {}",
         generated_at.to_rfc3339()
     )
-    .unwrap();
+    .expect("writing to a String cannot fail");
 
     out
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test fixtures with known shapes — positional/counter assertion idiom (same shape as the tests/*.rs per-file allows, report §4.1 item 4)"
+)]
 mod tests {
     use super::*;
     use chrono::TimeZone;
@@ -348,7 +380,7 @@ mod tests {
             .current_dir(repo)
             .status()
             .expect("git must run");
-        assert!(status.success(), "git {:?} failed in {:?}", args, repo);
+        assert!(status.success(), "git {args:?} failed in {repo:?}");
     }
 
     /// Initialize a temp git repo with `origin/main` pointing at the
@@ -429,10 +461,10 @@ mod tests {
     fn snap(change_id: &str, files: &[&str]) -> JjChange {
         JjChange {
             change_id: change_id.to_string(),
-            commit_id: format!("commit-{}", change_id),
+            commit_id: format!("commit-{change_id}"),
             description: String::new(),
             timestamp: ts(0),
-            files: files.iter().map(|s| s.to_string()).collect(),
+            files: files.iter().map(std::string::ToString::to_string).collect(),
             lines_added: 1,
             lines_removed: 0,
             attributed_session_id: None,

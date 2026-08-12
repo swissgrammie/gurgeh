@@ -1,10 +1,10 @@
 //! `gurgeh mr-update` — push the Gurgeh-rendered MR description into
-//! the GitLab MR for the current branch.
+//! the `GitLab` MR for the current branch.
 //!
 //! Sub-step 5a of Approach B in the design doc. This is the explicit-command
 //! version (per Open Question 3 = explicit, not a hook). The author runs
 //! `git push` first, then `gurgeh mr-update` to apply the curated intent
-//! to the GitLab MR description.
+//! to the `GitLab` MR description.
 //!
 //! Composition:
 //! - `gurgeh_reader::scope` — find Gurgeh-tagged commits on this branch
@@ -35,13 +35,16 @@ pub const MARKER_END_PUB: &str = MARKER_END;
 /// - If the existing description has only the start marker (corrupted), this
 ///   helper returns Err so the caller can surface a clear "run gurgeh mr-init"
 ///   message to the user.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "find()-derived offsets and marker lengths are in-bounds by construction"
+)]
 pub fn splice_into_markers(existing: &str, gurgeh_block: &str) -> Result<String, MarkerError> {
     let existing_trimmed = existing.trim();
 
     if existing_trimmed.is_empty() {
         return Ok(format!(
-            "{}\n\n{}\n\n{}\n",
-            MARKER_START, gurgeh_block, MARKER_END
+            "{MARKER_START}\n\n{gurgeh_block}\n\n{MARKER_END}\n"
         ));
     }
 
@@ -66,8 +69,7 @@ pub fn splice_into_markers(existing: &str, gurgeh_block: &str) -> Result<String,
         let before = &existing[..start_idx];
         let after = &existing[end_idx + MARKER_END.len()..];
         return Ok(format!(
-            "{}{}\n\n{}\n\n{}{}",
-            before, MARKER_START, gurgeh_block, MARKER_END, after
+            "{before}{MARKER_START}\n\n{gurgeh_block}\n\n{MARKER_END}{after}"
         ));
     }
 
@@ -78,8 +80,7 @@ pub fn splice_into_markers(existing: &str, gurgeh_block: &str) -> Result<String,
         "\n\n"
     };
     Ok(format!(
-        "{}{}{}\n\n{}\n\n{}\n",
-        existing, separator, MARKER_START, gurgeh_block, MARKER_END
+        "{existing}{separator}{MARKER_START}\n\n{gurgeh_block}\n\n{MARKER_END}\n"
     ))
 }
 
@@ -96,7 +97,7 @@ pub enum MarkerError {
 #[derive(Debug)]
 pub enum MrUpdateOutcome {
     /// The MR/PR description was patched successfully. `forge` lets the CLI
-    /// format the right label ("PR #N" for GitHub, "MR !N" for GitLab).
+    /// format the right label ("PR #N" for `GitHub`, "MR !N" for `GitLab`).
     Updated {
         id: u64,
         web_url: String,
@@ -154,7 +155,7 @@ pub enum MrUpdateError {
     PromptNotInStore { id: uuid::Uuid },
 }
 
-/// Apply the Gurgeh-rendered MR description to the GitLab MR for the
+/// Apply the Gurgeh-rendered MR description to the `GitLab` MR for the
 /// current branch.
 ///
 /// Workflow:
@@ -162,7 +163,7 @@ pub enum MrUpdateError {
 ///    Gurgeh-tagged commits between baseline and `HEAD`.
 /// 2. Look up each prompt in the local store and assemble the rendered
 ///    markdown via `review::render_mr_description`.
-/// 3. Locate the GitLab MR for the current branch. If it doesn't exist,
+/// 3. Locate the `GitLab` MR for the current branch. If it doesn't exist,
 ///    return `NoMrYet` (the caller surfaces a friendly message; sub-step 5b
 ///    will add a persistent queue so the update applies on the next run).
 /// 4. Fetch the existing description, splice the Gurgeh block into
@@ -204,15 +205,12 @@ pub async fn run_mr_update(
     // 3. Locate the MR / PR via the forge.
     let branch = scope::current_branch(repo_path).ok_or(MrUpdateError::DetachedHead)?;
     let mr = forge.locate_mr_by_branch(&branch).await?;
-    let mr = match mr {
-        Some(mr) => mr,
-        None => {
-            // No MR yet — queue the description so a future `--retry` (after
-            // the user creates the MR in their forge) picks it up. Skip if
-            // a pending entry for this branch already exists.
-            enqueue_if_absent(store, repo_path, &branch, forge.kind(), &gurgeh_block);
-            return Ok(MrUpdateOutcome::NoMrYet { branch });
-        }
+    let Some(mr) = mr else {
+        // No MR yet — queue the description so a future `--retry` (after
+        // the user creates the MR in their forge) picks it up. Skip if
+        // a pending entry for this branch already exists.
+        enqueue_if_absent(store, repo_path, &branch, forge.kind(), &gurgeh_block);
+        return Ok(MrUpdateOutcome::NoMrYet { branch });
     };
 
     // 4. Fetch existing description, splice, patch.
@@ -255,29 +253,39 @@ pub async fn run_mr_update(
 
 /// Render the queue as a small text table. Empty input returns a single
 /// friendly line so `gurgeh mr-update --status` always says something.
+// succeeded += 1 counters and the guard chain over entries are bounded by
+// the queue length.
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::excessive_nesting,
+    reason = "queue counters bounded by entries len; sequential guard chain over retry outcomes"
+)]
 pub fn format_pending_queue(entries: &[gurgeh_storage::PendingMrUpdate]) -> String {
+    use std::fmt::Write as _;
     if entries.is_empty() {
         return "No pending MR/PR updates queued for this repo. ✓".to_string();
     }
     let mut out = String::new();
-    out.push_str(&format!(
-        "{} pending MR/PR update{}:\n",
+    writeln!(
+        out,
+        "{} pending MR/PR update{}:",
         entries.len(),
         if entries.len() == 1 { "" } else { "s" }
-    ));
+    )
+    .expect("writing to a String cannot fail");
     out.push('\n');
     for e in entries {
         let label = match e.forge_backend.as_str() {
             "github" => "PR",
             _ => "MR",
         };
-        out.push_str(&format!("  {} on branch `{}`\n", label, e.branch));
-        out.push_str(&format!("    created at:  {}\n", e.created_at));
+        writeln!(out, "  {label} on branch `{}`", e.branch)
+            .expect("writing to a String cannot fail");
+        writeln!(out, "    created at:  {}", e.created_at)
+            .expect("writing to a String cannot fail");
         if let Some(ref t) = e.last_attempt_at {
-            out.push_str(&format!(
-                "    last try:    {} (attempt #{})\n",
-                t, e.attempts
-            ));
+            writeln!(out, "    last try:    {} (attempt #{})", t, e.attempts)
+                .expect("writing to a String cannot fail");
         }
         if let Some(ref err) = e.last_error {
             // Truncate long errors to keep the table readable. Byte-slicing at
@@ -288,7 +296,7 @@ pub fn format_pending_queue(entries: &[gurgeh_storage::PendingMrUpdate]) -> Stri
             } else {
                 err.clone()
             };
-            out.push_str(&format!("    last error:  {}\n", truncated));
+            writeln!(out, "    last error:  {truncated}").expect("writing to a String cannot fail");
         }
         out.push('\n');
     }
@@ -323,6 +331,11 @@ pub enum RetryResult {
 }
 
 impl RetryReport {
+    // Outcome counters are bounded by outcomes.len().
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "outcome counters bounded by outcomes.len()"
+    )]
     pub fn format_for_cli(&self) -> Vec<String> {
         let mut lines = Vec::new();
         if self.outcomes.is_empty() {
@@ -336,8 +349,8 @@ impl RetryReport {
             match &o.result {
                 RetryResult::Succeeded { id, web_url, forge } => {
                     let label = match forge {
-                        crate::remote::RemoteBackend::GitHub => format!("PR #{}", id),
-                        crate::remote::RemoteBackend::GitLab => format!("MR !{}", id),
+                        crate::remote::RemoteBackend::GitHub => format!("PR #{id}"),
+                        crate::remote::RemoteBackend::GitLab => format!("MR !{id}"),
                     };
                     lines.push(format!(
                         "✓ {} on branch `{}` → {}",
@@ -359,8 +372,7 @@ impl RetryReport {
             }
         }
         lines.push(format!(
-            "\n{} succeeded, {} waiting for MR/PR creation, {} failed.",
-            succeeded, still_no_mr, failed
+            "\n{succeeded} succeeded, {still_no_mr} waiting for MR/PR creation, {failed} failed."
         ));
         lines
     }
@@ -370,9 +382,13 @@ impl RetryReport {
 ///
 /// For each pending entry whose branch is found on the forge, this fetches
 /// the current description, splices the queued Gurgeh block in via
-/// `splice_into_markers`, and PATCHes back. On success the row is removed
+/// `splice_into_markers`, and `PATCHes` back. On success the row is removed
 /// from the pending list. On failure the attempt count is incremented and
 /// the row stays pending.
+#[allow(
+    clippy::excessive_nesting,
+    reason = "sequential guard chain over queued entries and retry outcomes"
+)]
 pub async fn retry_pending(
     repo_path: &str,
     forge: &crate::forge::Forge,
@@ -397,17 +413,27 @@ pub async fn retry_pending(
                     forge.kind().as_str()
                 )),
             });
-            let _ = store.mark_pending_mr_failed_attempt(entry.id, "forge backend mismatch");
+            if let Err(err) =
+                store.mark_pending_mr_failed_attempt(entry.id, "forge backend mismatch")
+            {
+                // Best-effort bookkeeping: must not mask the backend error.
+                eprintln!("note: failed to record retry failure: {err}");
+            }
             continue;
         }
 
         match retry_single_entry(&entry, forge).await {
             Ok(result) => {
                 if matches!(result, RetryResult::Succeeded { .. }) {
-                    let _ = store.mark_pending_mr_succeeded(entry.id);
+                    if let Err(err) = store.mark_pending_mr_succeeded(entry.id) {
+                        eprintln!("note: failed to record MR success: {err}");
+                    }
                 } else if matches!(result, RetryResult::StillNoMr) {
-                    let _ =
-                        store.mark_pending_mr_failed_attempt(entry.id, "still no MR for branch");
+                    if let Err(err) =
+                        store.mark_pending_mr_failed_attempt(entry.id, "still no MR for branch")
+                    {
+                        eprintln!("note: failed to record retry failure: {err}");
+                    }
                 }
                 outcomes.push(RetryOutcome {
                     branch: entry.branch.clone(),
@@ -416,7 +442,9 @@ pub async fn retry_pending(
             }
             Err(e) => {
                 let msg = e.to_string();
-                let _ = store.mark_pending_mr_failed_attempt(entry.id, &msg);
+                if let Err(err) = store.mark_pending_mr_failed_attempt(entry.id, &msg) {
+                    eprintln!("note: failed to record retry failure: {err}");
+                }
                 outcomes.push(RetryOutcome {
                     branch: entry.branch.clone(),
                     result: RetryResult::Failed(msg),
@@ -433,9 +461,8 @@ async fn retry_single_entry(
     forge: &crate::forge::Forge,
 ) -> Result<RetryResult, MrUpdateError> {
     let mr = forge.locate_mr_by_branch(&entry.branch).await?;
-    let mr = match mr {
-        Some(m) => m,
-        None => return Ok(RetryResult::StillNoMr),
+    let Some(mr) = mr else {
+        return Ok(RetryResult::StillNoMr);
     };
     let existing = forge.fetch_description(mr.id).await?;
     let merged = splice_into_markers(&existing.body, &entry.description)?;
@@ -450,7 +477,7 @@ async fn retry_single_entry(
 }
 
 /// Enqueue a pending MR update unless one already exists for this
-/// (repo_root, branch) pair. Best-effort — errors are swallowed because
+/// (`repo_root`, branch) pair. Best-effort — errors are swallowed because
 /// queue persistence is a convenience, not a correctness boundary.
 fn enqueue_if_absent(
     store: &gurgeh_storage::LocalStore,
@@ -459,17 +486,26 @@ fn enqueue_if_absent(
     forge: crate::remote::RemoteBackend,
     description: &str,
 ) {
-    let existing = match store.list_pending_mr_updates(repo_path) {
-        Ok(v) => v,
-        Err(_) => return,
+    let Ok(existing) = store.list_pending_mr_updates(repo_path) else {
+        return;
     };
     if existing.iter().any(|p| p.branch == branch) {
         return;
     }
-    let _ = store.enqueue_pending_mr_update(repo_path, branch, forge.as_str(), description);
+    if let Err(err) =
+        store.enqueue_pending_mr_update(repo_path, branch, forge.as_str(), description)
+    {
+        // Best-effort (fn doc): queue persistence is a convenience, not a
+        // correctness boundary.
+        eprintln!("note: could not enqueue pending MR update: {err}");
+    }
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    reason = "test fixtures with known shapes — positional/counter assertion idiom (same shape as the tests/*.rs per-file allows, report §4.1 item 4)"
+)]
 mod tests {
     use super::*;
 
@@ -495,8 +531,7 @@ mod tests {
     #[test]
     fn splice_into_existing_with_markers_replaces_only_between_them() {
         let existing = format!(
-            "Author intro paragraph.\n\n{}\n\nstale gurgeh content\n\n{}\n\nAuthor outro paragraph.",
-            MARKER_START, MARKER_END
+            "Author intro paragraph.\n\n{MARKER_START}\n\nstale gurgeh content\n\n{MARKER_END}\n\nAuthor outro paragraph."
         );
         let result = splice_into_markers(&existing, block()).unwrap();
         // Author content preserved
@@ -525,21 +560,21 @@ mod tests {
 
     #[test]
     fn splice_with_only_start_marker_returns_corrupted_error() {
-        let existing = format!("Author content.\n\n{}\n\nstale", MARKER_START);
+        let existing = format!("Author content.\n\n{MARKER_START}\n\nstale");
         let err = splice_into_markers(&existing, block()).unwrap_err();
         assert_eq!(err, MarkerError::Corrupted);
     }
 
     #[test]
     fn splice_with_only_end_marker_returns_corrupted_error() {
-        let existing = format!("Author content.\n\nstale\n\n{}", MARKER_END);
+        let existing = format!("Author content.\n\nstale\n\n{MARKER_END}");
         let err = splice_into_markers(&existing, block()).unwrap_err();
         assert_eq!(err, MarkerError::Corrupted);
     }
 
     #[test]
     fn splice_with_end_before_start_returns_corrupted_error() {
-        let existing = format!("{}\n\nbody\n\n{}", MARKER_END, MARKER_START);
+        let existing = format!("{MARKER_END}\n\nbody\n\n{MARKER_START}");
         let err = splice_into_markers(&existing, block()).unwrap_err();
         assert_eq!(err, MarkerError::Corrupted);
     }
@@ -632,7 +667,7 @@ mod tests {
             .current_dir(repo)
             .status()
             .expect("git must run");
-        assert!(status.success(), "git {:?} failed in {:?}", args, repo);
+        assert!(status.success(), "git {args:?} failed in {repo:?}");
     }
 
     fn head_sha(repo: &Path) -> String {
@@ -664,10 +699,8 @@ mod tests {
 
     fn commit_with_gurgeh_trailer(repo: &Path, summary: &str, prompt_id: Uuid) {
         let session_id = Uuid::new_v4();
-        let msg = format!(
-            "{}\n\nGurgeh-Prompt: {}\nGurgeh-Session: {}\n",
-            summary, prompt_id, session_id
-        );
+        let msg =
+            format!("{summary}\n\nGurgeh-Prompt: {prompt_id}\nGurgeh-Session: {session_id}\n");
         run_git(repo, &["commit", "--allow-empty", "-q", "-m", &msg]);
     }
 
@@ -732,7 +765,7 @@ mod tests {
     }
 
     fn make_gitlab_client(server: &MockServer) -> GitlabClient {
-        GitlabClient::new(server.uri(), "test-token-glpat".to_string(), 42).expect("client")
+        GitlabClient::new(&server.uri(), "test-token-glpat".to_string(), 42).expect("client")
     }
 
     fn make_gitlab_forge(server: &MockServer) -> crate::forge::Forge {
@@ -755,8 +788,7 @@ mod tests {
 
         assert!(
             matches!(outcome, MrUpdateOutcome::NothingToUpdate),
-            "expected NothingToUpdate, got {:?}",
-            outcome
+            "expected NothingToUpdate, got {outcome:?}"
         );
     }
 
@@ -789,7 +821,7 @@ mod tests {
             MrUpdateOutcome::NoMrYet { branch } => {
                 assert_eq!(branch, "feat/orphan-branch");
             }
-            other => panic!("expected NoMrYet, got {:?}", other),
+            other => panic!("expected NoMrYet, got {other:?}"),
         }
     }
 
@@ -847,7 +879,7 @@ mod tests {
                 assert!(web_url.contains("merge_requests/7"));
                 assert_eq!(forge, crate::remote::RemoteBackend::GitLab);
             }
-            other => panic!("expected Updated, got {:?}", other),
+            other => panic!("expected Updated, got {other:?}"),
         }
     }
 
@@ -1002,7 +1034,7 @@ mod tests {
         assert_eq!(report.outcomes.len(), 1);
         match &report.outcomes[0].result {
             RetryResult::Succeeded { id, .. } => assert_eq!(*id, 21),
-            other => panic!("expected Succeeded, got {:?}", other),
+            other => panic!("expected Succeeded, got {other:?}"),
         }
         // Queue is now empty.
         let pending = store.list_pending_mr_updates(repo_path).unwrap();
@@ -1055,7 +1087,7 @@ mod tests {
             RetryResult::Failed(msg) => {
                 assert!(msg.contains("backend"));
             }
-            other => panic!("expected Failed(backend), got {:?}", other),
+            other => panic!("expected Failed(backend), got {other:?}"),
         }
     }
 
@@ -1213,7 +1245,7 @@ mod tests {
 
         match result {
             Err(MrUpdateError::Marker(MarkerError::Corrupted)) => {} // expected
-            other => panic!("expected Marker(Corrupted), got {:?}", other),
+            other => panic!("expected Marker(Corrupted), got {other:?}"),
         }
     }
 }

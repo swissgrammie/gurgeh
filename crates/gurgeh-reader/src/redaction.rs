@@ -55,10 +55,14 @@ const VENDORED_GITLEAKS: &str = include_str!("../rulesets/gitleaks.toml");
 /// is a fresh process on every Stop, which blows the SQ5 p95 < 100 ms
 /// budget. Every content rule carries a keyword prefilter, so a typical
 /// payload compiles a handful of rules at most.
+#[derive(Debug)]
 struct CompiledRule {
     id: String,
     pattern: String,
-    regex: std::sync::OnceLock<Option<regex::Regex>>,
+    /// Lazily compiled regex. A compile failure is cached as the diagnostic
+    /// string so [`Ruleset::compile_all`] can return it — a dead rule never
+    /// fails silently.
+    regex: std::sync::OnceLock<Result<regex::Regex, String>>,
     /// Shannon-entropy gate on the candidate secret (gitleaks `entropy`).
     entropy: Option<f64>,
     /// Capture group holding the secret; 0 = whole match.
@@ -68,25 +72,27 @@ struct CompiledRule {
 }
 
 impl CompiledRule {
-    /// The compiled regex, or `None` if the pattern fails to compile (the
-    /// failure is loud once, and [`Ruleset::compile_all`] turns a dead rule
-    /// into a red CI via the sanity test).
-    fn regex(&self) -> Option<&regex::Regex> {
+    /// Compile on first use and cache the outcome (regex or the failure
+    /// diagnostic).
+    fn compiled(&self) -> &Result<regex::Regex, String> {
         self.regex
             .get_or_init(|| match compile_rule_regex(&self.pattern) {
-                Ok(re) => Some(re),
-                Err(e) => {
-                    eprintln!("redaction: rule {} failed to compile: {e}", self.id);
-                    None
-                }
+                Ok(re) => Ok(re),
+                Err(e) => Err(format!("rule {} failed to compile: {e}", self.id)),
             })
-            .as_ref()
+    }
+
+    /// The compiled regex, or `None` if the pattern fails to compile (the
+    /// failure is recorded as a diagnostic — see [`Ruleset::compile_all`]).
+    fn regex(&self) -> Option<&regex::Regex> {
+        self.compiled().as_ref().ok()
     }
 }
 
+#[derive(Debug)]
 pub struct Ruleset {
     rules: Vec<CompiledRule>,
-    /// Path-only rules guard file *names* (the DenyList covers that
+    /// Path-only rules guard file *names* (the `DenyList` covers that
     /// boundary); their patterns are kept solely so `compile_all` can prove
     /// they still compile.
     sanity_only_patterns: Vec<(String, String)>,
@@ -99,7 +105,7 @@ struct GitleaksConfig {
     rules: Vec<GitleaksRule>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct GitleaksRule {
     id: String,
     #[serde(default)]
@@ -135,6 +141,10 @@ const SUPPLEMENTAL_RULES: &[SupplementalRule] = &[SupplementalRule {
 
 impl Ruleset {
     /// The vendored gitleaks ruleset + supplements, compiled once.
+    #[allow(
+        clippy::excessive_nesting,
+        reason = "sequential guard chain over vendored rule entries"
+    )]
     pub fn vendored() -> &'static Ruleset {
         static RULESET: OnceLock<Ruleset> = OnceLock::new();
         RULESET.get_or_init(|| {
@@ -179,28 +189,26 @@ impl Ruleset {
     }
 
     /// Force-compile every vendored pattern (content + path-only) and
-    /// return how many succeed. The sanity test asserts this equals
-    /// `total_rules` — a pattern the regex crate stops accepting is a red
-    /// CI, exactly as it was under eager compilation.
-    pub fn compile_all(&self) -> usize {
-        let content_ok = self
-            .rules
-            .iter()
-            .filter(|r| !SUPPLEMENTAL_RULES.iter().any(|s| s.id == r.id))
-            .filter(|r| r.regex().is_some())
-            .count();
-        let path_ok = self
-            .sanity_only_patterns
-            .iter()
-            .filter(|(id, pattern)| match compile_rule_regex(pattern) {
-                Ok(_) => true,
-                Err(e) => {
-                    eprintln!("redaction: rule {id} failed to compile: {e}");
-                    false
-                }
-            })
-            .count();
-        content_ok + path_ok
+    /// return the compile failures as diagnostics (empty = every rule
+    /// compiles). The sanity test asserts this is empty — a pattern the
+    /// regex crate stops accepting is a red CI, exactly as it was under
+    /// eager compilation.
+    pub fn compile_all(&self) -> Vec<String> {
+        let mut failures = Vec::new();
+        for rule in &self.rules {
+            if SUPPLEMENTAL_RULES.iter().any(|s| s.id == rule.id) {
+                continue;
+            }
+            if let Err(e) = rule.compiled() {
+                failures.push(e.clone());
+            }
+        }
+        for (id, pattern) in &self.sanity_only_patterns {
+            if let Err(e) = compile_rule_regex(pattern) {
+                failures.push(format!("rule {id} failed to compile: {e}"));
+            }
+        }
+        failures
     }
 }
 
@@ -215,6 +223,13 @@ fn compile_rule_regex(pattern: &str) -> Result<regex::Regex, regex::Error> {
 
 // ─── Entropy fallback (design §3, detect-secrets thresholds) ───────
 
+// Counts and ratios are bounded by string length; f64 precision loss is
+// irrelevant at these magnitudes (the audit's noise class).
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::cast_precision_loss,
+    reason = "entropy math on bounded string lengths; f64 precision irrelevant at these magnitudes"
+)]
 fn shannon_entropy(s: &str) -> f64 {
     if s.is_empty() {
         return 0.0;
@@ -272,13 +287,26 @@ fn is_no_hash_class(rule_id: &str) -> bool {
 
 fn truncated_sha256(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
-    hex::encode_upper_lower(&digest[..8])
+    let (head, _) = digest.split_at(8);
+    hex::encode_upper_lower(head)
 }
 
 // Tiny local hex encoder (avoids a dependency for 8 bytes).
 mod hex {
-    pub fn encode_upper_lower(bytes: &[u8]) -> String {
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    // Capacity math is bounded by input length; write! into a String is
+    // infallible (the std idiom) — see schema's hex_lower.
+    #[allow(
+        clippy::let_underscore_must_use,
+        clippy::arithmetic_side_effects,
+        reason = "capacity math bounded by input length; write! into a String is infallible"
+    )]
+    pub(super) fn encode_upper_lower(bytes: &[u8]) -> String {
+        let mut out = String::with_capacity(bytes.len() * 2);
+        for b in bytes {
+            use std::fmt::Write;
+            let _ = write!(out, "{b:02x}");
+        }
+        out
     }
 }
 
@@ -320,6 +348,11 @@ struct Span {
 
 /// The single egress choke point: no string reaches a network client
 /// without passing through here. Over-redact, never under-redact.
+#[allow(
+    clippy::excessive_nesting,
+    clippy::arithmetic_side_effects,
+    reason = "sequential guard chain over rule matches and spans; span math bounded by text length"
+)]
 pub fn redact_for_egress(text: &str) -> Redacted {
     let ruleset = Ruleset::vendored();
     let lower = text.to_lowercase();
@@ -335,9 +368,8 @@ pub fn redact_for_egress(text: &str) -> Redacted {
             continue;
         };
         for caps in regex.captures_iter(text) {
-            let m = match caps.get(rule.secret_group).or_else(|| caps.get(0)) {
-                Some(m) => m,
-                None => continue,
+            let Some(m) = caps.get(rule.secret_group).or_else(|| caps.get(0)) else {
+                continue;
             };
             if let Some(gate) = rule.entropy {
                 if shannon_entropy(m.as_str()) < gate {
@@ -410,8 +442,7 @@ pub fn redact_for_egress(text: &str) -> Redacted {
         let in_password_context = lines
             .iter()
             .find(|(a, b)| s.start >= *a && s.start < *b)
-            .map(|(a, b)| password_context_re().is_match(&text[*a..*b]))
-            .unwrap_or(false);
+            .is_some_and(|(a, b)| password_context_re().is_match(&text[*a..*b]));
         let rule_id = if in_password_context && !is_no_hash_class(&s.rule_id) {
             format!("{}-password-context", s.rule_id)
         } else {
@@ -429,6 +460,11 @@ pub fn redact_for_egress(text: &str) -> Redacted {
     }
 }
 
+// Indices are bounded by text length (start = i + 1 on a b'\n' position).
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "span indices bounded by text length"
+)]
 fn line_spans(text: &str) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
     let mut start = 0;
@@ -483,6 +519,7 @@ const DEFAULT_DENY: &[&str] = &[
     "secring.*",
 ];
 
+#[derive(Debug)]
 pub struct DenyList {
     set: globset::GlobSet,
 }
@@ -525,7 +562,7 @@ impl DenyList {
         let mut builder = globset::GlobSetBuilder::new();
         let all = DEFAULT_DENY
             .iter()
-            .map(|s| s.to_string())
+            .map(std::string::ToString::to_string)
             .chain(extra.iter().cloned());
         for pat in all {
             // Match the pattern at any depth: as a basename glob and as a
@@ -549,13 +586,12 @@ impl DenyList {
         }
         std::path::Path::new(path)
             .file_name()
-            .map(|n| self.set.is_match(n.to_string_lossy().as_ref()))
-            .unwrap_or(false)
+            .is_some_and(|n| self.set.is_match(n.to_string_lossy().as_ref()))
     }
 
     /// The annotation + inline marker for a denylisted file's contents.
     /// RQ1: denylist class carries no hash; length buckets to 2^n.
-    pub fn finding_for(&self, path: &str, field: &str, original_len: usize) -> RedactionFinding {
+    pub fn finding_for(path: &str, field: &str, original_len: usize) -> RedactionFinding {
         RedactionFinding {
             redacted: true,
             rule_id: format!("path-denylist:{}", basename(path)),
@@ -570,8 +606,7 @@ impl DenyList {
 fn basename(path: &str) -> String {
     std::path::Path::new(path)
         .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.to_string())
+        .map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned())
 }
 
 /// Inline replacement text for denylisted content (what the dashboard
@@ -634,7 +669,7 @@ pub fn scrub_hook_payload(deny: &DenyList, payload: &mut serde_json::Value) -> b
     for response_key in ["tool_response", "tool_output"] {
         if let Some(slot) = payload.get_mut(response_key) {
             let original_len = slot.to_string().len();
-            let finding = deny.finding_for(&path, response_key, original_len);
+            let finding = DenyList::finding_for(&path, response_key, original_len);
             *slot = serde_json::to_value(&finding)
                 .unwrap_or_else(|_| serde_json::Value::String(marker.clone()));
             scrubbed = true;
@@ -699,6 +734,7 @@ pub fn scrub_tool_call(
 /// [`redact_for_egress`] and returns schema-level markers. Deterministic for
 /// a given (payload, [`DETECTOR_VERSION`]) — what keeps re-ingest stable
 /// under an unchanged policy.
+#[derive(Debug, Default)]
 pub struct EngineRedactor;
 
 impl gurgeh_schema::event::Redactor for EngineRedactor {

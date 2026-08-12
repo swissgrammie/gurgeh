@@ -1,6 +1,6 @@
 //! Unexplained-change detection shared by runs and prompts (ITW-18).
 //!
-//! Two tiers, per the approved BUSINESS_PLAN §9 gate-#3 definition
+//! Two tiers, per the approved `BUSINESS_PLAN` §9 gate-#3 definition
 //! ("unexplained = VCS-diff files minus transcript-visible changes"):
 //!
 //! - **VCS tier** — when jj snapshots exist for the session set, the VCS
@@ -30,6 +30,10 @@ pub fn unexplained_files_for(sessions: &[&Session], fallback_root: &str) -> Vec<
 }
 
 /// VCS tier: jj-diff files minus transcript-visible minus prose-mentioned.
+#[allow(
+    clippy::excessive_nesting,
+    reason = "sequential guard chain over vcs files"
+)]
 fn vcs_tier(sessions: &[&Session], fallback_root: &str) -> Vec<String> {
     let transcript_visible: Vec<String> = sessions
         .iter()

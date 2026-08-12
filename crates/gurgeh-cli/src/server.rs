@@ -34,10 +34,10 @@ impl AppState {
         &self,
         f: impl FnOnce(&LocalStore) -> gurgeh_storage::Result<T>,
     ) -> Result<T, (StatusCode, String)> {
-        let store = self.store.lock().map_err(|_| {
+        let store = self.store.lock().map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "Lock poisoned".to_string(),
+                format!("Lock poisoned: {e}"),
             )
         })?;
         f(&store).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
@@ -73,7 +73,7 @@ pub async fn run_server_at_root(
     let app = build_router(state);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    println!("Listening on {}", addr);
+    println!("Listening on {addr}");
     axum::serve(listener, app).await?;
     Ok(())
 }
@@ -321,12 +321,17 @@ enum TimelineEntry {
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, String)>;
 
-fn bad_uuid() -> (StatusCode, String) {
-    (StatusCode::BAD_REQUEST, "Invalid UUID".to_string())
+// uuid::Error is formatted only; by-value keeps `map_err(bad_uuid)` clean.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "tiny error type; by-value keeps map_err(bad_uuid) concise"
+)]
+fn bad_uuid(e: uuid::Error) -> (StatusCode, String) {
+    (StatusCode::BAD_REQUEST, format!("Invalid UUID: {e}"))
 }
 
 fn not_found(what: &str) -> (StatusCode, String) {
-    (StatusCode::NOT_FOUND, format!("{} not found", what))
+    (StatusCode::NOT_FOUND, format!("{what} not found"))
 }
 
 fn to_session_list_entry(e: gurgeh_storage::SessionIndexEntry) -> SessionListEntry {
@@ -407,7 +412,7 @@ async fn get_run(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> ApiResult<serde_json::Value> {
-    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let uuid = Uuid::parse_str(&id).map_err(bad_uuid)?;
     let run = state
         .with_store(|s| s.get_run(uuid))?
         .ok_or_else(|| not_found("Run"))?;
@@ -420,7 +425,7 @@ async fn get_run_sessions(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> ApiResult<Vec<SessionListEntry>> {
-    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let uuid = Uuid::parse_str(&id).map_err(bad_uuid)?;
     let filter = SessionFilter {
         run_id: Some(uuid),
         ..Default::default()
@@ -435,7 +440,7 @@ async fn get_run_diff(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> ApiResult<Vec<DiffEntry>> {
-    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let uuid = Uuid::parse_str(&id).map_err(bad_uuid)?;
     let run = state
         .with_store(|s| s.get_run(uuid))?
         .ok_or_else(|| not_found("Run"))?;
@@ -485,7 +490,7 @@ async fn get_run_commits(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> ApiResult<Vec<serde_json::Value>> {
-    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let uuid = Uuid::parse_str(&id).map_err(bad_uuid)?;
     let run = state
         .with_store(|s| s.get_run(uuid))?
         .ok_or_else(|| not_found("Run"))?;
@@ -549,7 +554,7 @@ async fn get_run_directory_tree(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> ApiResult<Vec<DirectoryEntry>> {
-    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let uuid = Uuid::parse_str(&id).map_err(bad_uuid)?;
     let run = state
         .with_store(|s| s.get_run(uuid))?
         .ok_or_else(|| not_found("Run"))?;
@@ -560,8 +565,7 @@ async fn get_run_directory_tree(
     for f in &run.files_changed {
         let dir = std::path::Path::new(&f.path)
             .parent()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|| ".".to_string());
+            .map_or_else(|| ".".to_string(), |p| p.to_string_lossy().to_string());
         dirs.entry(dir).or_default().push(to_file_entry(f));
     }
 
@@ -586,7 +590,7 @@ async fn get_run_unexplained(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> ApiResult<Vec<FileEntry>> {
-    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let uuid = Uuid::parse_str(&id).map_err(bad_uuid)?;
     let run = state
         .with_store(|s| s.get_run(uuid))?
         .ok_or_else(|| not_found("Run"))?;
@@ -605,7 +609,7 @@ async fn get_run_hot_files(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> ApiResult<Vec<FileEntry>> {
-    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let uuid = Uuid::parse_str(&id).map_err(bad_uuid)?;
     let run = state
         .with_store(|s| s.get_run(uuid))?
         .ok_or_else(|| not_found("Run"))?;
@@ -624,7 +628,7 @@ async fn get_run_failing(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> ApiResult<Vec<SessionListEntry>> {
-    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let uuid = Uuid::parse_str(&id).map_err(bad_uuid)?;
     let filter = SessionFilter {
         run_id: Some(uuid),
         ..Default::default()
@@ -645,7 +649,7 @@ async fn patch_run_review(
     Path(id): Path<String>,
     Json(body): Json<ReviewPatch>,
 ) -> ApiResult<ReviewResult> {
-    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let uuid = Uuid::parse_str(&id).map_err(bad_uuid)?;
     let reviewer = body.reviewer.as_deref().unwrap_or("anonymous");
 
     match body.action.as_str() {
@@ -685,7 +689,7 @@ async fn patch_approve_passing(
     Path(id): Path<String>,
     Json(body): Json<ReviewPatch>,
 ) -> ApiResult<ReviewResult> {
-    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let uuid = Uuid::parse_str(&id).map_err(bad_uuid)?;
     let reviewer = body.reviewer.as_deref().unwrap_or("anonymous");
 
     let count = state.with_store(|s| s.approve_passing_sessions(uuid, reviewer))?;
@@ -714,7 +718,7 @@ async fn list_prompts(
         limit: params.limit,
     };
 
-    let entries = state.with_store(|s| s.list_prompts(filter))?;
+    let entries = state.with_store(|s| s.list_prompts(&filter))?;
 
     let result: Vec<PromptListEntry> = entries
         .into_iter()
@@ -745,7 +749,7 @@ async fn get_prompt(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> ApiResult<serde_json::Value> {
-    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let uuid = Uuid::parse_str(&id).map_err(bad_uuid)?;
     let prompt = state
         .with_store(|s| s.get_prompt(uuid))?
         .ok_or_else(|| not_found("Prompt"))?;
@@ -758,8 +762,8 @@ async fn get_prompt_sessions(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> ApiResult<Vec<serde_json::Value>> {
-    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
-    let sessions = state.with_store(|s| s.get_prompt_sessions(uuid))?;
+    let uuid = Uuid::parse_str(&id).map_err(bad_uuid)?;
+    let sessions = state.with_store(|s| s.get_prompt_sessions(&uuid))?;
     let entries: Vec<serde_json::Value> = sessions
         .iter()
         .map(|s| {
@@ -784,17 +788,21 @@ async fn get_prompt_sessions(
     Ok(Json(entries))
 }
 
+#[allow(
+    clippy::excessive_nesting,
+    reason = "sequential guard chain over conversation messages and tool calls"
+)]
 async fn get_prompt_conversation(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> ApiResult<Vec<TimelineEntry>> {
-    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let uuid = Uuid::parse_str(&id).map_err(bad_uuid)?;
     let prompt = state
         .with_store(|s| s.get_prompt(uuid))?
         .ok_or_else(|| not_found("Prompt"))?;
 
     // Load all sessions for this prompt
-    let sessions = state.with_store(|s| s.get_prompt_sessions(uuid))?;
+    let sessions = state.with_store(|s| s.get_prompt_sessions(&uuid))?;
 
     // Collect all conversation messages from all sessions with timestamps
     let mut timeline: Vec<(chrono::DateTime<chrono::Utc>, TimelineEntry)> = Vec::new();
@@ -903,7 +911,7 @@ async fn patch_prompt_review(
     Path(id): Path<String>,
     Json(body): Json<ReviewPatch>,
 ) -> ApiResult<ReviewResult> {
-    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let uuid = Uuid::parse_str(&id).map_err(bad_uuid)?;
     let reviewer = body.reviewer.as_deref().unwrap_or("anonymous");
 
     match body.action.as_str() {
@@ -932,7 +940,7 @@ async fn get_session(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> ApiResult<serde_json::Value> {
-    let uuid = Uuid::parse_str(&id).map_err(|_| bad_uuid())?;
+    let uuid = Uuid::parse_str(&id).map_err(bad_uuid)?;
     let session = state
         .with_store(|s| s.get_session(uuid))?
         .ok_or_else(|| not_found("Session"))?;
@@ -972,23 +980,21 @@ pub(crate) async fn get_review_current(
     )
 }
 
+#[allow(
+    clippy::excessive_nesting,
+    reason = "sequential guard chain over repo path, lock, and review build"
+)]
 fn build_review_current_or_placeholder(state: &AppState) -> ReviewCurrentResponse {
-    let repo_path = match resolve_review_repo_path(state) {
-        Some(p) => p,
-        None => {
-            eprintln!(
-                "gurgeh review: could not determine repo path (no project scope, cwd unavailable)"
-            );
-            return placeholder_review_response();
-        }
+    let Some(repo_path) = resolve_review_repo_path(state) else {
+        eprintln!(
+            "gurgeh review: could not determine repo path (no project scope, cwd unavailable)"
+        );
+        return placeholder_review_response();
     };
 
-    let store = match state.store.lock() {
-        Ok(s) => s,
-        Err(_) => {
-            eprintln!("gurgeh review: store mutex poisoned; returning placeholder");
-            return placeholder_review_response();
-        }
+    let Ok(store) = state.store.lock() else {
+        eprintln!("gurgeh review: store mutex poisoned; returning placeholder");
+        return placeholder_review_response();
     };
 
     match crate::review::build_review_current_response(&repo_path, &store) {
@@ -1117,6 +1123,10 @@ fn parse_prompt_sort_field(s: &str) -> PromptSortField {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    reason = "test fixtures with known shapes — positional/counter assertion idiom (same shape as the tests/*.rs per-file allows, report §4.1 item 4)"
+)]
 mod tests {
     use super::*;
     use gurgeh_schema::ReviewCurrentResponse;
@@ -1134,7 +1144,7 @@ mod tests {
         })
     }
 
-    /// Driving the handler against a non-git project_scope must NOT panic;
+    /// Driving the handler against a non-git `project_scope` must NOT panic;
     /// the error path falls back to the empty-placeholder response so the
     /// UI can render a friendly state.
     #[tokio::test]
@@ -1231,7 +1241,7 @@ mod tests {
         let state = make_test_state(None);
         let router = build_router(state);
         let id = Uuid::new_v4();
-        let status = patch_status(router, &format!("/api/prompts/{}/review", id), &[]).await;
+        let status = patch_status(router, &format!("/api/prompts/{id}/review"), &[]).await;
         assert_eq!(
             status,
             StatusCode::UNAUTHORIZED,
@@ -1247,7 +1257,7 @@ mod tests {
         let id = Uuid::new_v4();
         let status = patch_status(
             router,
-            &format!("/api/prompts/{}/review", id),
+            &format!("/api/prompts/{id}/review"),
             &[("x-gurgeh-token", token.as_str())],
         )
         .await;
@@ -1267,7 +1277,7 @@ mod tests {
         let id = Uuid::new_v4();
         let status = patch_status(
             router,
-            &format!("/api/runs/{}/review", id),
+            &format!("/api/runs/{id}/review"),
             &[
                 ("x-gurgeh-token", token.as_str()),
                 ("origin", "https://evil.example"),
@@ -1289,7 +1299,7 @@ mod tests {
         let id = Uuid::new_v4();
         let status = patch_status(
             router,
-            &format!("/api/prompts/{}/review", id),
+            &format!("/api/prompts/{id}/review"),
             &[
                 ("x-gurgeh-token", token.as_str()),
                 ("origin", "http://127.0.0.1:3000"),
@@ -1318,8 +1328,8 @@ mod tests {
 
     /// The observed-vs-narrated UI needs the observed exit code ON the tool
     /// call it belongs to. The data lives on `Session.commands` (merged from
-    /// the hook spool, correlated by tool_use_id); the conversation endpoint
-    /// must join it onto the serialized tool_calls. Uses the demo store's
+    /// the hook spool, correlated by `tool_use_id`); the conversation endpoint
+    /// must join it onto the serialized `tool_calls`. Uses the demo store's
     /// caught-failure fixture: pytest stdout says "12 passed", observed exit 1.
     #[tokio::test]
     async fn conversation_tool_calls_carry_observed_exit_codes() {
@@ -1330,7 +1340,7 @@ mod tests {
         let store = LocalStore::open(&root).expect("open demo store");
 
         let caught = store
-            .list_prompts(gurgeh_storage::PromptFilter::default())
+            .list_prompts(&gurgeh_storage::PromptFilter::default())
             .expect("list prompts")
             .into_iter()
             .find(|p| p.user_message.contains("webhook signature"))

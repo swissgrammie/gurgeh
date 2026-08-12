@@ -1,6 +1,6 @@
 //! Streaming JSONL parser for Claude Code session transcripts.
 //!
-//! Reads `.jsonl` files line-by-line via BufReader, extracts conversation
+//! Reads `.jsonl` files line-by-line via `BufReader`, extracts conversation
 //! messages, tool calls, file changes, commands, compaction events, and
 //! assembles them into a `Session`.
 
@@ -36,11 +36,17 @@ struct RawRecord {
     /// session's time window — jj attribution must be skipped.
     timestamp_fell_back: bool,
     uuid: String,
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "kept for schema completeness; the v3 event log reads parent_uuid, the session view does not"
+    )]
     parent_uuid: Option<String>,
     logical_parent_uuid: Option<String>,
     message: Option<Value>,
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "kept for schema completeness; unused by the session view"
+    )]
     content: Option<String>,
     is_compact_summary: bool,
     cwd: Option<String>,
@@ -54,7 +60,7 @@ struct RawRecord {
 
 /// Parse a JSONL file into a Session.
 ///
-/// Uses BufReader for streaming -- never reads entire file into memory.
+/// Uses `BufReader` for streaming -- never reads entire file into memory.
 pub fn parse_jsonl_file(path: &Path, project_path: &str) -> Result<Session> {
     let file = std::fs::File::open(path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -67,7 +73,12 @@ pub fn parse_jsonl_file(path: &Path, project_path: &str) -> Result<Session> {
     parse_jsonl_reader(reader, project_path)
 }
 
-/// Parse JSONL from any BufRead source.
+/// Parse JSONL from any `BufRead` source.
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::excessive_nesting,
+    reason = "line_idx+1 counters bounded by file size; sequential guard chain"
+)]
 pub fn parse_jsonl_reader<R: BufRead>(reader: R, project_path: &str) -> Result<Session> {
     let mut records = Vec::new();
     let mut warnings = Vec::new();
@@ -93,7 +104,7 @@ pub fn parse_jsonl_reader<R: BufRead>(reader: R, project_path: &str) -> Result<S
         return Ok(session);
     }
 
-    assemble_session(&records, project_path, &warnings)
+    Ok(assemble_session(&records, project_path, &warnings))
 }
 
 fn parse_raw_record(line: &str, line_num: usize) -> Result<RawRecord> {
@@ -156,36 +167,39 @@ fn parse_raw_record(line: &str, line_num: usize) -> Result<RawRecord> {
     let parent_uuid = v
         .get("parentUuid")
         .and_then(|p| p.as_str())
-        .map(|s| s.to_string());
+        .map(std::string::ToString::to_string);
 
     let logical_parent_uuid = v
         .get("logicalParentUuid")
         .and_then(|p| p.as_str())
-        .map(|s| s.to_string());
+        .map(std::string::ToString::to_string);
 
     let message = v.get("message").cloned();
 
     let subtype = v
         .get("subtype")
         .and_then(|s| s.as_str())
-        .map(|s| s.to_string());
+        .map(std::string::ToString::to_string);
 
     let content = v
         .get("content")
         .and_then(|c| c.as_str())
-        .map(|s| s.to_string());
+        .map(std::string::ToString::to_string);
 
     let is_compact_summary = v
         .get("isCompactSummary")
-        .and_then(|b| b.as_bool())
+        .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
 
-    let cwd = v.get("cwd").and_then(|c| c.as_str()).map(|s| s.to_string());
+    let cwd = v
+        .get("cwd")
+        .and_then(|c| c.as_str())
+        .map(std::string::ToString::to_string);
 
     let slug = v
         .get("slug")
         .and_then(|s| s.as_str())
-        .map(|s| s.to_string());
+        .map(std::string::ToString::to_string);
 
     let compact_metadata = v.get("compactMetadata").cloned();
 
@@ -211,11 +225,13 @@ fn parse_raw_record(line: &str, line_num: usize) -> Result<RawRecord> {
 // Session assembly
 // ─────────────────────────────────────────────────────────────
 
-fn assemble_session(
-    records: &[RawRecord],
-    project_path: &str,
-    _warnings: &[String],
-) -> Result<Session> {
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::excessive_nesting,
+    clippy::too_many_lines,
+    reason = "msg_index counter; sequential guard chain; one assembly pass over record kinds"
+)]
+fn assemble_session(records: &[RawRecord], project_path: &str, _warnings: &[String]) -> Session {
     // Determine the source session ID (most common sessionId field)
     let session_id = detect_session_id(records);
     let mut session = Session::new(session_id.clone(), project_path.to_string());
@@ -314,17 +330,16 @@ fn assemble_session(
                     .as_ref()
                     .and_then(|m| m.get("trigger"))
                     .and_then(|t| t.as_str())
-                    .map(|t| match t {
+                    .map_or(CompactionTrigger::Auto, |t| match t {
                         "manual" => CompactionTrigger::Manual,
                         _ => CompactionTrigger::Auto,
-                    })
-                    .unwrap_or(CompactionTrigger::Auto);
+                    });
 
                 let pre_tokens = rec
                     .compact_metadata
                     .as_ref()
                     .and_then(|m| m.get("preTokens"))
-                    .and_then(|t| t.as_u64());
+                    .and_then(serde_json::Value::as_u64);
 
                 let last_msg_uuid = rec.logical_parent_uuid.clone().unwrap_or_default();
 
@@ -389,7 +404,7 @@ fn assemble_session(
                     if let Some(cmd) = extract_command(
                         &paired.tool_name,
                         &paired.input,
-                        &result,
+                        result.as_deref(),
                         rec.timestamp,
                         paired.tool_use_id.clone(),
                     ) {
@@ -419,7 +434,7 @@ fn assemble_session(
 
     session.conversation = messages;
     session.compactions = compactions;
-    session.commands = commands.clone();
+    session.commands.clone_from(&commands);
 
     // Build files_read
     session.files_read = files_read_map
@@ -451,10 +466,11 @@ fn assemble_session(
         version: None,
     };
 
-    Ok(session)
+    session
 }
 
 /// Detect the primary session ID (most frequent sessionId across records).
+#[allow(clippy::arithmetic_side_effects, reason = "bounded occurrence counter")]
 fn detect_session_id(records: &[RawRecord]) -> String {
     let mut counts: HashMap<&str, usize> = HashMap::new();
     for rec in records {
@@ -473,6 +489,10 @@ fn detect_session_id(records: &[RawRecord]) -> String {
 // Message content extraction
 // ─────────────────────────────────────────────────────────────
 
+#[allow(
+    clippy::excessive_nesting,
+    reason = "sequential guard chain; early-return refactor would obscure the record-type dispatch"
+)]
 fn extract_message_content(message: Option<&Value>, _record_type: &str) -> (String, Vec<ToolCall>) {
     let Some(msg) = message else {
         return (String::new(), Vec::new());
@@ -498,9 +518,6 @@ fn extract_message_content(message: Option<&Value>, _record_type: &str) -> (Stri
                             text_parts.push(t.to_string());
                         }
                     }
-                    Some("thinking") => {
-                        // Skip thinking blocks for conversation text
-                    }
                     Some("tool_use") => {
                         let tool_name = block
                             .get("name")
@@ -510,7 +527,7 @@ fn extract_message_content(message: Option<&Value>, _record_type: &str) -> (Stri
                         let input = block
                             .get("input")
                             .cloned()
-                            .unwrap_or(Value::Object(Default::default()));
+                            .unwrap_or(Value::Object(serde_json::Map::new()));
 
                         // Keep the tool_use id: it pairs results here and
                         // correlates hook-event spool entries at merge time.
@@ -529,9 +546,8 @@ fn extract_message_content(message: Option<&Value>, _record_type: &str) -> (Stri
                             tool_use_id,
                         });
                     }
-                    Some("tool_result") => {
-                        // Results are collected separately for pairing
-                    }
+                    // Results are collected separately for pairing, and
+                    // thinking blocks are skipped — no-ops.
                     _ => {}
                 }
             }
@@ -542,7 +558,11 @@ fn extract_message_content(message: Option<&Value>, _record_type: &str) -> (Stri
     }
 }
 
-/// Collect tool_result blocks from content for later pairing.
+/// Collect `tool_result` blocks from content for later pairing.
+#[allow(
+    clippy::excessive_nesting,
+    reason = "sequential guard chain over JSON shapes"
+)]
 fn collect_tool_results(content: &Value, results: &mut HashMap<String, String>) {
     if let Value::Array(blocks) = content {
         for block in blocks {
@@ -571,6 +591,10 @@ fn collect_tool_results(content: &Value, results: &mut HashMap<String, String>) 
 // File access / change extraction
 // ─────────────────────────────────────────────────────────────
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "bounded line-count math on parsed strings"
+)]
 fn extract_file_access(
     tool_name: &str,
     input: &Value,
@@ -592,6 +616,11 @@ fn extract_file_access(
     }
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    reason = "u32 line counts from bounded strings; += accumulation cannot overflow a real transcript"
+)]
 fn extract_file_change(tool_name: &str, input: &Value, map: &mut HashMap<String, FileChange>) {
     match tool_name {
         "Write" | "write" => {
@@ -687,6 +716,12 @@ fn sanitize_bash_path_token(tok: &str) -> Option<String> {
 
 /// Extract file operations from bash commands (heuristic).
 /// Covers: rm, mv, cp, touch, sed -i, and output redirects (> / >>).
+#[allow(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::excessive_nesting,
+    reason = "token indices from find()/guarded scans over the command string; sequential guard chain"
+)]
 fn extract_bash_file_ops(cmd: &str, map: &mut HashMap<String, FileChange>) {
     let parts: Vec<&str> = cmd.split_whitespace().collect();
     if parts.is_empty() {
@@ -776,7 +811,7 @@ fn extract_bash_file_ops(cmd: &str, map: &mut HashMap<String, FileChange>) {
 fn extract_command(
     tool_name: &str,
     input: &Value,
-    result: &Option<String>,
+    result: Option<&str>,
     timestamp: DateTime<Utc>,
     tool_use_id: Option<String>,
 ) -> Option<CommandExecution> {
@@ -787,12 +822,12 @@ fn extract_command(
     let command = input.get("command").and_then(|c| c.as_str())?;
 
     // Try to parse exit code from result
-    let exit_code = parse_exit_code_from_result(result.as_deref());
+    let exit_code = parse_exit_code_from_result(result);
 
     Some(CommandExecution {
         command: command.to_string(),
         exit_code,
-        stdout: result.clone(),
+        stdout: result.map(std::string::ToString::to_string),
         stderr: None,
         timestamp,
         duration_ms: None,
@@ -833,6 +868,11 @@ fn parse_exit_code_from_result(result: Option<&str>) -> Option<i32> {
 /// True if the text mentions "failed" in a way that indicates real failures:
 /// either a preceding count greater than zero ("2 failed") or no count at all
 /// ("test result: FAILED."). "0 failed" does not count.
+#[allow(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "bounded scan counters/indices over the lowered message"
+)]
 fn has_nonzero_failed_mention(lower: &str) -> bool {
     let bytes = lower.as_bytes();
     let mut search_from = 0;
@@ -851,11 +891,7 @@ fn has_nonzero_failed_mention(lower: &str) -> bool {
             // No numeric count before "failed" (e.g. "test result: failed.")
             return true;
         }
-        if lower[start..end]
-            .parse::<u64>()
-            .map(|n| n > 0)
-            .unwrap_or(true)
-        {
+        if lower[start..end].parse::<u64>().map_or(true, |n| n > 0) {
             return true;
         }
         search_from = idx + "failed".len();
@@ -955,6 +991,11 @@ fn detect_agent_team(session: &Session) -> Option<AgentTeamInfo> {
     None
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::excessive_nesting,
+    reason = "bounded counters; sequential guard chain"
+)]
 fn extract_file_ownership(text: &str) -> Option<String> {
     // Look for patterns like "file_ownership: crates/reader/**" or "Your file ownership: crates/reader/**"
     for line in text.lines() {
@@ -1001,7 +1042,7 @@ const BUILD_PATTERNS: &[&str] = &[
     "tsc",
 ];
 
-/// Derive SessionOutcome from the last test/build command exit code.
+/// Derive `SessionOutcome` from the last test/build command exit code.
 pub fn derive_session_outcome(commands: &[CommandExecution]) -> SessionOutcome {
     if commands.is_empty() {
         return SessionOutcome::Incomplete;
@@ -1046,7 +1087,7 @@ fn is_build_command(cmd: &str) -> bool {
 // Unexplained change detection
 // ─────────────────────────────────────────────────────────────
 
-/// Mark files_changed with discussed_in_conversation.
+/// Mark `files_changed` with `discussed_in_conversation`.
 ///
 /// "Discussed" means the file was mentioned in the conversation prose or was
 /// the explicit target of a NON-mutating tool call (Read/Grep/...). A mutating
@@ -1054,6 +1095,11 @@ fn is_build_command(cmd: &str) -> bool {
 /// would make the unexplained-changes flag self-defeating. Matching is
 /// path-suffix aware: a fully-qualified mention of a *different* file with the
 /// same name does not count, and substrings inside longer tokens don't count.
+#[allow(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "bounded counters over session fields"
+)]
 fn mark_discussed_files(session: &mut Session) {
     let haystack = discussed_haystack(session);
     for file_change in &mut session.files_changed {
@@ -1097,6 +1143,11 @@ pub(crate) fn discussed_haystack(session: &Session) -> String {
 /// "reconfig.rsync" doesn't count), and (b) the token's path components are a
 /// mutual suffix of the target path's components (so "crates/x/src/lib.rs"
 /// doesn't explain "y/src/lib.rs", while a bare "lib.rs" explains either).
+#[allow(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "indices derive from find() plus guarded while loops (tok_start>0, tok_end<len); audit §1.4 verified this class safe"
+)]
 pub(crate) fn text_mentions_path(text: &str, path: &str) -> bool {
     let filename = Path::new(path)
         .file_name()
@@ -1164,7 +1215,10 @@ pub(crate) fn text_mentions_path(text: &str, path: &str) -> bool {
 
 /// Enhanced unexplained detection: also check referenced spec files.
 /// Call this after initial parsing to layer in spec-based detection.
-pub fn check_specs_for_files(session: &mut Session, spec_contents: &HashMap<String, String>) {
+pub fn check_specs_for_files<S: std::hash::BuildHasher>(
+    session: &mut Session,
+    spec_contents: &std::collections::HashMap<String, String, S>,
+) {
     for file_change in &mut session.files_changed {
         if file_change.discussed_in_conversation == Some(true) {
             continue; // Already explained
@@ -1200,6 +1254,10 @@ pub fn check_specs_for_files(session: &mut Session, spec_contents: &HashMap<Stri
 
 /// Extract spec file references from conversation text.
 /// Looks for patterns like "/specs/something.md" or "Read spec: /specs/..."
+#[allow(
+    clippy::excessive_nesting,
+    reason = "sequential guard chain over JSON shapes"
+)]
 pub fn extract_spec_references(session: &Session) -> Vec<String> {
     let mut refs = Vec::new();
     for msg in &session.conversation {
@@ -1209,7 +1267,7 @@ pub fn extract_spec_references(session: &Session) -> Vec<String> {
         // Check tool call file paths
         for tc in &msg.tool_calls {
             if let Some(path) = tc.input.get("file_path").and_then(|p| p.as_str()) {
-                if (path.contains("/specs/") || path.ends_with(".md"))
+                if (path.contains("/specs/") || path.to_ascii_lowercase().ends_with(".md"))
                     && !refs.contains(&path.to_string())
                 {
                     refs.push(path.to_string());
@@ -1224,7 +1282,9 @@ fn extract_spec_paths_from_text(text: &str, refs: &mut Vec<String>) {
     // Match /specs/*.md patterns
     for word in text.split_whitespace() {
         let clean = word.trim_matches(|c: char| c == '(' || c == ')' || c == '"' || c == '\'');
-        if clean.contains("/specs/") && clean.ends_with(".md") && !refs.contains(&clean.to_string())
+        if clean.contains("/specs/")
+            && clean.to_ascii_lowercase().ends_with(".md")
+            && !refs.contains(&clean.to_string())
         {
             refs.push(clean.to_string());
         }
@@ -1273,6 +1333,10 @@ pub struct SessionIndexEntry {
 // ─────────────────────────────────────────────────────────────
 
 #[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    reason = "test fixtures with known shapes — positional assertion idiom"
+)]
 mod tests {
     use super::*;
     use std::io::Cursor;
@@ -1417,7 +1481,7 @@ mod tests {
             "should have compaction events"
         );
         assert_eq!(session.compactions[0].trigger, CompactionTrigger::Auto);
-        assert_eq!(session.compactions[0].pre_tokens, Some(167219));
+        assert_eq!(session.compactions[0].pre_tokens, Some(167_219));
     }
 
     #[test]

@@ -1,11 +1,11 @@
-//! GitLab API client for the `gurgeh mr-update` flow.
+//! `GitLab` API client for the `gurgeh mr-update` flow.
 //!
 //! This module provides a small, hand-written `reqwest`-based wrapper around
-//! the four GitLab REST endpoints Gurgeh needs to populate a Merge
+//! the four `GitLab` REST endpoints Gurgeh needs to populate a Merge
 //! Request's description with intent provenance:
 //!
 //! 1. Locate an open MR by source branch.
-//! 2. Fetch an MR's description (with ETag for optimistic concurrency).
+//! 2. Fetch an MR's description (with `ETag` for optimistic concurrency).
 //! 3. PATCH an MR's description, optionally with `If-Match` for ETag-aware
 //!    concurrent edit handling.
 //! 4. (Pure helper) Best-effort parse a numeric project id from a `git remote`
@@ -31,13 +31,13 @@
 
 use serde::Deserialize;
 
-/// Errors produced by the GitLab client.
+/// Errors produced by the `GitLab` client.
 ///
 /// Variants are designed to give callers actionable next steps without
 /// leaking the PAT or other sensitive request details.
 #[derive(thiserror::Error, Debug)]
 pub enum GitlabError {
-    /// The token was rejected by GitLab.
+    /// The token was rejected by `GitLab`.
     ///
     /// The wedge's design is "do not queue on auth errors": auth is the
     /// actor's problem, not the network's.
@@ -53,7 +53,7 @@ pub enum GitlabError {
     /// and retry once.
     #[error("MR description was modified concurrently; refetch and retry once")]
     ETagMismatch {
-        /// The latest description as fetched from GitLab on the conflict
+        /// The latest description as fetched from `GitLab` on the conflict
         /// response, so the caller can rebuild its marker block without a
         /// second round-trip.
         latest_description: String,
@@ -69,15 +69,15 @@ pub enum GitlabError {
     #[error("Required env var not set: {var_name}. Set it in your shell rc.")]
     ConfigMissing { var_name: String },
 
-    /// Catch-all for unexpected GitLab responses (4xx other than 401/404/412).
+    /// Catch-all for unexpected `GitLab` responses (4xx other than 401/404/412).
     #[error("GitLab API error: {0}")]
     Other(String),
 }
 
-/// A GitLab merge request, decoded from the JSON returned by
+/// A `GitLab` merge request, decoded from the JSON returned by
 /// `GET /projects/:id/merge_requests`.
 ///
-/// This is a deliberately small subset of GitLab's MR shape — only the
+/// This is a deliberately small subset of `GitLab`'s MR shape — only the
 /// fields Gurgeh needs. Additional fields are ignored on decode.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct MergeRequest {
@@ -104,11 +104,11 @@ pub struct MergeRequest {
 pub struct MrDescription {
     /// MR description body.
     pub description: String,
-    /// ETag (or weak ETag) from the GET response, if GitLab sent one.
+    /// `ETag` (or weak `ETag`) from the GET response, if `GitLab` sent one.
     pub etag: Option<String>,
 }
 
-/// Hand-written `reqwest` wrapper for the four GitLab endpoints Gurgeh
+/// Hand-written `reqwest` wrapper for the four `GitLab` endpoints Gurgeh
 /// uses.
 ///
 /// Construct via [`GitlabClient::from_env`] in production code, or
@@ -122,7 +122,7 @@ pub struct GitlabClient {
 }
 
 impl GitlabClient {
-    /// Build a client from the three Gurgeh GitLab env vars. Returns
+    /// Build a client from the three Gurgeh `GitLab` env vars. Returns
     /// [`GitlabError::ConfigMissing`] for the first one that is unset.
     ///
     /// This wrapper is intentionally thin: the real validation work lives in
@@ -131,22 +131,21 @@ impl GitlabClient {
         let base_url = read_env("GURGEH_GITLAB_URL")?;
         let token = read_env("GURGEH_GITLAB_TOKEN")?;
         let project_id_str = read_env("GURGEH_GITLAB_PROJECT_ID")?;
-        let project_id = project_id_str.parse::<u64>().map_err(|_| {
+        let project_id = project_id_str.parse::<u64>().map_err(|e| {
             GitlabError::Other(format!(
-                "GURGEH_GITLAB_PROJECT_ID must be a positive integer; got {:?}",
-                project_id_str
+                "GURGEH_GITLAB_PROJECT_ID must be a positive integer; got {project_id_str:?} ({e})"
             ))
         })?;
-        Self::new(base_url, token, project_id)
+        Self::new(&base_url, token, project_id)
     }
 
     /// Construct a client from explicit values. Used by tests to point at a
     /// mock server, and by [`Self::from_env`] after env-var resolution.
-    pub fn new(base_url: String, token: String, project_id: u64) -> Result<Self, GitlabError> {
+    pub fn new(base_url: &str, token: String, project_id: u64) -> Result<Self, GitlabError> {
         let http = reqwest::Client::builder()
             .user_agent(concat!("gurgeh/", env!("CARGO_PKG_VERSION")))
             .build()
-            .map_err(|e| GitlabError::Network(format!("failed to build http client: {}", e)))?;
+            .map_err(|e| GitlabError::Network(format!("failed to build http client: {e}")))?;
         Ok(Self {
             base_url: base_url.trim_end_matches('/').to_string(),
             token,
@@ -175,11 +174,11 @@ impl GitlabClient {
             .query(&[("source_branch", source_branch), ("state", "opened")])
             .send()
             .await
-            .map_err(network_err)?;
+            .map_err(|e| network_err(&e))?;
 
         let status = resp.status();
         if status.is_success() {
-            let mrs: Vec<MergeRequest> = resp.json().await.map_err(network_err)?;
+            let mrs: Vec<MergeRequest> = resp.json().await.map_err(|e| network_err(&e))?;
             return Ok(mrs.into_iter().next());
         }
         Err(map_status(
@@ -190,7 +189,7 @@ impl GitlabClient {
         .await)
     }
 
-    /// Fetch an MR's description plus its ETag (when present).
+    /// Fetch an MR's description plus its `ETag` (when present).
     pub async fn fetch_mr_description(&self, iid: u64) -> Result<MrDescription, GitlabError> {
         let url = format!(
             "{}/api/v4/projects/{}/merge_requests/{}",
@@ -202,7 +201,7 @@ impl GitlabClient {
             .bearer_auth(&self.token)
             .send()
             .await
-            .map_err(network_err)?;
+            .map_err(|e| network_err(&e))?;
 
         let status = resp.status();
         if status.is_success() {
@@ -210,14 +209,14 @@ impl GitlabClient {
                 .headers()
                 .get(reqwest::header::ETAG)
                 .and_then(|v| v.to_str().ok())
-                .map(|s| s.to_string());
-            let body: MrShowResponse = resp.json().await.map_err(network_err)?;
+                .map(std::string::ToString::to_string);
+            let body: MrShowResponse = resp.json().await.map_err(|e| network_err(&e))?;
             return Ok(MrDescription {
                 description: body.description.unwrap_or_default(),
                 etag,
             });
         }
-        Err(map_status(status, format!("MR !{}", iid), resp).await)
+        Err(map_status(status, format!("MR !{iid}"), resp).await)
     }
 
     /// PATCH an MR's description, optionally with an `If-Match` header for
@@ -241,7 +240,7 @@ impl GitlabClient {
         if let Some(etag) = expected_etag {
             req = req.header(reqwest::header::IF_MATCH, etag);
         }
-        let resp = req.send().await.map_err(network_err)?;
+        let resp = req.send().await.map_err(|e| network_err(&e))?;
         let status = resp.status();
         if status.is_success() {
             return Ok(());
@@ -254,7 +253,7 @@ impl GitlabClient {
                 latest_description: latest.description,
             });
         }
-        Err(map_status(status, format!("MR !{} update", iid), resp).await)
+        Err(map_status(status, format!("MR !{iid} update"), resp).await)
     }
 }
 
@@ -299,10 +298,15 @@ async fn map_status(
 }
 
 /// Map a transport-level `reqwest::Error` to a Gurgeh network error.
-fn network_err(e: reqwest::Error) -> GitlabError {
+fn network_err(e: &reqwest::Error) -> GitlabError {
     GitlabError::Network(e.to_string())
 }
 
+// idx+marker.len() derives from find() — in-bounds by construction.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "find()-derived slice offsets are in-bounds by construction"
+)]
 fn truncate(s: &str, max: usize) -> String {
     if s.len() <= max {
         s.to_string()
@@ -314,16 +318,16 @@ fn truncate(s: &str, max: usize) -> String {
     }
 }
 
-/// Internal response shape for `GET /merge_requests/:iid`. The full GitLab
+/// Internal response shape for `GET /merge_requests/:iid`. The full `GitLab`
 /// payload has many more fields; we only need `description`.
 #[derive(Deserialize)]
 struct MrShowResponse {
     description: Option<String>,
 }
 
-/// Best-effort parse of a numeric GitLab project id from a `git remote` URL.
+/// Best-effort parse of a numeric `GitLab` project id from a `git remote` URL.
 ///
-/// This is intentionally limited: GitLab's numeric project id is **not**
+/// This is intentionally limited: `GitLab`'s numeric project id is **not**
 /// derivable from `https://host/group/repo.git` or `git@host:group/repo.git`
 /// without an API round-trip (the URL carries the path-encoded "group/repo"
 /// slug, not the integer id). Gurgeh's contract is therefore that
@@ -339,6 +343,13 @@ struct MrShowResponse {
 ///
 /// Callers MUST prefer `GURGEH_GITLAB_PROJECT_ID` when set; this function
 /// is best-effort by design.
+// idx+marker.len() derives from find() — in-bounds by construction; the
+// guard chain over URL forms is sequential.
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::excessive_nesting,
+    reason = "find()-derived slice offsets are in-bounds by construction; sequential guard chain over URL forms"
+)]
 pub fn parse_project_id_from_remote(remote_url: &str) -> Option<u64> {
     let trimmed = remote_url.trim();
     if trimmed.is_empty() {
@@ -350,7 +361,7 @@ pub fn parse_project_id_from_remote(remote_url: &str) -> Option<u64> {
     for marker in &["/-/projects/", "/api/v4/projects/"] {
         if let Some(idx) = trimmed.find(marker) {
             let rest = &trimmed[idx + marker.len()..];
-            let id_str: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            let id_str: String = rest.chars().take_while(char::is_ascii_digit).collect();
             if !id_str.is_empty() {
                 if let Ok(id) = id_str.parse::<u64>() {
                     return Some(id);
@@ -412,7 +423,7 @@ mod tests {
     }
 
     fn make_client(base_url: &str) -> GitlabClient {
-        GitlabClient::new(base_url.to_string(), "test-token".to_string(), 42)
+        GitlabClient::new(base_url, "test-token".to_string(), 42)
             .expect("client construction must succeed")
     }
 
@@ -495,7 +506,9 @@ mod tests {
 
     #[test]
     fn from_env_missing_url_returns_config_missing() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _u = EnvGuard::unset("GURGEH_GITLAB_URL");
         let _t = EnvGuard::set("GURGEH_GITLAB_TOKEN", "tok");
         let _p = EnvGuard::set("GURGEH_GITLAB_PROJECT_ID", "1");
@@ -504,13 +517,15 @@ mod tests {
             Err(GitlabError::ConfigMissing { var_name }) => {
                 assert_eq!(var_name, "GURGEH_GITLAB_URL");
             }
-            other => panic!("expected ConfigMissing(GURGEH_GITLAB_URL), got {:?}", other),
+            other => panic!("expected ConfigMissing(GURGEH_GITLAB_URL), got {other:?}"),
         }
     }
 
     #[test]
     fn from_env_missing_token_returns_config_missing() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _u = EnvGuard::set("GURGEH_GITLAB_URL", "https://gitlab.example.com");
         let _t = EnvGuard::unset("GURGEH_GITLAB_TOKEN");
         let _p = EnvGuard::set("GURGEH_GITLAB_PROJECT_ID", "1");
@@ -519,16 +534,15 @@ mod tests {
             Err(GitlabError::ConfigMissing { var_name }) => {
                 assert_eq!(var_name, "GURGEH_GITLAB_TOKEN");
             }
-            other => panic!(
-                "expected ConfigMissing(GURGEH_GITLAB_TOKEN), got {:?}",
-                other
-            ),
+            other => panic!("expected ConfigMissing(GURGEH_GITLAB_TOKEN), got {other:?}"),
         }
     }
 
     #[test]
     fn from_env_missing_project_id_returns_config_missing() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _u = EnvGuard::set("GURGEH_GITLAB_URL", "https://gitlab.example.com");
         let _t = EnvGuard::set("GURGEH_GITLAB_TOKEN", "tok");
         let _p = EnvGuard::unset("GURGEH_GITLAB_PROJECT_ID");
@@ -537,16 +551,15 @@ mod tests {
             Err(GitlabError::ConfigMissing { var_name }) => {
                 assert_eq!(var_name, "GURGEH_GITLAB_PROJECT_ID");
             }
-            other => panic!(
-                "expected ConfigMissing(GURGEH_GITLAB_PROJECT_ID), got {:?}",
-                other
-            ),
+            other => panic!("expected ConfigMissing(GURGEH_GITLAB_PROJECT_ID), got {other:?}"),
         }
     }
 
     #[test]
     fn from_env_non_numeric_project_id_returns_other() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _u = EnvGuard::set("GURGEH_GITLAB_URL", "https://gitlab.example.com");
         let _t = EnvGuard::set("GURGEH_GITLAB_TOKEN", "tok");
         let _p = EnvGuard::set("GURGEH_GITLAB_PROJECT_ID", "not-a-number");
@@ -555,17 +568,18 @@ mod tests {
             Err(GitlabError::Other(msg)) => {
                 assert!(
                     msg.contains("GURGEH_GITLAB_PROJECT_ID"),
-                    "error must name the offending var; got: {}",
-                    msg
+                    "error must name the offending var; got: {msg}"
                 );
             }
-            other => panic!("expected Other, got {:?}", other),
+            other => panic!("expected Other, got {other:?}"),
         }
     }
 
     #[test]
     fn from_env_happy_path_constructs_client() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _u = EnvGuard::set("GURGEH_GITLAB_URL", "https://gitlab.example.com/");
         let _t = EnvGuard::set("GURGEH_GITLAB_TOKEN", "tok");
         let _p = EnvGuard::set("GURGEH_GITLAB_PROJECT_ID", "42");
@@ -642,7 +656,7 @@ mod tests {
         let client = make_client(&server.uri());
         match client.locate_mr_by_branch("any").await {
             Err(GitlabError::Unauthorized) => {}
-            other => panic!("expected Unauthorized, got {:?}", other),
+            other => panic!("expected Unauthorized, got {other:?}"),
         }
     }
 
@@ -661,11 +675,10 @@ mod tests {
             Err(GitlabError::NotFound(ctx)) => {
                 assert!(
                     ctx.contains("42"),
-                    "context must reference the project id; got: {}",
-                    ctx
+                    "context must reference the project id; got: {ctx}"
                 );
             }
-            other => panic!("expected NotFound, got {:?}", other),
+            other => panic!("expected NotFound, got {other:?}"),
         }
     }
 
@@ -684,11 +697,10 @@ mod tests {
             Err(GitlabError::Network(msg)) => {
                 assert!(
                     msg.contains("503"),
-                    "network error must include status code; got: {}",
-                    msg
+                    "network error must include status code; got: {msg}"
                 );
             }
-            other => panic!("expected Network, got {:?}", other),
+            other => panic!("expected Network, got {other:?}"),
         }
     }
 
@@ -750,7 +762,7 @@ mod tests {
         let client = make_client(&server.uri());
         match client.fetch_mr_description(7).await {
             Err(GitlabError::Unauthorized) => {}
-            other => panic!("expected Unauthorized, got {:?}", other),
+            other => panic!("expected Unauthorized, got {other:?}"),
         }
     }
 
@@ -768,7 +780,7 @@ mod tests {
             Err(GitlabError::NotFound(ctx)) => {
                 assert!(ctx.contains("9999"), "context must mention the MR iid");
             }
-            other => panic!("expected NotFound, got {:?}", other),
+            other => panic!("expected NotFound, got {other:?}"),
         }
     }
 
@@ -845,7 +857,7 @@ mod tests {
             Err(GitlabError::ETagMismatch { latest_description }) => {
                 assert_eq!(latest_description, "freshly edited by someone else");
             }
-            other => panic!("expected ETagMismatch, got {:?}", other),
+            other => panic!("expected ETagMismatch, got {other:?}"),
         }
     }
 
@@ -861,7 +873,7 @@ mod tests {
         let client = make_client(&server.uri());
         match client.patch_mr_description(7, "x", None).await {
             Err(GitlabError::Unauthorized) => {}
-            other => panic!("expected Unauthorized, got {:?}", other),
+            other => panic!("expected Unauthorized, got {other:?}"),
         }
     }
 
@@ -877,13 +889,9 @@ mod tests {
         let client = make_client(&server.uri());
         match client.patch_mr_description(7, "x", None).await {
             Err(GitlabError::Network(msg)) => {
-                assert!(
-                    msg.contains("502"),
-                    "must include status code; got: {}",
-                    msg
-                );
+                assert!(msg.contains("502"), "must include status code; got: {msg}");
             }
-            other => panic!("expected Network, got {:?}", other),
+            other => panic!("expected Network, got {other:?}"),
         }
     }
 

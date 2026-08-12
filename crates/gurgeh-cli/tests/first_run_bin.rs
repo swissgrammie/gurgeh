@@ -1,8 +1,16 @@
-//! End-to-end tests for the one-command first run (BUSINESS_PLAN §9
+//! End-to-end tests for the one-command first run (`BUSINESS_PLAN` §9
 //! Decision #18): bare `gurgeh` auto-ingests the cwd project and serves the
 //! dashboard — no subcommand ceremony — and keeps the store fresh with a
 //! background rescan while serving.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::disallowed_methods,
+    clippy::let_underscore_must_use,
+    clippy::arithmetic_side_effects,
+    reason = "test fixture: integration-test helpers assert on real binaries/stores; unwrap/expect are the test idiom"
+)]
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
@@ -132,7 +140,7 @@ fn stdout_of(mut guard: ChildGuard) -> String {
     let mut s = String::new();
     let _ = std::io::BufReader::new(out).read_to_string(&mut s);
     // Guard's Drop still waits; prevent double-kill issues by forgetting.
-    std::mem::forget(guard);
+    let _guard = core::mem::ManuallyDrop::new(guard);
     s
 }
 

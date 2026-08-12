@@ -1,9 +1,15 @@
-//! End-to-end tests for the jj-less golden path (BUSINESS_PLAN.md §9
+//! End-to-end tests for the jj-less golden path (`BUSINESS_PLAN.md` §9
 //! Phase 0): when jj is unavailable, interactive `gurgeh ingest` prints
 //! ONE nudge line to STDERR naming the degradation and the fix — and the
 //! Stop-hook ingest path prints nothing at all (hooks are silent by
 //! contract; Claude Code interprets hook output).
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::print_stderr,
+    reason = "test fixture: integration-test helpers assert on real binaries/stores; unwrap/expect are the test idiom"
+)]
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -136,8 +142,7 @@ fn interactive_ingest_in_git_only_repo_nudges_the_colocate_fix() {
     let jj_ok = Command::new("jj")
         .arg("--version")
         .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
+        .is_ok_and(|o| o.status.success());
     if !jj_ok {
         eprintln!("skipping: jj binary not installed");
         return;
@@ -167,8 +172,7 @@ fn interactive_ingest_with_jj_workspace_prints_no_nudge() {
     let jj_ok = Command::new("jj")
         .arg("--version")
         .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
+        .is_ok_and(|o| o.status.success());
     if !jj_ok {
         eprintln!("skipping: jj binary not installed");
         return;

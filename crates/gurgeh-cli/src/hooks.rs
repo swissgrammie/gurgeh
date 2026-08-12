@@ -7,7 +7,7 @@
 //! (design: docs/plans/2026-07-02-hooks-capture-spike-design.md).
 //!
 //! Invariants:
-//! - Spool file is keyed by the SAME UUIDv5 derivation the store uses
+//! - Spool file is keyed by the SAME `UUIDv5` derivation the store uses
 //!   (`session:{project}:{source_session_id}`, project = payload `cwd`
 //!   verbatim, exactly how ingest derives it) so spool and store keys align.
 //! - Events with a missing/unparseable `session_id` or `cwd` go to
@@ -54,6 +54,7 @@ pub enum HookError {
 }
 
 /// Appends enveloped hook events to per-session JSONL spool files.
+#[derive(Debug)]
 pub struct SpoolWriter {
     events_dir: PathBuf,
 }
@@ -173,8 +174,13 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
 }
 
 /// Read stdin to EOF (capped at [`MAX_STDIN_BYTES`]) and parse the payload.
+// MAX_STDIN_BYTES+1 is a bounded cap — cannot overflow.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "bounded stdin cap (MAX_STDIN_BYTES+1)"
+)]
 fn read_payload(stdin: impl std::io::Read) -> Result<Value, HookError> {
-    use std::io::Read;
+    use std::io::Read as _;
     let mut buf = Vec::new();
     // Read one byte past the cap so an at-cap payload is distinguishable
     // from an over-cap one without unbounded buffering.
@@ -217,7 +223,7 @@ fn is_stop_event(hook_event: &str) -> bool {
 /// effort: if even this fails (e.g. unwritable dir), the error is swallowed —
 /// diagnostics must never take down a hook.
 fn log_error_best_effort(events_dir: &Path, hook_event: &str, err: &dyn std::fmt::Display) {
-    let attempt = || -> std::io::Result<()> {
+    if let Err(io_err) = (|| -> std::io::Result<()> {
         std::fs::create_dir_all(events_dir)?;
         let mut file = OpenOptions::new()
             .create(true)
@@ -225,11 +231,13 @@ fn log_error_best_effort(events_dir: &Path, hook_event: &str, err: &dyn std::fmt
             .open(events_dir.join(ERRORS_LOG_FILE_NAME))?;
         let line = format!("{} {} {}\n", Utc::now().to_rfc3339(), hook_event, err);
         file.write_all(line.as_bytes())
-    };
-    let _ = attempt();
+    })() {
+        // Swallowed by contract — see the fn doc.
+        let _ = io_err;
+    }
 }
 
-/// Spool file name for this payload, keyed by the store's UUIDv5 session id
+/// Spool file name for this payload, keyed by the store's `UUIDv5` session id
 /// (`session:{project}:{source_session_id}`, project = `cwd` verbatim — the
 /// same string ingest uses as `project_path`). `None` when identity can't be
 /// determined (caller routes to the orphan file).
@@ -285,6 +293,11 @@ fn truncate_tool_output(payload: &mut Value) {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::excessive_nesting,
+    clippy::indexing_slicing,
+    reason = "test fixtures with known shapes — positional/counter assertion idiom (same shape as the tests/*.rs per-file allows, report §4.1 item 4)"
+)]
 mod tests {
     use super::*;
     use gurgeh_schema::Session;
@@ -553,6 +566,10 @@ mod tests {
     }
 
     /// No-op stop action for tests that aren't about the stop path.
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "matches the stop-action callback signature (Result<(), Box<dyn Error>>)"
+    )]
     fn no_ingest(_: &Path) -> Result<(), Box<dyn std::error::Error>> {
         Ok(())
     }
@@ -613,7 +630,7 @@ mod tests {
         // Nothing spooled: only errors.log in the events dir.
         let spooled: Vec<_> = std::fs::read_dir(w.events_dir())
             .unwrap()
-            .filter_map(|e| e.ok())
+            .filter_map(std::result::Result::ok)
             .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("jsonl"))
             .collect();
         assert!(spooled.is_empty(), "garbage payload must not be spooled");
@@ -657,7 +674,7 @@ mod tests {
         );
         let spooled: Vec<_> = std::fs::read_dir(w.events_dir())
             .unwrap()
-            .filter_map(|e| e.ok())
+            .filter_map(std::result::Result::ok)
             .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("jsonl"))
             .collect();
         assert!(
@@ -691,6 +708,13 @@ mod tests {
     // transcript_path; every failure logs + exits 0.
 
     #[test]
+    // The test closure borrows the RefCell exactly once (no re-borrow), so
+    // the runtime BorrowMutError the disallowed-methods reason warns about
+    // cannot occur here.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "test fixture: single RefCell borrow, no re-borrow"
+    )]
     fn stop_spools_then_invokes_ingest_with_payload_transcript_path() {
         let (_tmp, w) = writer();
         let payload = r#"{"session_id":"abc","cwd":"/p","transcript_path":"/tmp/t.jsonl","stop_hook_active":false}"#;
@@ -833,10 +857,10 @@ mod tests {
 
     #[test]
     fn concurrent_appends_produce_intact_lines() {
-        let tmp = TempDir::new().unwrap();
-        let dir = tmp.path().join("events");
         const THREADS: usize = 8;
         const EVENTS_PER_THREAD: usize = 50;
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("events");
 
         std::thread::scope(|scope| {
             for t in 0..THREADS {

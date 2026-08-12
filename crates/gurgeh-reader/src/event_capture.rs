@@ -4,12 +4,12 @@
 //! is the (redacted) verbatim hook payload, `occurred_at` is the spool's
 //! capture-time `received_at` (re-read, never re-clocked — §4.2), and the
 //! kind comes from the hook name. The empirical 2.1.x facts are preserved,
-//! not "fixed": success is channel-encoded (PostToolUse ⇒ tool.completed),
+//! not "fixed": success is channel-encoded (`PostToolUse` ⇒ tool.completed),
 //! failures keep their `error: "Exit code N"` string, and no numeric exit
 //! code is ever invented.
 //!
 //! SQ2 discipline: conversation text never enters the hash chain. The
-//! `prompt` (UserPromptSubmit) and `last_assistant_message` (Stop) payload
+//! `prompt` (`UserPromptSubmit`) and `last_assistant_message` (Stop) payload
 //! fields are replaced by `{sha256, len}` digests before hashing — the text
 //! itself stays in Claude Code's transcript, readable locally.
 
@@ -23,7 +23,7 @@ use crate::hook_events::{normalize_event_name, HookEvent, SpoolRead};
 /// Attribution channel for hook-observed events.
 pub const HOOK_CHANNEL: &str = "claude-code-hook";
 
-/// Is this spool envelope the SessionEnd hook? (SQ3's "session ended" prune
+/// Is this spool envelope the `SessionEnd` hook? (SQ3's "session ended" prune
 /// gate keys off it.)
 pub fn is_session_end_event(hook_event: &str) -> bool {
     normalize_event_name(hook_event) == "sessionend"
@@ -34,12 +34,18 @@ pub const INGEST_CHANNEL: &str = "gurgeh-ingest";
 /// Map a session's spool to observed v3 events, in spool order. Corrupt
 /// lines and unrecognized hook names become `ingest.noted` events —
 /// anomalies are recorded, never dropped (§2.1).
+// One assembly pass over spool records (190 lines); decomposing would
+// scatter the event-kind dispatch the design doc keeps in one place.
+#[allow(
+    clippy::too_many_lines,
+    reason = "single assembly pass over spool event kinds (design §2.1)"
+)]
 pub fn observed_events_from_spool(
     session: &SessionRef,
     spool: &SpoolRead,
     redactor: &dyn Redactor,
 ) -> Vec<EventRecord> {
-    let mut events = Vec::with_capacity(spool.events.len() + 1);
+    let mut events = Vec::with_capacity(spool.events.len().saturating_add(1));
     for hook in &spool.events {
         events.push(observed_event(session, hook, redactor));
     }
@@ -137,7 +143,11 @@ fn digest_text_field(body: &mut Value, field: &str) {
 /// `{sha256, len}` digest object for text that must not enter the chain.
 fn text_digest(text: &str) -> Value {
     let digest = Sha256::digest(text.as_bytes());
-    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    let mut hex = String::with_capacity(digest.len().saturating_mul(2));
+    for b in &digest {
+        use std::fmt::Write;
+        write!(hex, "{b:02x}").expect("writing to a String cannot fail");
+    }
     json!({
         "sha256": format!("sha256:{hex}"),
         "len": text.len(),
@@ -155,6 +165,12 @@ fn text_digest(text: &str) -> Value {
 /// Observed-wins (§2.1): a command whose `tool_use_id` was hook-observed
 /// gets NO `command.executed` shadow — `tool.completed`/`tool.failed`
 /// already carry the execution facts at higher fidelity.
+// One assembly pass over session+spool (190 lines); decomposing would
+// scatter the event-kind dispatch.
+#[allow(
+    clippy::too_many_lines,
+    reason = "single assembly pass over event kinds (design §2.1)"
+)]
 pub fn derive_v3_events(
     session: &gurgeh_schema::Session,
     spool: &SpoolRead,

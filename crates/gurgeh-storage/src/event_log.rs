@@ -58,13 +58,17 @@ pub struct VerifyReport {
     pub chain_ok: bool,
     /// `log.seq` of the first entry that fails verification.
     pub first_divergence_seq: Option<u64>,
-    /// Non-fatal observations: occurred_at regressions (§2.3 — clock skew is
+    /// Non-fatal observations: `occurred_at` regressions (§2.3 — clock skew is
     /// never an error), corrupt lines, seq irregularities.
     pub anomalies: Vec<String>,
 }
 
 /// Read a session log. Missing file = empty log; corrupt lines are counted
 /// and skipped, never fatal (capture must not be able to break reads).
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "bounded line counter over the log file"
+)]
 pub fn read_log(path: &Path) -> LogRead {
     let mut read = LogRead::default();
     let Ok(contents) = std::fs::read_to_string(path) else {
@@ -134,8 +138,7 @@ pub fn verify_log(path: &Path) -> VerifyReport {
             let id_ok = envelope
                 .record
                 .event_id()
-                .map(|id| id == envelope.event_id)
-                .unwrap_or(false);
+                .is_ok_and(|id| id == envelope.event_id);
             let expected_entry = chain_entry_hash(prev_hash.as_deref(), &envelope.event_id);
             if !id_ok || envelope.log.entry_hash != expected_entry {
                 report.chain_ok = false;
@@ -153,6 +156,14 @@ pub fn verify_log(path: &Path) -> VerifyReport {
 ///
 /// Records must already be redacted (§5.1: the redacted form is the
 /// canonical event — this layer hashes what it is given).
+// indices into records/groups come from group_order built over the same
+// vectors; seq+1 bounded by log size; deep guard chain over sessions.
+#[allow(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::excessive_nesting,
+    reason = "group/session indices derive from the same records vec; bounded seq math; guard chain over sessions"
+)]
 pub(crate) fn append_events(
     layout: &StorageLayout,
     index: &SqliteIndex,
@@ -199,11 +210,7 @@ pub(crate) fn append_events(
             .map(|e| e.event_id.clone())
             .collect();
         let mut prev_hash = existing.envelopes.last().map(|e| e.log.entry_hash.clone());
-        let mut next_seq = existing
-            .envelopes
-            .last()
-            .map(|e| e.log.seq + 1)
-            .unwrap_or(0);
+        let mut next_seq = existing.envelopes.last().map_or(0, |e| e.log.seq + 1);
 
         let mut appended_envelopes: Vec<EventEnvelope> = Vec::new();
         let mut file: Option<std::fs::File> = None;
@@ -213,24 +220,23 @@ pub(crate) fn append_events(
                 report.duplicates_skipped += 1;
                 continue;
             }
-            let handle = match file.as_mut() {
-                Some(f) => f,
-                None => {
-                    if let Some(parent) = path.parent() {
-                        std::fs::create_dir_all(parent).map_err(|e| StorageError::io(parent, e))?;
-                    }
-                    let mut f = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(&path)
-                        .map_err(|e| StorageError::io(&path, e))?;
-                    // Terminate a crashed partial line so the debris stays
-                    // one corrupt line instead of corrupting our first entry.
-                    if existing.ends_mid_line {
-                        f.write_all(b"\n").map_err(|e| StorageError::io(&path, e))?;
-                    }
-                    file.insert(f)
+            let handle = if let Some(f) = file.as_mut() {
+                f
+            } else {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| StorageError::io(parent, e))?;
                 }
+                let mut f = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&path)
+                    .map_err(|e| StorageError::io(&path, e))?;
+                // Terminate a crashed partial line so the debris stays
+                // one corrupt line instead of corrupting our first entry.
+                if existing.ends_mid_line {
+                    f.write_all(b"\n").map_err(|e| StorageError::io(&path, e))?;
+                }
+                file.insert(f)
             };
             let envelope = EventEnvelope {
                 event_id: id.clone(),

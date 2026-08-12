@@ -1,8 +1,8 @@
 //! Remote-backend detection and per-repo configuration.
 //!
 //! Gurgeh supports two forge backends:
-//! - **GitLab** — Merge Requests, GitLab REST API (`gurgeh-cli/src/gitlab.rs`).
-//! - **GitHub** — Pull Requests, GitHub REST API (`gurgeh-cli/src/github.rs`).
+//! - **`GitLab`** — Merge Requests, `GitLab` REST API (`gurgeh-cli/src/gitlab.rs`).
+//! - **`GitHub`** — Pull Requests, `GitHub` REST API (`gurgeh-cli/src/github.rs`).
 //!
 //! The backend is determined by the repo's git remote URL when possible, with
 //! per-repo overrides in `<repo_root>/.gurgeh/config.toml`. For local-only
@@ -27,7 +27,7 @@ pub enum RemoteBackend {
 }
 
 impl RemoteBackend {
-    pub fn as_str(&self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             RemoteBackend::GitHub => "github",
             RemoteBackend::GitLab => "gitlab",
@@ -40,10 +40,10 @@ impl RemoteBackend {
 /// Recognizes:
 /// - `https://github.com/owner/repo[.git]`
 /// - `git@github.com:owner/repo.git`
-/// - GitHub Enterprise hosts named `github.<company>.com` or `github.<company>.io`
+/// - `GitHub` Enterprise hosts named `github.<company>.com` or `github.<company>.io`
 /// - `https://gitlab.com/group/repo[.git]` (and subgroups)
 /// - `git@gitlab.com:group/repo.git`
-/// - Self-hosted GitLab hosts whose name starts with `gitlab.` (e.g. `gitlab.example.com`)
+/// - Self-hosted `GitLab` hosts whose name starts with `gitlab.` (e.g. `gitlab.example.com`)
 ///
 /// Returns `None` for unrecognized hosts (Bitbucket, Gitea, internal mirrors
 /// that don't follow the naming convention, plain file paths, etc.). The
@@ -101,7 +101,7 @@ fn extract_host(url_lower: &str) -> Option<String> {
     None
 }
 
-/// GitHub Enterprise typically uses hosts named `github.<company>.com` or
+/// `GitHub` Enterprise typically uses hosts named `github.<company>.com` or
 /// `github.<company>.io` or sometimes `gh.<company>.com`. This is a heuristic;
 /// the per-repo config file overrides for any case it misses.
 fn is_github_enterprise_host(host: &str) -> bool {
@@ -474,7 +474,7 @@ mod tests {
             ResolveError::Ambiguous(AmbiguousReason::UnrecognizedRemote { url }) => {
                 assert!(url.contains("bitbucket"));
             }
-            other => panic!("expected Ambiguous(UnrecognizedRemote), got {:?}", other),
+            other => panic!("expected Ambiguous(UnrecognizedRemote), got {other:?}"),
         }
     }
 

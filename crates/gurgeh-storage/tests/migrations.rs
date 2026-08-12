@@ -4,6 +4,10 @@
 //! `ALTER TABLE ... ADD COLUMN prompt_id` (error swallowed) with a checked
 //! `pragma_table_info` migration.
 
+#![allow(
+    clippy::unwrap_used,
+    reason = "test fixture: integration-test helpers assert on real binaries/stores; unwrap/expect are the test idiom"
+)]
 use rusqlite::Connection;
 use tempfile::TempDir;
 
@@ -39,7 +43,7 @@ fn column_count(path: &std::path::Path, table: &str, column: &str) -> i64 {
 }
 
 /// Today's pre-versioning schema, as `init_schema` created it before the
-/// ladder existed (sessions incl. prompt_id; user_version left at 0).
+/// ladder existed (sessions incl. `prompt_id`; `user_version` left at 0).
 /// Fabricates the exact on-disk state every existing install has.
 fn fabricate_legacy_db(path: &std::path::Path, with_prompt_id: bool) {
     let conn = Connection::open(path).unwrap();
@@ -142,9 +146,8 @@ fn db_from_a_newer_gurgeh_is_refused_with_an_upgrade_error() {
         conn.execute_batch("PRAGMA user_version = 99;").unwrap();
     }
 
-    let err = match SqliteIndex::open(&path) {
-        Ok(_) => panic!("open must refuse a DB from a newer gurgeh"),
-        Err(e) => e,
+    let Err(err) = SqliteIndex::open(&path) else {
+        panic!("open must refuse a DB from a newer gurgeh")
     };
 
     let msg = err.to_string();

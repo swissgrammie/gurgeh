@@ -79,14 +79,14 @@ pub enum Scope {
 
 impl Scope {
     /// The `.claude/` directory for this scope, rooted at `cwd`.
-    pub fn claude_dir(&self, cwd: &Path) -> PathBuf {
+    pub fn claude_dir(self, cwd: &Path) -> PathBuf {
         match self {
             Scope::Project => cwd.join(".claude"),
         }
     }
 
     /// The settings file for this scope.
-    pub fn settings_path(&self, cwd: &Path) -> PathBuf {
+    pub fn settings_path(self, cwd: &Path) -> PathBuf {
         self.claude_dir(cwd).join("settings.json")
     }
 }
@@ -165,7 +165,7 @@ pub fn merge_gurgeh_hooks(
 
     let hooks = obj
         .entry("hooks")
-        .or_insert_with(|| Value::Object(Default::default()));
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
     let hooks = hooks
         .as_object_mut()
         .ok_or_else(|| invalid("\"hooks\" is not a JSON object"))?;
@@ -209,6 +209,12 @@ pub fn merge_gurgeh_hooks(
 /// and the `"hooks"` key itself are dropped when the removal empties them;
 /// structures gurgeh didn't touch are preserved verbatim. Returns the number
 /// of entries removed.
+// before - entries.len() is bounded by the same vec — removal counters
+// cannot underflow.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "removal counters bounded by the same vec"
+)]
 pub fn remove_gurgeh_hooks(settings: &mut Value) -> usize {
     let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) else {
         return 0;
@@ -401,14 +407,24 @@ fn save_settings(path: &Path, settings: &Value) -> Result<(), ConfigError> {
     // file they are replacing — not even for an instant, and not if the
     // process dies before the rename.
     if let Err(e) = write_tmp_matching_target_mode(&tmp, &target, pretty.as_bytes()) {
-        let _ = std::fs::remove_file(&tmp);
+        // Best-effort tmp cleanup — a leftover temp file is harmless and
+        // must not mask the write error being returned.
+        best_effort_remove(&tmp);
         return Err(e.into());
     }
     if let Err(e) = std::fs::rename(&tmp, &target) {
-        let _ = std::fs::remove_file(&tmp);
+        best_effort_remove(&tmp);
         return Err(e.into());
     }
     Ok(())
+}
+
+/// Best-effort delete: tmp-file cleanup must never mask the operation that
+/// failed (a leftover temp file is harmless).
+fn best_effort_remove(path: &std::path::Path) {
+    match std::fs::remove_file(path) {
+        Ok(()) | Err(_) => {}
+    }
 }
 
 /// Write `content` to `tmp`, created up front with `target`'s permissions
@@ -428,7 +444,7 @@ fn write_tmp_matching_target_mode(
 
     // A stale tmp left by an earlier crash keeps its own (possibly wider)
     // mode, because open(2) only applies `mode` when it creates the file.
-    let _ = std::fs::remove_file(tmp);
+    best_effort_remove(tmp);
 
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
@@ -473,13 +489,17 @@ fn with_path(err: ConfigError, path: &Path) -> ConfigError {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    reason = "test fixtures with known shapes — positional/counter assertion idiom (same shape as the tests/*.rs per-file allows, report §4.1 item 4)"
+)]
 mod tests {
     use super::*;
     use tempfile::TempDir;
 
     /// This repo's real `.claude/settings.json` shape: permissions block +
     /// the jj hooks (on-stop.sh under Stop, on-test-pass.sh under
-    /// PostToolUse with a Bash matcher).
+    /// `PostToolUse` with a Bash matcher).
     const FIXTURE: &str = r#"{
       "permissions": {
         "allow": ["Bash(jj:*)", "Bash(cargo:*)", "Read(*)", "Write(*)"]

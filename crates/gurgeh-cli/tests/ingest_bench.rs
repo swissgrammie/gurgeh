@@ -13,8 +13,15 @@
 //! path where latency actually matters).
 //!
 //! Run on the target machine in release mode (NOT part of CI):
-//!   cargo test --release -p gurgeh --test ingest_bench -- --ignored --nocapture
+//!   cargo test --release -p gurgeh --test `ingest_bench` -- --ignored --nocapture
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::print_stdout,
+    clippy::unchecked_time_subtraction,
+    clippy::format_push_string,
+    reason = "test fixture: integration-test helpers assert on real binaries/stores; unwrap/expect are the test idiom"
+)]
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -108,14 +115,14 @@ fn event_emission_overhead_is_under_ten_percent_of_ingest() {
     // both measurements below would otherwise attribute unevenly).
     {
         let (_dir, store) = fresh_store();
-        ingest_project_opts(&store, project_path, &project_dir, &events_dir, &opts).unwrap();
+        ingest_project_opts(&store, project_path, &project_dir, &events_dir, opts).unwrap();
     }
 
     // T_first: the whole first-capture pipeline, emission included.
     let (_dir_a, store_a) = fresh_store();
     let started = Instant::now();
     let result =
-        ingest_project_opts(&store_a, project_path, &project_dir, &events_dir, &opts).unwrap();
+        ingest_project_opts(&store_a, project_path, &project_dir, &events_dir, opts).unwrap();
     let t_first = started.elapsed();
     assert_eq!(result.sessions as usize, SESSIONS);
     assert!(result.events_appended > 0);
@@ -124,7 +131,7 @@ fn event_emission_overhead_is_under_ten_percent_of_ingest() {
     // fingerprint must make emission a cache hit.
     let started = Instant::now();
     let re_result =
-        ingest_project_opts(&store_a, project_path, &project_dir, &events_dir, &opts).unwrap();
+        ingest_project_opts(&store_a, project_path, &project_dir, &events_dir, opts).unwrap();
     let t_re = started.elapsed();
     assert_eq!(
         re_result.events_appended, 0,
@@ -161,7 +168,7 @@ fn event_emission_overhead_is_under_ten_percent_of_ingest() {
     println!(
         "  emission breakdown: derive={:.1}ms append={:.1}ms; full-pass appended={}",
         t_derive.as_secs_f64() * 1000.0,
-        (t_emission - t_derive).as_secs_f64() * 1000.0,
+        t_emission.checked_sub(t_derive).unwrap().as_secs_f64() * 1000.0,
         result.events_appended
     );
     assert!(emitted > 0);

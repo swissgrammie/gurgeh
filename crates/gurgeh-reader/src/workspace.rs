@@ -15,6 +15,10 @@ use std::path::{Path, PathBuf};
 /// `cwd` (if any) plus the root enclosing each changed file. Relative file
 /// paths are resolved against `cwd`. Returns sorted, deduplicated directory
 /// paths; empty when neither cwd nor any file sits inside a repo.
+#[allow(
+    clippy::excessive_nesting,
+    reason = "sequential guard chain over discovered roots"
+)]
 pub fn discover_repo_roots(cwd: &str, files: &[String]) -> Vec<String> {
     let cwd_path = Path::new(cwd);
     // Memoize per starting directory: many files share parents, and the walk
@@ -74,11 +78,11 @@ fn enclosing_repo_root(
     let mut found: Option<PathBuf> = None;
     while let Some(d) = current {
         if let Some(cached) = memo.get(&d) {
-            found = cached.clone();
+            found.clone_from(cached);
             break;
         }
         if d.join(".jj").is_dir() || d.join(".git").is_dir() {
-            found = Some(d.clone());
+            found = Some(d);
             break;
         }
         walked.push(d.clone());
@@ -92,6 +96,10 @@ fn enclosing_repo_root(
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    reason = "test fixtures with known shapes — positional assertion idiom"
+)]
 mod tests {
     use super::*;
     use tempfile::TempDir;

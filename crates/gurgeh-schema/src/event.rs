@@ -61,7 +61,7 @@ pub struct SessionRef {
     pub source_session_id: String,
     /// Project path verbatim (the hook payload's `cwd` / transcript `cwd`).
     pub project_path: String,
-    /// Gurgeh's UUIDv5 store id (`session:{project}:{source_session_id}`).
+    /// Gurgeh's `UUIDv5` store id (`session:{project}:{source_session_id}`).
     pub session_uuid: Uuid,
 }
 
@@ -190,7 +190,7 @@ pub struct ApprovalBody {
 }
 
 /// The one seam the redaction engine plugs into (§5.2). Pure function: no
-/// I/O, no clock, deterministic for a given (payload, policy_version) —
+/// I/O, no clock, deterministic for a given (payload, `policy_version`) —
 /// determinism is what keeps re-ingest stable under an unchanged policy.
 pub trait Redactor {
     /// Redact `body` in place, returning markers for everything elided.
@@ -217,6 +217,12 @@ pub fn chain_entry_hash(prev_entry_hash: Option<&str>, event_id: &str) -> String
 /// is carried up unchanged, and the root is `sha256:`-hex. The empty set
 /// hashes to `sha256("")` — a total function, though real approvals always
 /// bind at least one event.
+// level[0]: the empty set returned above, so the while loop leaves exactly
+// one node — indexing the single remaining element cannot panic.
+#[allow(
+    clippy::indexing_slicing,
+    reason = "empty set returned early; the halving loop leaves exactly one node — level[0] cannot panic"
+)]
 pub fn merkle_scope_root(event_ids: &[String]) -> String {
     let mut sorted: Vec<&String> = event_ids.iter().collect();
     sorted.sort();
@@ -230,19 +236,20 @@ pub fn merkle_scope_root(event_ids: &[String]) -> String {
         .map(|id| Sha256::digest(id.as_bytes()).into())
         .collect();
     while level.len() > 1 {
-        level = level
-            .chunks(2)
-            .map(|pair| match pair {
-                [left, right] => {
-                    let mut hasher = Sha256::new();
-                    hasher.update(left);
-                    hasher.update(right);
-                    hasher.finalize().into()
-                }
-                [odd] => *odd,
-                _ => unreachable!("chunks(2) yields 1- or 2-element slices"),
-            })
-            .collect();
+        let mut next = Vec::with_capacity(level.len().div_ceil(2));
+        let mut pairs = level.chunks_exact(2);
+        // chunks_exact yields exactly 2-element slices — the Some arm
+        // always fires; None ends the level.
+        while let Some([left, right]) = pairs.next() {
+            let mut hasher = Sha256::new();
+            hasher.update(left);
+            hasher.update(right);
+            next.push(hasher.finalize().into());
+        }
+        // An odd trailing node is carried up unchanged (the remainder is 0
+        // or 1 elements — never a panic).
+        next.extend_from_slice(pairs.remainder());
+        level = next;
     }
     format!("sha256:{}", hex_lower(&level[0]))
 }
@@ -251,6 +258,15 @@ fn sha256_hex_prefixed(bytes: &[u8]) -> String {
     format!("sha256:{}", hex_lower(&Sha256::digest(bytes)))
 }
 
+// hex_lower: `bytes.len() * 2` is bounded by Vec length (memory-bounded,
+// overflow impossible — the audit's own noise-class example, §1.3 #3), and
+// `write!` into a String is infallible (fmt::Result can never be Err for a
+// String sink), so the std `let _ =` idiom is correct here.
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::let_underscore_must_use,
+    reason = "capacity math bounded by Vec length; write! into a String is infallible (std idiom)"
+)]
 fn hex_lower(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {

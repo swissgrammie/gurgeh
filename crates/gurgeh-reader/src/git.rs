@@ -13,8 +13,7 @@ pub fn is_git_available(repo_path: &str) -> bool {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .is_ok_and(|s| s.success())
 }
 
 /// Parse a git commit message for `Gurgeh-Prompt:` and `Gurgeh-Session:` trailers.
@@ -72,18 +71,18 @@ pub fn build_commit_message(
     if !tasks.is_empty() {
         msg.push_str("\n\nTasks:\n");
         for (description, completed) in tasks {
-            if *completed {
-                msg.push_str(&format!("- [x] {description}\n"));
-            } else {
-                msg.push_str(&format!("- [ ] {description}\n"));
-            }
+            msg.push_str(if *completed { "- [x] " } else { "- [ ] " });
+            msg.push_str(description);
+            msg.push('\n');
         }
     }
 
     // Trailers (separated by a blank line from the body/subject)
-    msg.push_str(&format!(
-        "\nGurgeh-Prompt: {prompt_id}\nGurgeh-Session: {session_id}\n"
-    ));
+    msg.push_str("\nGurgeh-Prompt: ");
+    msg.push_str(prompt_id);
+    msg.push_str("\nGurgeh-Session: ");
+    msg.push_str(session_id);
+    msg.push('\n');
 
     msg
 }
@@ -111,13 +110,21 @@ pub fn build_per_task_commit_message(
 ) -> String {
     let mut msg = String::new();
     msg.push_str(summary);
-    msg.push_str(&format!(
-        "\n\nGurgeh-Prompt: {prompt_id}\nGurgeh-Session: {session_id}\nGurgeh-Task: {task_id}\n"
-    ));
+    msg.push_str("\n\nGurgeh-Prompt: ");
+    msg.push_str(prompt_id);
+    msg.push_str("\nGurgeh-Session: ");
+    msg.push_str(session_id);
+    msg.push_str("\nGurgeh-Task: ");
+    msg.push_str(task_id);
+    msg.push('\n');
     msg
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    reason = "test fixtures with known shapes — positional assertion idiom"
+)]
 mod tests {
     use super::*;
 

@@ -1,0 +1,7 @@
+# Pin the toolchain so a new clippy release doesn't change the lint set
+# under your feet (new lints landing in `all`/`pedantic` can break CI on an
+# unrelated morning). Bump deliberately, read the new-lint changelog when
+# you do. 1.95.0 matches the Nix devshell; CI pins the same channel.
+[toolchain]
+channel = "1.95.0"
+components = ["clippy", "rustfmt"]

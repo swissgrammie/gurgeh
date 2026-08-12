@@ -78,7 +78,7 @@ pub struct PromptIndexEntry {
     pub size_bytes: i64,
 }
 
-/// The SQLite index for sessions and runs.
+/// The `SQLite` index for sessions and runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingMrUpdate {
     pub id: i64,
@@ -93,9 +93,18 @@ pub struct PendingMrUpdate {
     pub status: String,
 }
 
+#[derive(Debug)]
 pub struct SqliteIndex {
     conn: Connection,
 }
+
+/// The migration ladder: `MIGRATIONS[v]` moves a version-v database to
+/// v+1. Module-level so `init_schema` stays a straight run.
+type Migration = fn(&rusqlite::Connection) -> rusqlite::Result<()>;
+const MIGRATIONS: &[Migration] = &[
+    SqliteIndex::migrate_v0_baseline,
+    SqliteIndex::migrate_v1_event_substrate,
+];
 
 impl SqliteIndex {
     /// Open (or create) the index database at the given path.
@@ -120,13 +129,18 @@ impl SqliteIndex {
 
     /// Latest index.db schema version this binary understands (§6.2 ladder).
     /// 1 = today's tables, versioned; 2 = v3 event substrate (events +
-    /// log_heads).
+    /// `log_heads`).
     pub const SCHEMA_VERSION: u32 = 2;
 
     /// Run the `PRAGMA user_version` migration ladder (design §6.2). Each
     /// migration runs in one transaction and sets `user_version` as its last
     /// statement; a DB stamped NEWER than this binary is refused with a
     /// clear upgrade error — never downgraded, never guessed at.
+    // version+1 and found-as-usize are bounded by the migration ladder length.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "migration index math bounded by the ladder length"
+    )]
     fn init_schema(&self) -> Result<()> {
         let found: u32 = self
             .conn
@@ -140,11 +154,6 @@ impl SqliteIndex {
 
         // The ladder: MIGRATIONS[v] moves a version-v database to v+1.
         // Boring on purpose.
-        type Migration = fn(&rusqlite::Connection) -> rusqlite::Result<()>;
-        const MIGRATIONS: &[Migration] = &[
-            SqliteIndex::migrate_v0_baseline,
-            SqliteIndex::migrate_v1_event_substrate,
-        ];
         for (version, migration) in MIGRATIONS.iter().enumerate().skip(found as usize) {
             let tx = self.conn.unchecked_transaction()?;
             migration(&tx)?;
@@ -295,6 +304,13 @@ impl SqliteIndex {
 
     // ── Session index operations ─────────────────────────────
 
+    // Wire conversions into SQLite INTEGER: durations/lengths are bounded by
+    // real session sizes (u64 ms timestamps, Vec lengths) — the audit's
+    // provably-safe class.
+    #[allow(
+        clippy::cast_possible_wrap,
+        reason = "SQLite INTEGER wire width; values bounded by real session sizes"
+    )]
     pub fn upsert_session(
         &self,
         session: &Session,
@@ -332,8 +348,8 @@ impl SqliteIndex {
                 session.jj_changes.len() as i64,
                 outcome_to_str(&session.outcome),
                 review_status_to_str(&session.review.status),
-                session.is_ralph_iteration as i32,
-                session.ralph_iteration_index.map(|i| i as i64),
+                i32::from(session.is_ralph_iteration),
+                session.ralph_iteration_index.map(i64::from),
                 team_role,
                 size_bytes as i64,
                 session.prompt_id.map(|id| id.to_string()),
@@ -362,15 +378,14 @@ impl SqliteIndex {
         let (where_clause, bind_values) = filter.to_sql();
         let limit_clause = filter
             .limit
-            .map(|l| format!(" LIMIT {}", l))
+            .map(|l| format!(" LIMIT {l}"))
             .unwrap_or_default();
         let sql = format!(
             "SELECT id, run_id, source_session_id, project_path, project_hash,
                     slug, started_at, ended_at, duration_seconds, message_count,
                     files_changed_count, jj_changes_count, outcome, review_status,
                     is_ralph_iteration, ralph_iteration_index, team_role, size_bytes
-             FROM sessions {} ORDER BY started_at DESC{}",
-            where_clause, limit_clause
+             FROM sessions {where_clause} ORDER BY started_at DESC{limit_clause}"
         );
 
         let mut stmt = self.conn.prepare(&sql)?;
@@ -397,6 +412,13 @@ impl SqliteIndex {
 
     // ── Run index operations ─────────────────────────────────
 
+    // Wire conversions into SQLite INTEGER: sizes/lengths bounded by real
+    // session/run sizes (u64 byte counts, Vec lengths).
+    #[allow(
+        clippy::cast_possible_wrap,
+        clippy::cast_possible_truncation,
+        reason = "SQLite INTEGER/row-count wire width; values bounded by real data sizes"
+    )]
     pub fn upsert_run(&self, run: &Run, project_hash: &str, size_bytes: u64) -> Result<()> {
         let outcome_str = run_outcome_to_str(&run.outcome);
         let run_type_str = run_type_to_str(&run.run_type);
@@ -417,11 +439,11 @@ impl SqliteIndex {
                 run.started_at.to_rfc3339(),
                 run.ended_at.to_rfc3339(),
                 run.duration_seconds as i64,
-                run.stats.session_count as i64,
-                run.stats.total_files_changed as i64,
-                run.stats.sessions_passed as i64,
-                run.stats.sessions_failed as i64,
-                run.stats.sessions_incomplete as i64,
+                i64::from(run.stats.session_count),
+                i64::from(run.stats.total_files_changed),
+                i64::from(run.stats.sessions_passed),
+                i64::from(run.stats.sessions_failed),
+                i64::from(run.stats.sessions_incomplete),
                 outcome_str,
                 run.unexplained_files.len() as i64,
                 review_status_to_str(&run.review.status),
@@ -459,7 +481,7 @@ impl SqliteIndex {
 
         let limit_clause = filter
             .limit
-            .map(|l| format!(" LIMIT {}", l))
+            .map(|l| format!(" LIMIT {l}"))
             .unwrap_or_default();
 
         let sql = format!(
@@ -468,8 +490,7 @@ impl SqliteIndex {
                     total_files_changed, sessions_passed, sessions_failed,
                     sessions_incomplete, outcome, unexplained_count,
                     review_status, size_bytes
-             FROM runs {} ORDER BY {}{}",
-            where_clause, order, limit_clause
+             FROM runs {where_clause} ORDER BY {order}{limit_clause}"
         );
 
         let mut stmt = self.conn.prepare(&sql)?;
@@ -494,6 +515,13 @@ impl SqliteIndex {
 
     // ── Prompt index operations ────────────────────────────
 
+    // Wire conversions into SQLite INTEGER: sizes/lengths bounded by real
+    // session/run sizes (u64 byte counts, Vec lengths).
+    #[allow(
+        clippy::cast_possible_wrap,
+        clippy::cast_possible_truncation,
+        reason = "SQLite INTEGER/row-count wire width; values bounded by real data sizes"
+    )]
     pub fn upsert_prompt(
         &self,
         prompt: &Prompt,
@@ -520,15 +548,15 @@ impl SqliteIndex {
                 prompt.started_at.to_rfc3339(),
                 prompt.ended_at.to_rfc3339(),
                 prompt.duration_seconds as i64,
-                prompt.stats.session_count as i64,
-                prompt.stats.task_count as i64,
-                prompt.stats.tasks_completed as i64,
-                prompt.stats.tasks_failed as i64,
-                prompt.stats.total_files_changed as i64,
+                i64::from(prompt.stats.session_count),
+                i64::from(prompt.stats.task_count),
+                i64::from(prompt.stats.tasks_completed),
+                i64::from(prompt.stats.tasks_failed),
+                i64::from(prompt.stats.total_files_changed),
                 outcome_str,
                 prompt.unexplained_files.len() as i64,
                 review_status_to_str(&prompt.review.status),
-                prompt.git_commit.is_some() as i32,
+                i32::from(prompt.git_commit.is_some()),
                 size_bytes as i64,
             ],
         )?;
@@ -565,7 +593,7 @@ impl SqliteIndex {
 
         let limit_clause = filter
             .limit
-            .map(|l| format!(" LIMIT {}", l))
+            .map(|l| format!(" LIMIT {l}"))
             .unwrap_or_default();
 
         let sql = format!(
@@ -574,8 +602,7 @@ impl SqliteIndex {
                     task_count, tasks_completed, tasks_failed,
                     total_files_changed, outcome, unexplained_count,
                     review_status, has_git_commit, size_bytes
-             FROM prompts {} ORDER BY {}{}",
-            where_clause, order, limit_clause
+             FROM prompts {where_clause} ORDER BY {order}{limit_clause}"
         );
 
         let mut stmt = self.conn.prepare(&sql)?;
@@ -635,6 +662,18 @@ impl SqliteIndex {
 
     // ── Review batch operations ──────────────────────────────
 
+    // SQLite row counts are bounded by table size — u32 is the API width.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "SQLite row counts bounded by table size; u32 is the API width"
+    )]
+    // Wire conversions into SQLite INTEGER: sizes/lengths bounded by real
+    // session/run sizes (u64 byte counts, Vec lengths).
+    #[allow(
+        clippy::cast_possible_wrap,
+        clippy::cast_possible_truncation,
+        reason = "SQLite INTEGER/row-count wire width; values bounded by real data sizes"
+    )]
     pub fn update_session_review_status_single(
         &self,
         session_id: Uuid,
@@ -674,6 +713,11 @@ impl SqliteIndex {
         Ok(())
     }
 
+    // SQLite row counts are bounded by table size — u32 is the API width.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "SQLite row counts bounded by table size; u32 is the API width"
+    )]
     pub fn update_all_sessions_review(&self, run_id: Uuid, status: &str) -> Result<u32> {
         let count = self.conn.execute(
             "UPDATE sessions SET review_status = ?1 WHERE run_id = ?2",
@@ -682,6 +726,12 @@ impl SqliteIndex {
         Ok(count as u32)
     }
 
+    // SQLite row counts are bounded by table size — u32 is the API width.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "SQLite row counts bounded by table size; u32 is the API width"
+    )]
     pub fn update_passing_sessions_review(&self, run_id: Uuid, status: &str) -> Result<u32> {
         let count = self.conn.execute(
             "UPDATE sessions SET review_status = ?1 WHERE run_id = ?2 AND outcome = 'success'",
@@ -690,6 +740,12 @@ impl SqliteIndex {
         Ok(count as u32)
     }
 
+    // SQLite row counts are bounded by table size — u32 is the API width.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "SQLite row counts bounded by table size; u32 is the API width"
+    )]
     pub fn update_failing_sessions_review(&self, run_id: Uuid, status: &str) -> Result<u32> {
         let count = self.conn.execute(
             "UPDATE sessions SET review_status = ?1
@@ -732,10 +788,15 @@ impl SqliteIndex {
     /// Mirror a session's envelopes + chain head in ONE transaction —
     /// per-row autocommit means one fsync per event, which the SQ5 inline
     /// emission budget cannot afford. `INSERT OR IGNORE`: re-mirroring is a
-    /// no-op (event_id is the primary key), so self-healing after a crash
+    /// no-op (`event_id` is the primary key), so self-healing after a crash
     /// between file append and mirror is safe to run every time. §4.1: the
     /// head mirror makes rewriting the log AND the index consistently more
     /// work than casual tampering.
+    // Wire conversions into SQLite INTEGER: seq bounded by real log sizes.
+    #[allow(
+        clippy::cast_possible_wrap,
+        reason = "SQLite INTEGER wire width; values bounded by real log sizes"
+    )]
     pub fn mirror_events<'a>(
         &self,
         envelopes: impl Iterator<Item = &'a gurgeh_schema::event::EventEnvelope>,
@@ -774,6 +835,11 @@ impl SqliteIndex {
     }
 
     /// The mirrored chain head for a session log, if any.
+    // seq is u64 in the API, i64 in SQLite; bounded by real log sizes.
+    #[allow(
+        clippy::cast_sign_loss,
+        reason = "log seq wire width; bounded by real log sizes"
+    )]
     pub fn log_head(&self, session_uuid: &Uuid) -> Result<Option<(u64, String)>> {
         let row = self
             .conn
@@ -794,6 +860,12 @@ impl SqliteIndex {
         Ok(())
     }
 
+    // SQLite row counts are bounded by table size — u32 is the API width.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "SQLite row counts bounded by table size; u32 is the API width"
+    )]
     pub fn session_count(&self) -> Result<u32> {
         let count: i64 = self
             .conn
@@ -801,6 +873,12 @@ impl SqliteIndex {
         Ok(count as u32)
     }
 
+    // SQLite row counts are bounded by table size — u32 is the API width.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "SQLite row counts bounded by table size; u32 is the API width"
+    )]
     pub fn run_count(&self) -> Result<u32> {
         let count: i64 = self
             .conn
@@ -808,6 +886,12 @@ impl SqliteIndex {
         Ok(count as u32)
     }
 
+    // SQLite row counts are bounded by table size — u32 is the API width.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "SQLite row counts bounded by table size; u32 is the API width"
+    )]
     pub fn prompt_count(&self) -> Result<u32> {
         let count: i64 = self
             .conn

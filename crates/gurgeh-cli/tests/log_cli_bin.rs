@@ -2,6 +2,13 @@
 //! design §8). The machine-consumable surface is the log stream, and
 //! `gurgeh log verify`'s exit code is the CI policy-gate primitive.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::excessive_nesting,
+    reason = "test fixture: integration-test helpers assert on real binaries/stores; unwrap/expect are the test idiom"
+)]
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -93,9 +100,9 @@ fn find_gel_logs(home: &Path) -> Vec<PathBuf> {
     let Ok(projects) = std::fs::read_dir(&log_root) else {
         return found;
     };
-    for project in projects.filter_map(|e| e.ok()) {
+    for project in projects.filter_map(std::result::Result::ok) {
         if let Ok(files) = std::fs::read_dir(project.path()) {
-            for file in files.filter_map(|e| e.ok()) {
+            for file in files.filter_map(std::result::Result::ok) {
                 if file.path().to_string_lossy().ends_with(".gel.jsonl") {
                     found.push(file.path());
                 }
@@ -117,7 +124,7 @@ fn hooks_to_log_to_emit_and_verify_end_to_end() {
     // is in the log with its head mirrored.
     let spools: Vec<_> = std::fs::read_dir(e2e.home.path().join(".gurgeh").join("events"))
         .unwrap()
-        .filter_map(|e| e.ok())
+        .filter_map(std::result::Result::ok)
         .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("jsonl"))
         .collect();
     assert!(
@@ -179,8 +186,7 @@ fn hooks_to_log_to_emit_and_verify_end_to_end() {
     // The dashboard's data lane is populated by the same ingest (renders
     // from the store views).
     let prompts = std::fs::read_dir(e2e.home.path().join(".gurgeh").join("prompts"))
-        .map(|d| d.count())
-        .unwrap_or(0);
+        .map_or(0, std::iter::Iterator::count);
     assert!(prompts >= 1, "prompt view saved for the dashboard");
 }
 

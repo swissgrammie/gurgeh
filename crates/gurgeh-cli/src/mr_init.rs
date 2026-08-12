@@ -36,8 +36,8 @@ impl MrInitOutcome {
     pub fn format_for_cli(&self) -> Vec<String> {
         use crate::remote::RemoteBackend;
         let label = |forge: &RemoteBackend, id: u64| match forge {
-            RemoteBackend::GitHub => format!("PR #{}", id),
-            RemoteBackend::GitLab => format!("MR !{}", id),
+            RemoteBackend::GitHub => format!("PR #{id}"),
+            RemoteBackend::GitLab => format!("MR !{id}"),
         };
         match self {
             MrInitOutcome::Inserted { id, web_url, forge } => vec![
@@ -76,10 +76,8 @@ pub async fn run_mr_init(repo_path: &str, forge: &Forge) -> Result<MrInitOutcome
     let branch =
         gurgeh_reader::scope::current_branch(repo_path).ok_or(MrInitError::DetachedHead)?;
 
-    let mr = forge.locate_mr_by_branch(&branch).await?;
-    let mr = match mr {
-        Some(m) => m,
-        None => return Ok(MrInitOutcome::NoMrYet { branch }),
+    let Some(mr) = forge.locate_mr_by_branch(&branch).await? else {
+        return Ok(MrInitOutcome::NoMrYet { branch });
     };
 
     let existing = forge.fetch_description(mr.id).await?;
@@ -111,10 +109,7 @@ pub async fn run_mr_init(repo_path: &str, forge: &Forge) -> Result<MrInitOutcome
         "\n\n"
     };
 
-    let new_body = format!(
-        "{}{}{}\n\n{}\n",
-        stripped, separator, MARKER_START, MARKER_END
-    );
+    let new_body = format!("{stripped}{separator}{MARKER_START}\n\n{MARKER_END}\n");
 
     forge
         .patch_description(mr.id, &new_body, existing.etag.as_deref())
@@ -128,6 +123,10 @@ pub async fn run_mr_init(repo_path: &str, forge: &Forge) -> Result<MrInitOutcome
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    reason = "test fixtures with known shapes — positional/counter assertion idiom (same shape as the tests/*.rs per-file allows, report §4.1 item 4)"
+)]
 mod tests {
     use super::*;
     use crate::forge::Forge;
@@ -157,7 +156,7 @@ mod tests {
     }
 
     fn make_gitlab_forge(server: &MockServer) -> Forge {
-        Forge::GitLab(GitlabClient::new(server.uri(), "t".to_string(), 42).unwrap())
+        Forge::GitLab(GitlabClient::new(&server.uri(), "t".to_string(), 42).unwrap())
     }
 
     // ─── output formatting ───
@@ -236,7 +235,7 @@ mod tests {
             .unwrap();
         match out {
             MrInitOutcome::Inserted { id, .. } => assert_eq!(id, 8),
-            other => panic!("expected Inserted, got {:?}", other),
+            other => panic!("expected Inserted, got {other:?}"),
         }
     }
 
@@ -245,10 +244,8 @@ mod tests {
         let repo = init_repo_with_branch("feat/already");
         let server = MockServer::start().await;
 
-        let existing = format!(
-            r#"{{"description":"Author\n\n{}\n\nbody\n\n{}\n"}}"#,
-            MARKER_START, MARKER_END
-        );
+        let existing =
+            format!(r#"{{"description":"Author\n\n{MARKER_START}\n\nbody\n\n{MARKER_END}\n"}}"#);
         Mock::given(method("GET"))
             .and(path_regex(r"^/api/v4/projects/42/merge_requests$"))
             .and(query_param("source_branch", "feat/already"))

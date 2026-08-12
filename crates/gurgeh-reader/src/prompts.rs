@@ -1,7 +1,7 @@
 //! Prompt grouping: group parsed Sessions into Prompts.
 //!
 //! - Ralph loops: consecutive sessions with same first user message, gap < 10 min.
-//! - Agent Teams: sessions sharing a lead_session_id.
+//! - Agent Teams: sessions sharing a `lead_session_id`.
 //! - Interactive: fallback, one session per prompt.
 
 use std::collections::HashMap;
@@ -64,6 +64,11 @@ pub fn group_sessions_into_prompts(sessions: &mut [Session], project_path: &str)
 // Ralph loop detection
 // ─────────────────────────────────────────────────────────────
 
+#[allow(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    reason = "ralph_sessions is non-empty (early return above); group indices derive from it"
+)]
 fn detect_ralph_prompts(sessions: &mut [Session]) -> Vec<Prompt> {
     let mut ralph_sessions: Vec<usize> = sessions
         .iter()
@@ -117,6 +122,11 @@ fn get_first_user_text(session: &Session) -> String {
         .unwrap_or_default()
 }
 
+#[allow(
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    reason = "group_indices is a non-empty ralph group built by detect_ralph_prompts; iteration_idx bounded by group size"
+)]
 fn finalize_ralph_prompt(group_indices: &mut [usize], sessions: &mut [Session]) -> Prompt {
     let project_path = sessions[group_indices[0]].project_path.clone();
     let user_message = get_first_user_text(&sessions[group_indices[0]]);
@@ -142,6 +152,10 @@ fn finalize_ralph_prompt(group_indices: &mut [usize], sessions: &mut [Session]) 
 // Agent Team detection
 // ─────────────────────────────────────────────────────────────
 
+#[allow(
+    clippy::indexing_slicing,
+    reason = "indices come from lead_groups (or_default().push) — every group is non-empty"
+)]
 fn detect_team_prompts(
     sessions: &[Session],
     already_grouped: &std::collections::HashSet<Uuid>,
@@ -198,6 +212,11 @@ fn create_interactive_prompt(session: &Session, project_path: &str) -> Prompt {
 // Prompt population (stats, outcome, tasks, files)
 // ─────────────────────────────────────────────────────────────
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    reason = "counts and sums bounded by session sizes; u32 is the wire width"
+)]
 fn populate_prompt(prompt: &mut Prompt, session_ids: &[Uuid], sessions: &[&Session]) {
     // Deterministic identity: the same session set must always yield the same
     // prompt ID, or every re-ingest duplicates prompts and orphans reviews.
@@ -206,8 +225,8 @@ fn populate_prompt(prompt: &mut Prompt, session_ids: &[Uuid], sessions: &[&Sessi
 
     if let Some(first) = sessions.first() {
         prompt.started_at = first.started_at;
-        prompt.repo_root = first.repo_root.clone();
-        prompt.branch = first.branch.clone();
+        prompt.repo_root.clone_from(&first.repo_root);
+        prompt.branch.clone_from(&first.branch);
     }
     if let Some(last) = sessions.last() {
         prompt.ended_at = last.ended_at;
@@ -272,6 +291,11 @@ fn populate_prompt(prompt: &mut Prompt, session_ids: &[Uuid], sessions: &[&Sessi
         crate::unexplained::unexplained_files_for(sessions, &prompt.project_path);
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    reason = "counts and sums bounded by session sizes; u32 is the wire width"
+)]
 fn compute_stats(sessions: &[&Session], tasks: &[gurgeh_schema::Task]) -> PromptStats {
     let mut stats = PromptStats {
         session_count: sessions.len() as u32,
@@ -303,6 +327,10 @@ fn compute_stats(sessions: &[&Session], tasks: &[gurgeh_schema::Task]) -> Prompt
     stats
 }
 
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "pass/fail counts bounded by session count"
+)]
 fn compute_outcome(sessions: &[&Session]) -> PromptOutcome {
     let passed = sessions
         .iter()
@@ -329,6 +357,11 @@ fn compute_outcome(sessions: &[&Session]) -> PromptOutcome {
     }
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    reason = "per-file sums bounded by transcript sizes"
+)]
 fn compute_aggregate_files(sessions: &[&Session]) -> Vec<AggregateFileChange> {
     let mut map: HashMap<String, AggregateFileChange> = HashMap::new();
 
@@ -373,6 +406,12 @@ fn compute_aggregate_files(sessions: &[&Session]) -> Vec<AggregateFileChange> {
 // ─────────────────────────────────────────────────────────────
 
 #[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    reason = "test fixtures with known shapes — positional/counter assertion idiom"
+)]
 mod tests {
     use super::*;
     use chrono::{Duration, Utc};
@@ -456,12 +495,12 @@ mod tests {
             commit_id: "deadbeef".to_string(),
             description: String::new(),
             timestamp: Utc::now(),
-            files: files.iter().map(|f| f.to_string()).collect(),
+            files: files.iter().map(std::string::ToString::to_string).collect(),
             lines_added: 1,
             lines_removed: 0,
             attributed_session_id: None,
             task_id: None,
-            repo_root: repo_root.map(|r| r.to_string()),
+            repo_root: repo_root.map(std::string::ToString::to_string),
         }
     }
 
@@ -719,9 +758,7 @@ mod tests {
             assert_eq!(
                 session.ralph_iteration_index,
                 Some(i as u32),
-                "session {} should have index {}",
-                i,
-                i
+                "session {i} should have index {i}"
             );
         }
     }

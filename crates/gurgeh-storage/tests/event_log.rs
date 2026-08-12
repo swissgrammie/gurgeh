@@ -1,9 +1,14 @@
 //! The append-only v3 event log (design §4, §6.1):
 //! `~/.gurgeh/log/<project_hash>/<session-uuid>.gel.jsonl`, one
-//! `EventEnvelope` per line, O_APPEND, hash-chained, deduplicated on
+//! `EventEnvelope` per line, `O_APPEND`, hash-chained, deduplicated on
 //! `event_id` so re-ingest is a byte-for-byte no-op, with the chain head
 //! mirrored into index.db as a second witness.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "test fixture: integration-test helpers assert on real binaries/stores; unwrap/expect are the test idiom"
+)]
 use chrono::{DateTime, Utc};
 use gurgeh_schema::event::{
     chain_entry_hash, Attribution, EventRecord, SessionRef, EVENT_SCHEMA_V3,
@@ -123,7 +128,7 @@ fn append_writes_chained_envelopes_with_seq_and_mirrored_head() {
 }
 
 /// Read the mirrored chain head straight out of index.db (a second
-/// connection — SQLite is fine with that and it keeps test-only accessors
+/// connection — `SQLite` is fine with that and it keeps test-only accessors
 /// off the production API).
 fn index_head(store: &LocalStore) -> Option<(i64, String)> {
     let conn = rusqlite::Connection::open(store.layout().index_db_path()).unwrap();

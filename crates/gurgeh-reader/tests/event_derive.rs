@@ -7,6 +7,10 @@
 //! tool.completed/tool.failed where one exists"), and `outcome.derived`
 //! names the exact events it consumed.
 
+#![allow(
+    clippy::indexing_slicing,
+    reason = "test fixture: event assertions index JSON arrays and parsed fields"
+)]
 use chrono::{DateTime, TimeZone, Utc};
 use serde_json::json;
 
@@ -35,8 +39,8 @@ fn session_ref(session: &Session) -> SessionRef {
 }
 
 /// A session with: user msg → assistant msg carrying two Bash tool calls
-/// (toolu_a hook-observed exit 0, toolu_b text-inferred exit 0) and one
-/// failed Edit (is_error in the transcript, NO hook event — the 2.1.x gap),
+/// (`toolu_a` hook-observed exit 0, `toolu_b` text-inferred exit 0) and one
+/// failed Edit (`is_error` in the transcript, NO hook event — the 2.1.x gap),
 /// one file change, one compaction, one jj snapshot.
 fn fixture_session() -> Session {
     let mut session = Session::new(SOURCE_SESSION.to_string(), PROJECT.to_string());
@@ -135,7 +139,7 @@ fn fixture_session() -> Session {
     session
 }
 
-/// A spool where the hook observed toolu_a completing (exit 0 channel).
+/// A spool where the hook observed `toolu_a` completing (exit 0 channel).
 fn spool_with_toolu_a() -> SpoolRead {
     SpoolRead {
         path: std::path::PathBuf::from("/tmp/spool.jsonl"),

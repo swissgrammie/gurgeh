@@ -134,6 +134,33 @@ jj undo                   # undo last operation (safety net)
 - Frontend: vanilla JS or Preact. No React, no heavy frameworks.
 - **Default scope: cwd.** All CLI commands and API endpoints default to the current project.
 
+## Rust Enforcement Layer (rust-quality-kit, adopted 2026-08)
+
+The workspace runs the rust-quality-kit wall at full deny — see the
+`[workspace.lints.rust]` + `[workspace.lints.clippy]` blocks in the root
+`Cargo.toml` and `clippy.toml`.
+Non-negotiable:
+
+- `cargo clippy --workspace --all-targets --all-features -- -D warnings`
+  must exit 0; every `#[allow]` must carry a `reason` a reviewer accepts.
+- Toolchain is PINNED: `rust-toolchain.toml` = 1.95.0 (matches the Nix
+  devshell and CI). Upgrading the lint set is a conscious edit of the pin,
+  not an incidental `@stable` drift.
+- Cargo.toml members opt in via `[lints] workspace = true` — new crates
+  must add the same block.
+- Tests use `PATH=/usr/bin:/bin:/usr/local/bin:$PATH` (the jjhouse shim
+  breaks 14 scope tests otherwise).
+- Supply chain: `cargo audit`, `cargo deny check`, and `cargo machete`
+  are CI gates; unused deps are removed, not ignored.
+
+## Maintaining this file
+
+This file is maintained by agents as they learn durable project knowledge:
+update the relevant section (or add a short new one) in the same change
+that proves the knowledge, keep it proportionate, and prefer pointing at
+the authoritative file/command over copying detail. If a section becomes
+stale, fix it in passing rather than appending a correction.
+
 ## Known Issues
 
 - **Subagent/teammate hooks don't fire.** Always commit explicitly. See top of this file.

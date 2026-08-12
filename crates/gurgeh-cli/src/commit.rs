@@ -28,8 +28,10 @@ fn git_context(repo_path: &str) -> String {
         .output()
         .ok()
         .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_else(|| "(unknown)".to_string());
+        .map_or_else(
+            || "(unknown)".to_string(),
+            |o| String::from_utf8_lossy(&o.stdout).trim().to_string(),
+        );
     let status = Command::new("git")
         .args(["status", "--porcelain"])
         .current_dir(repo_path)
@@ -129,14 +131,14 @@ pub fn cmd_commit(
     custom_message: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // 1. Parse the prompt UUID
-    let prompt_id =
-        Uuid::parse_str(prompt_id_str).map_err(|_| format!("Invalid UUID: {}", prompt_id_str))?;
+    let prompt_id = Uuid::parse_str(prompt_id_str)
+        .map_err(|e| format!("Invalid UUID {prompt_id_str:?}: {e}"))?;
 
     // 2. Open the store, load the prompt
     let store = open_store()?;
     let mut prompt = store
         .get_prompt(prompt_id)?
-        .ok_or_else(|| format!("Prompt not found: {}", prompt_id_str))?;
+        .ok_or_else(|| format!("Prompt not found: {prompt_id_str}"))?;
 
     // 3+4. Resolve the one repo this prompt can be committed in (multi-repo
     // prompts refuse with the repo names — ITW-64 guard rails).
@@ -153,9 +155,9 @@ pub fn cmd_commit(
         let count = commits.len();
         prompt.git_commit = Some(last);
         store.save_prompt(&prompt)?;
-        println!("Created {} per-task commits.", count);
-        println!("Latest: {}", last_sha);
-        println!("Prompt {} linked to the most recent commit.", prompt_id);
+        println!("Created {count} per-task commits.");
+        println!("Latest: {last_sha}");
+        println!("Prompt {prompt_id} linked to the most recent commit.");
         return Ok(());
     }
 
@@ -166,22 +168,21 @@ pub fn cmd_commit(
         .map(|t| (t.name.clone(), t.status == TaskStatus::Completed))
         .collect();
 
-    let summary = match custom_message {
-        Some(msg) => msg.to_string(),
-        None => {
-            let msg = &prompt.user_message;
-            if msg.len() > 72 {
-                truncate_commit_summary(msg)
-            } else {
-                msg.clone()
-            }
+    let summary = if let Some(msg) = custom_message {
+        msg.to_string()
+    } else {
+        let msg = &prompt.user_message;
+        if msg.len() > 72 {
+            truncate_commit_summary(msg)
+        } else {
+            msg.clone()
         }
     };
 
     let first_session_id = prompt
         .session_ids
         .first()
-        .map(|id| id.to_string())
+        .map(std::string::ToString::to_string)
         .unwrap_or_default();
 
     let commit_message = gurgeh_reader::build_commit_message(
@@ -218,15 +219,15 @@ pub fn cmd_commit(
     // 8. Update the prompt's git_commit field in storage
     prompt.git_commit = Some(GitCommitRef {
         sha: sha.clone(),
-        message: commit_message.clone(),
+        message: commit_message,
         created_at: Utc::now(),
     });
 
     store.save_prompt(&prompt)?;
 
     // 9. Print success message
-    println!("Committed: {}", sha);
-    println!("Prompt {} linked to git commit.", prompt_id);
+    println!("Committed: {sha}");
+    println!("Prompt {prompt_id} linked to git commit.");
 
     Ok(())
 }
@@ -245,6 +246,10 @@ pub fn cmd_commit(
 /// two tasks claim the same file: silent last-write-wins behavior would
 /// corrupt the per-task git history. The caller (or the user) decides how to
 /// resolve overlap (typically: re-run without `--per-task`).
+#[allow(
+    clippy::excessive_nesting,
+    reason = "sequential guard chain over tasks and git steps"
+)]
 pub fn perform_per_task_commits(
     prompt: &Prompt,
     repo_path: &str,
@@ -281,7 +286,7 @@ pub fn perform_per_task_commits(
     let first_session_id = prompt
         .session_ids
         .first()
-        .map(|id| id.to_string())
+        .map(std::string::ToString::to_string)
         .unwrap_or_default();
 
     let mut commits = Vec::new();
@@ -366,6 +371,11 @@ pub fn perform_per_task_commits(
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test fixtures with known shapes — positional/counter assertion idiom (same shape as the tests/*.rs per-file allows, report §4.1 item 4)"
+)]
 mod tests {
     use super::*;
     use chrono::TimeZone;
@@ -405,7 +415,7 @@ mod tests {
             .current_dir(repo)
             .status()
             .expect("git command should run");
-        assert!(status.success(), "git {:?} failed in {:?}", args, repo);
+        assert!(status.success(), "git {args:?} failed in {repo:?}");
     }
 
     fn write_file(repo: &Path, name: &str, contents: &str) {
@@ -567,10 +577,10 @@ mod tests {
     fn snap(change_id: &str, files: &[&str]) -> JjChange {
         JjChange {
             change_id: change_id.to_string(),
-            commit_id: format!("commit-{}", change_id),
+            commit_id: format!("commit-{change_id}"),
             description: String::new(),
             timestamp: ts(0),
-            files: files.iter().map(|s| s.to_string()).collect(),
+            files: files.iter().map(std::string::ToString::to_string).collect(),
             lines_added: 1,
             lines_removed: 0,
             attributed_session_id: None,
@@ -582,14 +592,14 @@ mod tests {
     fn read_log_messages(repo: &Path, count: usize) -> Vec<String> {
         // %B = full message body, separated by NUL for safe parsing.
         let output = Command::new("git")
-            .args(["log", "-z", &format!("-{}", count), "--format=%B"])
+            .args(["log", "-z", &format!("-{count}"), "--format=%B"])
             .current_dir(repo)
             .output()
             .expect("git log");
         let raw = String::from_utf8_lossy(&output.stdout).to_string();
         raw.split('\0')
             .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
+            .map(std::string::ToString::to_string)
             .collect()
     }
 
@@ -665,14 +675,12 @@ mod tests {
 
         // The newest commit was task b.
         assert!(
-            newest.contains(&format!("Gurgeh-Task: {}", id_b)),
-            "newest commit should be task_b; got: {}",
-            newest
+            newest.contains(&format!("Gurgeh-Task: {id_b}")),
+            "newest commit should be task_b; got: {newest}"
         );
         assert!(
-            older.contains(&format!("Gurgeh-Task: {}", id_a)),
-            "older commit should be task_a; got: {}",
-            older
+            older.contains(&format!("Gurgeh-Task: {id_a}")),
+            "older commit should be task_a; got: {older}"
         );
 
         // Each commit also has the prompt-level trailers.
@@ -716,9 +724,9 @@ mod tests {
         let messages = read_log_messages(path, 3);
         assert_eq!(messages.len(), 3);
 
-        assert!(messages[0].contains(&format!("Gurgeh-Task: {}", id_late)));
-        assert!(messages[1].contains(&format!("Gurgeh-Task: {}", id_middle)));
-        assert!(messages[2].contains(&format!("Gurgeh-Task: {}", id_early)));
+        assert!(messages[0].contains(&format!("Gurgeh-Task: {id_late}")));
+        assert!(messages[1].contains(&format!("Gurgeh-Task: {id_middle}")));
+        assert!(messages[2].contains(&format!("Gurgeh-Task: {id_early}")));
     }
 
     /// AM-03 #4 / AM-04: Tasks with overlapping files fail with a clear error
@@ -745,8 +753,7 @@ mod tests {
         let err_msg = result.unwrap_err().to_string();
         assert!(
             err_msg.contains("shared.rs"),
-            "error must name the offending file; got: {}",
-            err_msg
+            "error must name the offending file; got: {err_msg}"
         );
         // Ensure no commits were created (no partial corruption of git history).
         let messages = read_log_messages(path, 5);

@@ -10,6 +10,7 @@ use gurgeh_reader::{
 use gurgeh_schema::event::Redactor;
 use gurgeh_storage::{LocalStore, SessionStore};
 
+#[derive(Debug)]
 pub struct IngestResult {
     pub sessions: u32,
     pub runs: u32,
@@ -37,7 +38,7 @@ pub struct IngestResult {
 /// What single-session ingest did (the Stop-hook path).
 #[derive(Debug)]
 pub struct IngestOutcome {
-    /// Store id (UUIDv5) of the ingested session.
+    /// Store id (`UUIDv5`) of the ingested session.
     pub session_id: uuid::Uuid,
     /// Runs saved after regrouping this session with its stored siblings.
     pub runs: u32,
@@ -100,7 +101,12 @@ fn source_fingerprint(policy_version: &str, transcript_path: &Path, spool_path: 
     hasher.update([0]);
     hasher.update(std::fs::read(spool_path).unwrap_or_default());
     let digest = hasher.finalize();
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+    let mut hex = String::with_capacity(digest.len().saturating_mul(2));
+    for b in &digest {
+        use std::fmt::Write;
+        write!(hex, "{b:02x}").expect("writing to a String cannot fail");
+    }
+    hex
 }
 
 /// Derive + append this session's v3 events (SQ5: inline), then apply the
@@ -117,6 +123,10 @@ fn source_fingerprint(policy_version: &str, transcript_path: &Path, spool_path: 
 /// (spool carries session-end), every event appended with the chain head
 /// mirrored into index.db, and there were zero corrupt/unmatched lines.
 /// Anomalous spools are retained and logged as `ingest.noted`.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "emission counters bounded by spool size"
+)]
 fn emit_session_events(
     store: &LocalStore,
     session: &gurgeh_schema::Session,
@@ -124,7 +134,7 @@ fn emit_session_events(
     unmatched: usize,
     transcript_path: &Path,
     spool_path: &Path,
-    opts: &IngestOptions,
+    opts: IngestOptions,
 ) -> Result<EmissionSummary, Box<dyn std::error::Error>> {
     let redactor = EngineRedactor;
     let current_policy = redactor.policy_version().to_string();
@@ -153,10 +163,7 @@ fn emit_session_events(
         .project_log_dir(&ph)
         .join(format!("{}.src", session.id));
     let fingerprint = source_fingerprint(&current_policy, transcript_path, spool_path);
-    if std::fs::read_to_string(&fp_path)
-        .map(|recorded| recorded.trim() == fingerprint)
-        .unwrap_or(false)
-    {
+    if std::fs::read_to_string(&fp_path).is_ok_and(|recorded| recorded.trim() == fingerprint) {
         // Emission already done for these exact sources. The prune gate
         // still applies (a --keep-spool run may precede a pruning one).
         let spool_pruned = try_prune_spool(store, session, spool, unmatched, spool_path, opts)?;
@@ -261,7 +268,7 @@ fn try_prune_spool(
     spool: &SpoolRead,
     unmatched: usize,
     spool_path: &Path,
-    opts: &IngestOptions,
+    opts: IngestOptions,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let session_ended = spool
         .events
@@ -286,7 +293,7 @@ fn log_emission_time_best_effort(
     appended: usize,
 ) {
     use std::io::Write;
-    let attempt = || -> std::io::Result<()> {
+    if let Err(io_err) = (|| -> std::io::Result<()> {
         std::fs::create_dir_all(events_dir)?;
         let mut file = std::fs::OpenOptions::new()
             .create(true)
@@ -300,8 +307,10 @@ fn log_emission_time_best_effort(
             elapsed_ms,
             appended
         )
-    };
-    let _ = attempt();
+    })() {
+        // Best effort — a missing emission log must not fail ingest.
+        let _ = io_err;
+    }
 }
 
 /// The one-line jj-less nudge for an interactive ingest invocation, or
@@ -344,20 +353,21 @@ pub fn ingest_session_file(
     transcript_path: &Path,
     events_dir: &Path,
 ) -> Result<IngestOutcome, Box<dyn std::error::Error>> {
-    ingest_session_file_opts(
-        store,
-        transcript_path,
-        events_dir,
-        &IngestOptions::default(),
-    )
+    ingest_session_file_opts(store, transcript_path, events_dir, IngestOptions::default())
 }
 
 /// [`ingest_session_file`] with explicit SQ3/SQ4 knobs.
+#[allow(
+    clippy::too_many_lines,
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    reason = "one ingest pass over a transcript; counters/len-casts bounded by real data sizes"
+)]
 pub fn ingest_session_file_opts(
     store: &LocalStore,
     transcript_path: &Path,
     events_dir: &Path,
-    opts: &IngestOptions,
+    opts: IngestOptions,
 ) -> Result<IngestOutcome, Box<dyn std::error::Error>> {
     // Project identity comes from the transcript itself (its `cwd` field) —
     // exactly how `gurgeh ingest --all` derives it — so the session's UUIDv5
@@ -528,7 +538,7 @@ fn acquire_project_ingest_lock(
 }
 
 /// Delete this project's stored runs/prompts whose deterministic ids the
-/// regroup no longer produces. Run/prompt ids are UUIDv5 over their
+/// regroup no longer produces. Run/prompt ids are `UUIDv5` over their
 /// session-id SET, so when sessions regroup into a different set (a Ralph
 /// loop growing by one iteration), the old ids become stale duplicates —
 /// worse, a stale prompt keeps its review state while the live one sits
@@ -552,7 +562,7 @@ fn prune_stale_groupings(
             store.delete_run(project_path, entry.id)?;
         }
     }
-    for entry in store.list_prompts(gurgeh_storage::PromptFilter {
+    for entry in store.list_prompts(&gurgeh_storage::PromptFilter {
         project_path: Some(project_path.to_string()),
         ..Default::default()
     })? {
@@ -569,7 +579,7 @@ fn extract_cwd_from_transcript(path: &Path) -> Option<String> {
     use std::io::BufRead;
     let file = std::fs::File::open(path).ok()?;
     let reader = std::io::BufReader::new(file);
-    for line in reader.lines().map_while(|l| l.ok()) {
+    for line in reader.lines().map_while(std::result::Result::ok) {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
             if let Some(cwd) = v.get("cwd").and_then(|c| c.as_str()) {
                 return Some(cwd.to_string());
@@ -596,17 +606,24 @@ pub fn ingest_project(
         project_path,
         project_dir,
         events_dir,
-        &IngestOptions::default(),
+        IngestOptions::default(),
     )
 }
 
 /// [`ingest_project`] with explicit SQ3/SQ4 knobs.
+#[allow(
+    clippy::too_many_lines,
+    clippy::excessive_nesting,
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    reason = "one ingest pass over the project; counters/len-casts bounded by real data sizes"
+)]
 pub fn ingest_project_opts(
     store: &LocalStore,
     project_path: &str,
     project_dir: &Path,
     events_dir: &Path,
-    opts: &IngestOptions,
+    opts: IngestOptions,
 ) -> Result<IngestResult, Box<dyn std::error::Error>> {
     let mut sessions = Vec::new();
     // Per-session emission inputs, aligned by session id: the transcript
@@ -761,6 +778,10 @@ fn find_jsonl_files(dir: &Path) -> Result<Vec<std::path::PathBuf>, Box<dyn std::
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    reason = "test fixtures with known shapes — positional/counter assertion idiom (same shape as the tests/*.rs per-file allows, report §4.1 item 4)"
+)]
 mod tests {
     use super::*;
     use chrono::{TimeZone, Utc};
@@ -771,7 +792,7 @@ mod tests {
     use tempfile::TempDir;
 
     /// The repo transcript fixture: session a1b2c3d4-…-111111111111 in project
-    /// /home/user/gurgeh, one Bash call (toolu_bash_001, `cargo test`) whose
+    /// /home/user/gurgeh, one Bash call (`toolu_bash_001`, `cargo test`) whose
     /// output text looks like success → inferred exit 0, Success outcome.
     const FIXTURE_SOURCE_ID: &str = "a1b2c3d4-5678-9abc-def0-111111111111";
     const FIXTURE_PROJECT: &str = "/home/user/gurgeh";
@@ -821,7 +842,7 @@ mod tests {
     }
 
     /// A spool whose events match the fixture transcript cleanly and end
-    /// the session: post-tool-use for toolu_bash_001 + session-end.
+    /// the session: post-tool-use for `toolu_bash_001` + session-end.
     fn clean_ended_spool_lines() -> String {
         let post = serde_json::json!({
             "received_at": "2026-07-02T10:00:00Z",
@@ -899,11 +920,11 @@ mod tests {
             ..Default::default()
         };
         write_fixture_spool(&h, &clean_ended_spool_lines());
-        ingest_session_file_opts(&h.store, &fixture_transcript(), &h.events, &opts).unwrap();
+        ingest_session_file_opts(&h.store, &fixture_transcript(), &h.events, opts).unwrap();
         let before = std::fs::read(fixture_log_path(&h)).unwrap();
 
         let outcome =
-            ingest_session_file_opts(&h.store, &fixture_transcript(), &h.events, &opts).unwrap();
+            ingest_session_file_opts(&h.store, &fixture_transcript(), &h.events, opts).unwrap();
 
         assert_eq!(outcome.events_appended, 0, "re-ingest is a no-op (§4.2)");
         let after = std::fs::read(fixture_log_path(&h)).unwrap();
@@ -938,7 +959,7 @@ mod tests {
         };
 
         let outcome =
-            ingest_session_file_opts(&h.store, &fixture_transcript(), &h.events, &opts).unwrap();
+            ingest_session_file_opts(&h.store, &fixture_transcript(), &h.events, opts).unwrap();
 
         assert!(!outcome.spool_pruned);
         assert!(spool_path.exists());
@@ -1031,7 +1052,7 @@ mod tests {
             FIXTURE_PROJECT,
             project_dir.path(),
             &h.events,
-            &IngestOptions::default(),
+            IngestOptions::default(),
         )
         .unwrap();
 
@@ -1123,7 +1144,7 @@ mod tests {
         };
 
         let outcome =
-            ingest_session_file_opts(&h.store, &fixture_transcript(), &h.events, &opts).unwrap();
+            ingest_session_file_opts(&h.store, &fixture_transcript(), &h.events, opts).unwrap();
 
         assert!(!outcome.policy_boundary_skipped);
         assert!(outcome.events_appended > 0);
@@ -1210,7 +1231,10 @@ mod tests {
             "one interactive run"
         );
         assert_eq!(
-            h.store.list_prompts(PromptFilter::default()).unwrap().len(),
+            h.store
+                .list_prompts(&PromptFilter::default())
+                .unwrap()
+                .len(),
             1,
             "one prompt"
         );
@@ -1222,7 +1246,7 @@ mod tests {
     fn reingest_after_approval_preserves_review_state_and_never_duplicates() {
         let h = harness();
         ingest_session_file(&h.store, &fixture_transcript(), &h.events).unwrap();
-        let prompts = h.store.list_prompts(PromptFilter::default()).unwrap();
+        let prompts = h.store.list_prompts(&PromptFilter::default()).unwrap();
         assert_eq!(prompts.len(), 1);
         let prompt_id = prompts[0].id;
         h.store.approve_prompt(prompt_id, "graham").unwrap();
@@ -1240,7 +1264,10 @@ mod tests {
         let session = h.store.get_session(fixture_session_id()).unwrap().unwrap();
         assert_eq!(session.review.status, ReviewStatus::Approved);
         assert_eq!(
-            h.store.list_prompts(PromptFilter::default()).unwrap().len(),
+            h.store
+                .list_prompts(&PromptFilter::default())
+                .unwrap()
+                .len(),
             1,
             "no duplicate prompts"
         );
@@ -1371,7 +1398,10 @@ mod tests {
         );
         assert_eq!(h.store.list_runs(RunFilter::default()).unwrap().len(), 2);
         assert_eq!(
-            h.store.list_prompts(PromptFilter::default()).unwrap().len(),
+            h.store
+                .list_prompts(&PromptFilter::default())
+                .unwrap()
+                .len(),
             2
         );
         let stored_sibling = h.store.get_session(sibling.id).unwrap().unwrap();
@@ -1427,7 +1457,7 @@ mod tests {
 
         // Stop hook fires after iteration A: prompt/run over {A} alone.
         ingest_session_file(&h.store, &ta, &h.events).unwrap();
-        let prompts_after_a = h.store.list_prompts(PromptFilter::default()).unwrap();
+        let prompts_after_a = h.store.list_prompts(&PromptFilter::default()).unwrap();
         let runs_after_a = h.store.list_runs(RunFilter::default()).unwrap();
         assert_eq!(prompts_after_a.len(), 1);
         assert_eq!(runs_after_a.len(), 1);
@@ -1438,7 +1468,7 @@ mod tests {
         // {A}-only prompt/run ids are no longer generated and must be gone.
         ingest_session_file(&h.store, &tb, &h.events).unwrap();
 
-        let prompts = h.store.list_prompts(PromptFilter::default()).unwrap();
+        let prompts = h.store.list_prompts(&PromptFilter::default()).unwrap();
         let runs = h.store.list_runs(RunFilter::default()).unwrap();
         assert_eq!(
             prompts.len(),
@@ -1550,7 +1580,7 @@ mod tests {
         // Whichever order the lock granted, the last regroup saw both
         // sessions: exactly one live Ralph prompt/run over {A,B}, and every
         // session's assignment points at an entity that exists.
-        let prompts = store.list_prompts(PromptFilter::default()).unwrap();
+        let prompts = store.list_prompts(&PromptFilter::default()).unwrap();
         let runs = store.list_runs(RunFilter::default()).unwrap();
         assert_eq!(prompts.len(), 1, "one live prompt, nothing stale");
         assert_eq!(runs.len(), 1);
@@ -1576,7 +1606,7 @@ mod tests {
         let ta = write_ralph_transcript(dir.path(), "dmg-aaaa", (10, 0));
         let tb = write_ralph_transcript(dir.path(), "dmg-bbbb", (10, 5));
         ingest_session_file(&h.store, &ta, &h.events).unwrap();
-        let prompts_before = h.store.list_prompts(PromptFilter::default()).unwrap();
+        let prompts_before = h.store.list_prompts(&PromptFilter::default()).unwrap();
         assert_eq!(prompts_before.len(), 1);
 
         // Damage the store: sibling A's index row survives but its session
@@ -1593,7 +1623,7 @@ mod tests {
             "error names the damage: {err}"
         );
         // Nothing was narrowed or pruned.
-        let prompts_after = h.store.list_prompts(PromptFilter::default()).unwrap();
+        let prompts_after = h.store.list_prompts(&PromptFilter::default()).unwrap();
         assert_eq!(prompts_after.len(), 1);
         assert_eq!(prompts_after[0].id, prompts_before[0].id);
     }
@@ -1635,7 +1665,10 @@ mod tests {
         );
         // Sanity: the new session itself was saved and grouped.
         assert_eq!(
-            h.store.list_prompts(PromptFilter::default()).unwrap().len(),
+            h.store
+                .list_prompts(&PromptFilter::default())
+                .unwrap()
+                .len(),
             2
         );
     }
@@ -1677,7 +1710,7 @@ mod tests {
     fn batch_ingest_reports_jj_available_in_a_jj_workspace() {
         // Skip (not fail) on machines without the jj binary.
         let probe = std::process::Command::new("jj").arg("--version").output();
-        if !probe.map(|o| o.status.success()).unwrap_or(false) {
+        if !probe.is_ok_and(|o| o.status.success()) {
             eprintln!("skipping: jj binary not installed");
             return;
         }

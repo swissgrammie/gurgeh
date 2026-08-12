@@ -20,10 +20,88 @@ serde_json = "1"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 thiserror = "2"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.40", features = ["bundled"] }
 globset = "0.4"
 
 # The profile that 'dist' will build with
 [profile.dist]
 inherits = "release"
 lto = "thin"
+
+# ── rust-quality-kit enforcement layer (adopted 2026-08-12, ENFORCE EVERYTHING) ──
+# Every member crate opts in with `[lints] workspace = true`.
+# Philosophy: make the cheapest edit that compiles also be the *right* edit.
+# Every lint here targets a documented failure mode of AI-generated Rust.
+[workspace.lints.rust]
+# `forbid` cannot be overridden by #[allow] — agents cannot opt out locally.
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unused_must_use = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+# ── groups first (priority = -1 so named lints below override them) ──────
+all = { level = "deny", priority = -1 }      # correctness+suspicious+style+complexity+perf
+pedantic = { level = "warn", priority = -1 } # strict-but-opinionated; CI promotes to deny
+cargo = { level = "warn", priority = -1 }
+
+# ── panic-freedom: the .unwrap() reflex ──────────────────────────────────
+unwrap_used = "deny"
+expect_used = "warn"   # WARN not DENY: .expect("proof why impossible") is a
+                       # legitimate idiom; denying it pushes agents toward
+                       # quieter sins like `let _ =` or silent defaults.
+panic = "deny"
+todo = "deny"          # todo!() stubs compile — and ship
+unimplemented = "deny"
+unreachable = "deny"
+indexing_slicing = "deny"          # v[0] / &s[a..b] panic; forces .get()
+arithmetic_side_effects = "warn"   # silent overflow in release builds
+
+# ── silent-failure sins (worse than panics — the water finds these next) ─
+let_underscore_must_use = "deny"   # `let _ = fallible()` swallows Results
+map_err_ignore = "deny"            # .map_err(|_| ...) discards the source error
+fallible_impl_from = "deny"        # From impls that can panic
+
+# ── ownership hygiene: the .clone() / Rc<RefCell> reflex ─────────────────
+clone_on_ref_ptr = "deny"  # forces Arc::clone(&x): refcount bumps become
+                           # visible and greppable, and "wrap it in Arc"
+                           # stops looking free
+rc_mutex = "deny"          # Rc<Mutex<T>> is a category error
+rc_buffer = "warn"         # Rc<String> → Rc<str>, Rc<Vec<T>> → Rc<[T]>
+mem_forget = "deny"
+redundant_clone = "warn"   # (nursery lint, but low-FP) catches clone-to-appease
+
+# ── async / concurrency correctness ──────────────────────────────────────
+# await_holding_lock is NOT in `all` — it must be named explicitly.
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny" # RefCell borrow across .await = runtime panic
+unused_async = "warn"              # async fn with no .await — API pollution
+
+# ── unsafe discipline (bites only where unsafe_code is downgraded) ───────
+undocumented_unsafe_blocks = "deny"     # every unsafe block needs // SAFETY:
+multiple_unsafe_ops_per_block = "deny"
+
+# ── debugging leftovers ──────────────────────────────────────────────────
+dbg_macro = "deny"
+print_stdout = "deny"  # use tracing; allow per-crate in CLI binaries:
+print_stderr = "deny"  #   #[allow(clippy::print_stdout, reason = "CLI output")]
+
+# ── the anti-Goodhart lock ───────────────────────────────────────────────
+# Any #[allow] must carry reason = "..." — reviewers see the justification,
+# and agents can't silently opt out.
+allow_attributes_without_reason = "deny"
+
+# ── make clippy.toml's disallowed-* lists actually fire ──────────────────
+disallowed_methods = "deny"
+disallowed_types = "deny"
+disallowed_macros = "deny"
+
+# ── docs that force error-path thinking ──────────────────────────────────
+missing_errors_doc = "warn"  # pub fn -> Result must document # Errors
+missing_panics_doc = "warn"
+
+# ── targeted allows on top of pedantic (the noisy handful) ───────────────
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_const_for_fn = "allow"

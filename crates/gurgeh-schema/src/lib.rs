@@ -1,3 +1,14 @@
+// rust-quality-kit enforcement allow (reason per the kit's anti-Goodhart
+// lock): missing_errors_doc/missing_panics_doc — internal crate
+// (publish=false); error paths are typed thiserror enums and the merkle/event
+// hashing is total by construction.
+#![allow(
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+    clippy::multiple_crate_versions,
+    reason = "supply-chain: remaining duplicates are semver-pinned host pairs — hashbrown 0.16.1 (indexmap 2.13 <- h2 <- hyper <- axum/reqwest) vs 0.17.1 (hashlink 0.12.1 <- rusqlite 0.40), getrandom 0.2.17 (ring) vs 0.4.2 (uuid/tempfile) — not dedupable without breaking pinned constraints; hashbrown 0.15.5 + foldhash 0.1.5 are wasm32-wasip2-target-only via getrandom's wasip2 dep chain; windows-sys/targets are windows-only lockfile entries; winnow/toml and hashbrown 0.14 were deduped via cargo update (rusqlite 0.40, toml 1.1); internal crate (publish=false): typed error enums + total functions; advisory warn lints"
+)]
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -14,6 +25,12 @@ pub struct Run {
     pub id: Uuid,
     pub schema_version: String,
 
+    /// The wire name in persisted JSON (sessions are stored as-is);
+    /// renaming would churn stored data for a cosmetic lint.
+    #[allow(
+        clippy::struct_field_names,
+        reason = "serialized wire name in persisted JSON"
+    )]
     pub run_type: RunType,
 
     pub project_path: String,
@@ -76,10 +93,10 @@ impl Run {
         sorted.sort();
         let combined: String = sorted
             .iter()
-            .map(|id| id.to_string())
+            .map(std::string::ToString::to_string)
             .collect::<Vec<_>>()
             .join(",");
-        Uuid::new_v5(&GURGEH_NS, format!("run:{}", combined).as_bytes())
+        Uuid::new_v5(&GURGEH_NS, format!("run:{combined}").as_bytes())
     }
 }
 
@@ -220,7 +237,7 @@ impl Session {
         let now = Utc::now();
         let id = Uuid::new_v5(
             &GURGEH_NS,
-            format!("session:{}:{}", project_path, source_session_id).as_bytes(),
+            format!("session:{project_path}:{source_session_id}").as_bytes(),
         );
         Self {
             id,
@@ -316,11 +333,11 @@ pub struct ToolCall {
     pub input: serde_json::Value,
     pub result: Option<String>,
     pub duration_ms: Option<u64>,
-    /// Set to `Some(true)` when a PostToolUseFailure hook event matched this call.
+    /// Set to `Some(true)` when a `PostToolUseFailure` hook event matched this call.
     /// `None` = no failure information (pre-hooks data or no event captured).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<bool>,
-    /// The transcript's tool_use block id (e.g. `toolu_...`). Used to correlate
+    /// The transcript's `tool_use` block id (e.g. `toolu_...`). Used to correlate
     /// hook-event spool entries to this call. `None` = legacy data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_use_id: Option<String>,
@@ -399,7 +416,7 @@ pub struct CommandExecution {
     /// How `exit_code` was determined. `None` = legacy data predating attribution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code_source: Option<ExitCodeSource>,
-    /// The transcript's tool_use block id of the Bash call this command came
+    /// The transcript's `tool_use` block id of the Bash call this command came
     /// from. Used to correlate hook-event spool entries. `None` = legacy data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_use_id: Option<String>,
@@ -458,6 +475,11 @@ pub struct Prompt {
     pub schema_version: String,
 
     pub user_message: String,
+    /// The wire name in persisted JSON (prompts are stored as-is).
+    #[allow(
+        clippy::struct_field_names,
+        reason = "serialized wire name in persisted JSON"
+    )]
     pub prompt_type: PromptType,
 
     pub project_path: String,
@@ -524,10 +546,10 @@ impl Prompt {
         sorted.sort();
         let combined: String = sorted
             .iter()
-            .map(|id| id.to_string())
+            .map(std::string::ToString::to_string)
             .collect::<Vec<_>>()
             .join(",");
-        Uuid::new_v5(&GURGEH_NS, format!("prompt:{}", combined).as_bytes())
+        Uuid::new_v5(&GURGEH_NS, format!("prompt:{combined}").as_bytes())
     }
 }
 
@@ -618,7 +640,7 @@ pub struct ReviewCurrentResponse {
     pub prompts: Vec<ReviewPrompt>,
     /// Markdown rendered from the MR description template, ready to
     /// be inserted between the `<!-- gurgeh-start -->` markers in
-    /// the GitLab MR description. The author may edit before commit.
+    /// the `GitLab` MR description. The author may edit before commit.
     pub proposed_mr_description: String,
 }
 
@@ -762,6 +784,10 @@ pub struct TokenUsage {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    reason = "test fixtures with known shapes — serde_json field access idiom"
+)]
 mod tests {
     use super::*;
 
@@ -1738,7 +1764,7 @@ mod tests {
             "unpushed_commits",
             "generated_at",
         ] {
-            assert!(scope.get(field).is_some(), "scope missing {}", field);
+            assert!(scope.get(field).is_some(), "scope missing {field}");
         }
 
         // ReviewPrompt[0]
@@ -1752,7 +1778,7 @@ mod tests {
             "tasks",
             "files",
         ] {
-            assert!(p.get(field).is_some(), "prompt missing {}", field);
+            assert!(p.get(field).is_some(), "prompt missing {field}");
         }
 
         // ReviewTask[0]
@@ -1766,13 +1792,13 @@ mod tests {
             "snapshot_count",
             "files",
         ] {
-            assert!(t.get(field).is_some(), "task missing {}", field);
+            assert!(t.get(field).is_some(), "task missing {field}");
         }
 
         // ReviewFile[0]
         let f = &p["files"][0];
         for field in ["path", "lines_added", "lines_removed", "rationale"] {
-            assert!(f.get(field).is_some(), "file missing {}", field);
+            assert!(f.get(field).is_some(), "file missing {field}");
         }
     }
 

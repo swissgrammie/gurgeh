@@ -13,7 +13,7 @@ use crate::index::{
 };
 use crate::layout::{project_hash, StorageLayout};
 
-/// The SessionStore trait: CRUD for sessions and runs, batch review, index rebuild.
+/// The `SessionStore` trait: CRUD for sessions and runs, batch review, index rebuild.
 pub trait SessionStore {
     // Sessions
     fn save_session(&self, session: &Session) -> Result<()>;
@@ -36,7 +36,16 @@ pub trait SessionStore {
     fn rebuild_index(&self) -> Result<(u32, u32)>;
 }
 
-/// Local filesystem + SQLite implementation of SessionStore.
+/// Idempotent delete: a missing file (or any removal error) is not fatal —
+/// pruning stale groupings after a re-ingest must tolerate repeats.
+fn best_effort_remove(path: &std::path::Path) {
+    match std::fs::remove_file(path) {
+        Ok(()) | Err(_) => {}
+    }
+}
+
+/// Local filesystem + `SQLite` implementation of `SessionStore`.
+#[derive(Debug)]
 pub struct LocalStore {
     layout: StorageLayout,
     index: SqliteIndex,
@@ -92,7 +101,7 @@ impl LocalStore {
 
     // ── Atomic write helpers ─────────────────────────────────
 
-    fn atomic_write_json(&self, tmp_path: &Path, final_path: &Path, data: &[u8]) -> Result<u64> {
+    fn atomic_write_json(tmp_path: &Path, final_path: &Path, data: &[u8]) -> Result<u64> {
         // Ensure parent directory exists
         if let Some(parent) = final_path.parent() {
             fs::create_dir_all(parent).map_err(|e| StorageError::DirectoryCreation {
@@ -137,12 +146,12 @@ impl LocalStore {
     /// Update review state in a session JSON file on disk.
     fn update_session_review_on_disk(
         &self,
-        session_id: Uuid,
+        session_id: &Uuid,
         project_hash: &str,
-        status: ReviewStatus,
+        status: &ReviewStatus,
         reviewer: &str,
     ) -> Result<()> {
-        let path = self.layout.session_path(project_hash, &session_id);
+        let path = self.layout.session_path(project_hash, session_id);
         if !path.exists() {
             return Ok(()); // File might not exist yet during index-only ops
         }
@@ -152,25 +161,25 @@ impl LocalStore {
         if session.review.assignee.is_none() {
             session.review.assignee = Some(reviewer.to_string());
         }
-        if status == ReviewStatus::Approved || status == ReviewStatus::Skipped {
+        if *status == ReviewStatus::Approved || *status == ReviewStatus::Skipped {
             session.review.completed_at = Some(Utc::now());
         }
 
         let json = serde_json::to_vec_pretty(&session)?;
-        let tmp = self.layout.session_tmp_path(project_hash, &session_id);
-        self.atomic_write_json(&tmp, &path, &json)?;
+        let tmp = self.layout.session_tmp_path(project_hash, session_id);
+        LocalStore::atomic_write_json(&tmp, &path, &json)?;
         Ok(())
     }
 
     /// Update review state in a run JSON file on disk.
     fn update_run_review_on_disk(
         &self,
-        run_id: Uuid,
+        run_id: &Uuid,
         project_hash: &str,
-        status: ReviewStatus,
+        status: &ReviewStatus,
         reviewer: &str,
     ) -> Result<()> {
-        let path = self.layout.run_path(project_hash, &run_id);
+        let path = self.layout.run_path(project_hash, run_id);
         if !path.exists() {
             return Ok(());
         }
@@ -180,17 +189,17 @@ impl LocalStore {
         if run.review.assignee.is_none() {
             run.review.assignee = Some(reviewer.to_string());
         }
-        if status == ReviewStatus::Approved || status == ReviewStatus::Skipped {
+        if *status == ReviewStatus::Approved || *status == ReviewStatus::Skipped {
             run.review.completed_at = Some(Utc::now());
         }
 
         let json = serde_json::to_vec_pretty(&run)?;
-        let tmp = self.layout.run_tmp_path(project_hash, &run_id);
-        self.atomic_write_json(&tmp, &path, &json)?;
+        let tmp = self.layout.run_tmp_path(project_hash, run_id);
+        LocalStore::atomic_write_json(&tmp, &path, &json)?;
         Ok(())
     }
 
-    /// Look up the project_hash for a run from the index.
+    /// Look up the `project_hash` for a run from the index.
     fn run_project_hash(&self, run_id: Uuid) -> Result<String> {
         let entry = self
             .index
@@ -209,24 +218,24 @@ impl LocalStore {
         Ok(Some(prompt))
     }
 
-    /// Look up the project_hash for a prompt from the index.
-    fn prompt_project_hash(&self, prompt_id: Uuid) -> Result<String> {
+    /// Look up the `project_hash` for a prompt from the index.
+    fn prompt_project_hash(&self, prompt_id: &Uuid) -> Result<String> {
         let entry = self
             .index
-            .get_prompt_entry(prompt_id)?
-            .ok_or(StorageError::PromptNotFound(prompt_id))?;
+            .get_prompt_entry(*prompt_id)?
+            .ok_or(StorageError::PromptNotFound(*prompt_id))?;
         Ok(entry.project_hash)
     }
 
     /// Update review state in a prompt JSON file on disk.
     fn update_prompt_review_on_disk(
         &self,
-        prompt_id: Uuid,
+        prompt_id: &Uuid,
         project_hash: &str,
-        status: ReviewStatus,
+        status: &ReviewStatus,
         reviewer: &str,
     ) -> Result<()> {
-        let path = self.layout.prompt_path(project_hash, &prompt_id);
+        let path = self.layout.prompt_path(project_hash, prompt_id);
         if !path.exists() {
             return Ok(());
         }
@@ -236,13 +245,13 @@ impl LocalStore {
         if prompt.review.assignee.is_none() {
             prompt.review.assignee = Some(reviewer.to_string());
         }
-        if status == ReviewStatus::Approved || status == ReviewStatus::Skipped {
+        if *status == ReviewStatus::Approved || *status == ReviewStatus::Skipped {
             prompt.review.completed_at = Some(Utc::now());
         }
 
         let json = serde_json::to_vec_pretty(&prompt)?;
-        let tmp = self.layout.prompt_tmp_path(project_hash, &prompt_id);
-        self.atomic_write_json(&tmp, &path, &json)?;
+        let tmp = self.layout.prompt_tmp_path(project_hash, prompt_id);
+        LocalStore::atomic_write_json(&tmp, &path, &json)?;
         Ok(())
     }
 
@@ -260,15 +269,14 @@ impl LocalStore {
         let json = serde_json::to_vec_pretty(&prompt)?;
         let tmp = self.layout.prompt_tmp_path(&ph, &prompt.id);
         let final_path = self.layout.prompt_path(&ph, &prompt.id);
-        let size = self.atomic_write_json(&tmp, &final_path, &json)?;
+        let size = LocalStore::atomic_write_json(&tmp, &final_path, &json)?;
         self.index.upsert_prompt(&prompt, &ph, size)?;
         Ok(())
     }
 
     pub fn get_prompt(&self, id: Uuid) -> Result<Option<Prompt>> {
-        let entry = match self.index.get_prompt_entry(id)? {
-            Some(e) => e,
-            None => return Ok(None),
+        let Some(entry) = self.index.get_prompt_entry(id)? else {
+            return Ok(None);
         };
         self.read_prompt_file(&entry.project_hash, id)
     }
@@ -278,7 +286,10 @@ impl LocalStore {
     /// tolerate repeats.
     pub fn delete_run(&self, project_path: &str, id: Uuid) -> Result<()> {
         let ph = project_hash(project_path);
-        let _ = std::fs::remove_file(self.layout.run_path(&ph, &id));
+        // Idempotent delete: a missing file (or any removal error) is not
+        // fatal — pruning stale groupings after a re-ingest must tolerate
+        // repeats.
+        best_effort_remove(&self.layout.run_path(&ph, &id));
         self.index.delete_run(id)?;
         Ok(())
     }
@@ -287,22 +298,25 @@ impl LocalStore {
     /// [`Self::delete_run`]).
     pub fn delete_prompt(&self, project_path: &str, id: Uuid) -> Result<()> {
         let ph = project_hash(project_path);
-        let _ = std::fs::remove_file(self.layout.prompt_path(&ph, &id));
+        // Idempotent delete: a missing file (or any removal error) is not
+        // fatal — pruning stale groupings after a re-ingest must tolerate
+        // repeats.
+        best_effort_remove(&self.layout.prompt_path(&ph, &id));
         self.index.delete_prompt(id)?;
         Ok(())
     }
 
-    pub fn list_prompts(&self, filter: PromptFilter) -> Result<Vec<PromptIndexEntry>> {
-        self.index.list_prompts(&filter)
+    pub fn list_prompts(&self, filter: &PromptFilter) -> Result<Vec<PromptIndexEntry>> {
+        self.index.list_prompts(filter)
     }
 
-    pub fn get_prompt_sessions(&self, prompt_id: Uuid) -> Result<Vec<Session>> {
+    pub fn get_prompt_sessions(&self, prompt_id: &Uuid) -> Result<Vec<Session>> {
         let entry = self
             .index
-            .get_prompt_entry(prompt_id)?
-            .ok_or(StorageError::PromptNotFound(prompt_id))?;
+            .get_prompt_entry(*prompt_id)?
+            .ok_or(StorageError::PromptNotFound(*prompt_id))?;
 
-        let session_ids = self.index.get_session_ids_for_prompt(prompt_id)?;
+        let session_ids = self.index.get_session_ids_for_prompt(*prompt_id)?;
         let mut sessions = Vec::new();
         for sid in session_ids {
             if let Some(s) = self.read_session_file(&entry.project_hash, sid)? {
@@ -313,35 +327,35 @@ impl LocalStore {
     }
 
     pub fn approve_prompt(&self, id: Uuid, reviewer: &str) -> Result<()> {
-        let ph = self.prompt_project_hash(id)?;
+        let ph = self.prompt_project_hash(&id)?;
 
         self.index.update_prompt_review_status(id, "approved")?;
 
-        self.update_prompt_review_on_disk(id, &ph, ReviewStatus::Approved, reviewer)?;
+        self.update_prompt_review_on_disk(&id, &ph, &ReviewStatus::Approved, reviewer)?;
 
         // Also approve all sessions belonging to this prompt
         let session_ids = self.index.get_session_ids_for_prompt(id)?;
         for sid in session_ids {
             self.index
                 .update_session_review_status_single(sid, "approved")?;
-            self.update_session_review_on_disk(sid, &ph, ReviewStatus::Approved, reviewer)?;
+            self.update_session_review_on_disk(&sid, &ph, &ReviewStatus::Approved, reviewer)?;
         }
         Ok(())
     }
 
     pub fn skip_prompt(&self, id: Uuid, reviewer: &str) -> Result<()> {
-        let ph = self.prompt_project_hash(id)?;
+        let ph = self.prompt_project_hash(&id)?;
 
         self.index.update_prompt_review_status(id, "skipped")?;
 
-        self.update_prompt_review_on_disk(id, &ph, ReviewStatus::Skipped, reviewer)?;
+        self.update_prompt_review_on_disk(&id, &ph, &ReviewStatus::Skipped, reviewer)?;
 
         // Also skip all sessions belonging to this prompt
         let session_ids = self.index.get_session_ids_for_prompt(id)?;
         for sid in session_ids {
             self.index
                 .update_session_review_status_single(sid, "skipped")?;
-            self.update_session_review_on_disk(sid, &ph, ReviewStatus::Skipped, reviewer)?;
+            self.update_session_review_on_disk(&sid, &ph, &ReviewStatus::Skipped, reviewer)?;
         }
         Ok(())
     }
@@ -389,16 +403,15 @@ impl SessionStore for LocalStore {
         let json = serde_json::to_vec_pretty(&session)?;
         let tmp = self.layout.session_tmp_path(&ph, &session.id);
         let final_path = self.layout.session_path(&ph, &session.id);
-        let size = self.atomic_write_json(&tmp, &final_path, &json)?;
+        let size = LocalStore::atomic_write_json(&tmp, &final_path, &json)?;
         self.index.upsert_session(&session, &ph, size)?;
         Ok(())
     }
 
     fn get_session(&self, id: Uuid) -> Result<Option<Session>> {
         // Look up project_hash from the index
-        let entry = match self.index.get_session_entry(id)? {
-            Some(e) => e,
-            None => return Ok(None),
+        let Some(entry) = self.index.get_session_entry(id)? else {
+            return Ok(None);
         };
         self.read_session_file(&entry.project_hash, id)
     }
@@ -417,15 +430,14 @@ impl SessionStore for LocalStore {
         let json = serde_json::to_vec_pretty(&run)?;
         let tmp = self.layout.run_tmp_path(&ph, &run.id);
         let final_path = self.layout.run_path(&ph, &run.id);
-        let size = self.atomic_write_json(&tmp, &final_path, &json)?;
+        let size = LocalStore::atomic_write_json(&tmp, &final_path, &json)?;
         self.index.upsert_run(&run, &ph, size)?;
         Ok(())
     }
 
     fn get_run(&self, id: Uuid) -> Result<Option<Run>> {
-        let entry = match self.index.get_run_entry(id)? {
-            Some(e) => e,
-            None => return Ok(None),
+        let Some(entry) = self.index.get_run_entry(id)? else {
+            return Ok(None);
         };
         self.read_run_file(&entry.project_hash, id)
     }
@@ -458,10 +470,10 @@ impl SessionStore for LocalStore {
         self.index.update_all_sessions_review(run_id, "approved")?;
 
         // Update JSON files on disk
-        self.update_run_review_on_disk(run_id, &ph, ReviewStatus::Approved, reviewer)?;
+        self.update_run_review_on_disk(&run_id, &ph, &ReviewStatus::Approved, reviewer)?;
         let session_ids = self.index.get_session_ids_for_run(run_id)?;
         for sid in session_ids {
-            self.update_session_review_on_disk(sid, &ph, ReviewStatus::Approved, reviewer)?;
+            self.update_session_review_on_disk(&sid, &ph, &ReviewStatus::Approved, reviewer)?;
         }
         Ok(())
     }
@@ -483,9 +495,9 @@ impl SessionStore for LocalStore {
         for entry in &entries {
             if entry.outcome == "success" && entry.review_status == "approved" {
                 self.update_session_review_on_disk(
-                    entry.id,
+                    &entry.id,
                     &ph,
-                    ReviewStatus::Approved,
+                    &ReviewStatus::Approved,
                     reviewer,
                 )?;
             }
@@ -500,10 +512,10 @@ impl SessionStore for LocalStore {
         self.index.update_run_review_status(run_id, "skipped")?;
         self.index.update_all_sessions_review(run_id, "skipped")?;
 
-        self.update_run_review_on_disk(run_id, &ph, ReviewStatus::Skipped, reviewer)?;
+        self.update_run_review_on_disk(&run_id, &ph, &ReviewStatus::Skipped, reviewer)?;
         let session_ids = self.index.get_session_ids_for_run(run_id)?;
         for sid in session_ids {
-            self.update_session_review_on_disk(sid, &ph, ReviewStatus::Skipped, reviewer)?;
+            self.update_session_review_on_disk(&sid, &ph, &ReviewStatus::Skipped, reviewer)?;
         }
         Ok(())
     }
@@ -526,9 +538,9 @@ impl SessionStore for LocalStore {
                 && entry.review_status == "changes_requested"
             {
                 self.update_session_review_on_disk(
-                    entry.id,
+                    &entry.id,
                     &ph,
-                    ReviewStatus::ChangesRequested,
+                    &ReviewStatus::ChangesRequested,
                     reviewer,
                 )?;
             }
@@ -537,6 +549,14 @@ impl SessionStore for LocalStore {
         Ok(count)
     }
 
+    // One scan pass over the store's JSON files; deep per-file guard chain;
+    // counters bounded by file counts.
+    #[allow(
+        clippy::too_many_lines,
+        clippy::excessive_nesting,
+        clippy::arithmetic_side_effects,
+        reason = "one scan pass over store JSON files; guard chain per file; bounded counters"
+    )]
     fn rebuild_index(&self) -> Result<(u32, u32)> {
         self.index.clear_all()?;
 
@@ -572,13 +592,10 @@ impl SessionStore for LocalStore {
 
                     let data = fs::read(&path).map_err(|e| StorageError::io(&path, e))?;
                     let size = data.len() as u64;
-                    match serde_json::from_slice::<Prompt>(&data) {
-                        Ok(prompt) => {
-                            self.index
-                                .upsert_prompt(&prompt, &project_hash_name, size)?;
-                        }
-                        Err(_) => continue,
-                    }
+                    if let Ok(prompt) = serde_json::from_slice::<Prompt>(&data) {
+                        self.index
+                            .upsert_prompt(&prompt, &project_hash_name, size)?;
+                    } // else: skip invalid files
                 }
             }
         }
@@ -612,13 +629,10 @@ impl SessionStore for LocalStore {
 
                     let data = fs::read(&path).map_err(|e| StorageError::io(&path, e))?;
                     let size = data.len() as u64;
-                    match serde_json::from_slice::<Run>(&data) {
-                        Ok(run) => {
-                            self.index.upsert_run(&run, &project_hash_name, size)?;
-                            run_count += 1;
-                        }
-                        Err(_) => continue, // Skip invalid files
-                    }
+                    if let Ok(run) = serde_json::from_slice::<Run>(&data) {
+                        self.index.upsert_run(&run, &project_hash_name, size)?;
+                        run_count += 1;
+                    } // else: skip invalid files
                 }
             }
         }
@@ -653,14 +667,11 @@ impl SessionStore for LocalStore {
 
                     let data = fs::read(&path).map_err(|e| StorageError::io(&path, e))?;
                     let size = data.len() as u64;
-                    match serde_json::from_slice::<Session>(&data) {
-                        Ok(session) => {
-                            self.index
-                                .upsert_session(&session, &project_hash_name, size)?;
-                            session_count += 1;
-                        }
-                        Err(_) => continue,
-                    }
+                    if let Ok(session) = serde_json::from_slice::<Session>(&data) {
+                        self.index
+                            .upsert_session(&session, &project_hash_name, size)?;
+                        session_count += 1;
+                    } // else: skip invalid files
                 }
             }
         }

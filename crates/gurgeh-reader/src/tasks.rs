@@ -26,6 +26,10 @@ pub struct FileOverlap {
 ///
 /// Returns one [`FileOverlap`] per offending file (empty when no overlaps).
 /// The caller decides how to surface the failure to the user.
+#[allow(
+    clippy::excessive_nesting,
+    reason = "sequential guard chain over change files"
+)]
 pub fn detect_task_file_overlaps(tasks: &[Task], snapshots: &[JjChange]) -> Vec<FileOverlap> {
     // Index snapshots by change_id for O(1) lookup.
     let snap_by_id: std::collections::HashMap<&str, &JjChange> = snapshots
@@ -134,9 +138,14 @@ pub fn order_tasks_chronologically(tasks: &[Task]) -> Vec<&Task> {
     indexed.into_iter().map(|(_, t)| t).collect()
 }
 
-/// Assign jj change_ids to tasks by timestamp.
+/// Assign jj `change_ids` to tasks by timestamp.
 ///
 /// A snapshot belongs to whichever task started most recently before it.
+#[allow(
+    clippy::excessive_nesting,
+    clippy::indexing_slicing,
+    reason = "sequential guard chain over snapshots and tasks; best_idx derives from position() over the same tasks vec"
+)]
 pub fn correlate_snapshots_to_tasks(tasks: &mut [Task], snapshots: &[(String, DateTime<Utc>)]) {
     if tasks.is_empty() {
         return;
@@ -173,6 +182,11 @@ pub fn correlate_snapshots_to_tasks(tasks: &mut [Task], snapshots: &[(String, Da
 
 // ─── Priority 1: TodoWrite / TaskCreate tool calls ───────────────────────
 
+#[allow(
+    clippy::excessive_nesting,
+    clippy::indexing_slicing,
+    reason = "sequential guard chain over tool inputs; indices derive from the same conversation"
+)]
 fn extract_from_tool_calls(conversation: &[ConversationMessage], prompt_id: Uuid) -> Vec<Task> {
     let mut tasks = Vec::new();
 
@@ -252,9 +266,8 @@ fn parse_numbered_list(text: &str) -> Vec<String> {
         let trimmed = line.trim();
 
         // Check if line starts with a number followed by . or )
-        let rest = match strip_number_prefix(trimmed) {
-            Some(r) => r,
-            None => continue,
+        let Some(rest) = strip_number_prefix(trimmed) else {
+            continue;
         };
 
         // Strip bold markers
@@ -296,7 +309,7 @@ fn strip_number_prefix(s: &str) -> Option<&str> {
 /// Strip surrounding ** bold markers from text.
 fn strip_bold_markers(s: &str) -> &str {
     if s.starts_with("**") && s.ends_with("**") && s.len() > 4 {
-        &s[2..s.len() - 2]
+        s.get(2..s.len().saturating_sub(2)).unwrap_or(s)
     } else {
         s
     }
@@ -315,6 +328,10 @@ const TRANSITION_PREFIXES: &[&str] = &[
     "Let me move on to",
 ];
 
+#[allow(
+    clippy::excessive_nesting,
+    reason = "sequential guard chain over message texts"
+)]
 fn extract_from_transition_phrases(
     conversation: &[ConversationMessage],
     prompt_id: Uuid,
@@ -361,11 +378,15 @@ fn strip_prefix_case_insensitive<'a>(s: &'a str, prefix: &str) -> Option<&'a str
         }
     }
     // Get the byte offset after consuming prefix chars
-    let byte_offset = s_chars.next().map(|(i, _)| i).unwrap_or(s.len());
+    let byte_offset = s_chars.next().map_or(s.len(), |(i, _)| i);
     Some(&s[byte_offset..])
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    reason = "test fixtures with known shapes — positional/counter assertion idiom (same shape as the tests/*.rs per-file allows, report §4.1 item 4)"
+)]
 mod tests {
     use super::*;
     use chrono::TimeZone;
@@ -800,14 +821,14 @@ mod tests {
     fn make_snapshot(change_id: &str, task_id: Option<&str>, files: &[&str]) -> JjChange {
         JjChange {
             change_id: change_id.to_string(),
-            commit_id: format!("commit-{}", change_id),
+            commit_id: format!("commit-{change_id}"),
             description: String::new(),
             timestamp: ts(0),
-            files: files.iter().map(|f| f.to_string()).collect(),
+            files: files.iter().map(std::string::ToString::to_string).collect(),
             lines_added: 0,
             lines_removed: 0,
             attributed_session_id: None,
-            task_id: task_id.map(|s| s.to_string()),
+            task_id: task_id.map(std::string::ToString::to_string),
             repo_root: None,
         }
     }
@@ -820,7 +841,10 @@ mod tests {
             status: TaskStatus::Completed,
             started_at: Some(ts(0)),
             completed_at: Some(ts(1000)),
-            snapshot_ids: snap_ids.iter().map(|s| s.to_string()).collect(),
+            snapshot_ids: snap_ids
+                .iter()
+                .map(std::string::ToString::to_string)
+                .collect(),
         }
     }
 

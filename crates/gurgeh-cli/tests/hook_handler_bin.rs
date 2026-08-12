@@ -8,6 +8,13 @@
 //! `HOME` is pointed at a tempdir so the spool lands in an isolated
 //! `<tmp>/.gurgeh/events/` instead of the real home directory.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::excessive_nesting,
+    reason = "test fixture: integration-test helpers assert on real binaries/stores; unwrap/expect are the test idiom"
+)]
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -50,7 +57,7 @@ fn valid_payload_exits_zero_silent_stdout_and_spools() {
     );
     let spooled: Vec<_> = std::fs::read_dir(events_dir(home.path()))
         .expect("events dir created")
-        .filter_map(|e| e.ok())
+        .filter_map(std::result::Result::ok)
         .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("jsonl"))
         .collect();
     assert_eq!(spooled.len(), 1, "exactly one session spool file");
@@ -143,9 +150,9 @@ fn stored_session_files(home: &Path) -> Vec<std::path::PathBuf> {
     let Ok(projects) = std::fs::read_dir(&sessions_dir) else {
         return found;
     };
-    for project in projects.filter_map(|e| e.ok()) {
+    for project in projects.filter_map(std::result::Result::ok) {
         if let Ok(files) = std::fs::read_dir(project.path()) {
-            for f in files.filter_map(|e| e.ok()) {
+            for f in files.filter_map(std::result::Result::ok) {
                 if f.path().extension().and_then(|x| x.to_str()) == Some("json") {
                     found.push(f.path());
                 }
@@ -219,7 +226,7 @@ fn stop_hook_active_true_spools_but_ingests_nothing() {
     // The stop payload itself is still captured in the spool.
     let spooled: Vec<_> = std::fs::read_dir(events_dir(home.path()))
         .expect("events dir created")
-        .filter_map(|e| e.ok())
+        .filter_map(std::result::Result::ok)
         .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("jsonl"))
         .collect();
     assert_eq!(

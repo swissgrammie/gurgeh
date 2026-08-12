@@ -37,7 +37,7 @@ impl SessionFilter {
             conditions.push(format!("review_status = ?{}", values.len()));
         }
         if let Some(is_ralph) = self.is_ralph_iteration {
-            values.push((is_ralph as i32).to_string());
+            values.push(i32::from(is_ralph).to_string());
             conditions.push(format!("is_ralph_iteration = ?{}", values.len()));
         }
         if let Some(ref after) = self.after {

@@ -1,1 +1,66 @@
+# ── jjhouse clippy.toml (rust-quality-kit, merged 2026-08-12) ────────────
+# Lives at the repo root, next to the workspace Cargo.toml.
+# The `reason` strings below are read by AI agents inside the compile error
+# on their next iteration — they are guidance disguised as punishment.
+# Write every reason as "what to do instead", never just "don't".
+
+# 1.91, not the kit's stock 1.85: PR #1's char-boundary fixes use
+# `floor_char_boundary` (stable since 1.91) — the kit's default MSRV would
+# flag our own audit fixes with `incompatible_msrv`.
+msrv = "1.91"
+
+# By default clippy refuses to flag PUBLIC items whose fix would change the
+# API (so e.g. rc_mutex silently skips `pub` fields — verified against
+# clippy 0.1.95). Your crates' own APIs are yours to break; lint them too.
+avoid-breaking-exported-api = false
+
+# Complexity ceilings: force decomposition instead of 200-line god functions
+cognitive-complexity-threshold = 15
+too-many-lines-threshold = 100
+excessive-nesting-threshold = 4
+
+# Tests are exempt from panic-freedom: unwrap/expect/panic/dbg are fine there.
+# Without these, strict lints poison test ergonomics and invite blanket allows.
+# NOTE: this does NOT cover integration tests (tests/*.rs) — those carry
+# per-file #[allow(clippy::unwrap_used, reason = "test fixture")].
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-dbg-in-tests = true
+
+disallowed-methods = [
+    { path = "std::mem::forget", reason = "leaks the value; use core::mem::ManuallyDrop and document why", replacement = "core::mem::ManuallyDrop::new" },
+    { path = "std::process::exit", reason = "skips destructors (buffers unflushed, locks poisoned); return Result from main or propagate a shutdown signal" },
+    # Blocking inside async: sleep is the one agents reach for most.
+    { path = "std::thread::sleep", reason = "blocks the executor thread in async code; use tokio::time::sleep(...).await. In sync-only crates, allow with a reason attribute." },
+    # RefCell double-borrow = runtime panic (the borrow check you deferred).
+    { path = "std::cell::RefCell::borrow_mut", reason = "runtime BorrowMutError panic on re-borrow; restructure ownership — a single owner with &mut, or a Mutex if truly shared" },
+
+    # ── uncomment per-project as dependencies appear ─────────────────────
+    # { path = "tokio::runtime::Handle::block_on", reason = "deadlocks when called from within the runtime; restructure as async or use spawn_blocking" },
+    # { path = "futures::executor::block_on", reason = "deadlocks inside tokio workers; make the caller async" },
+]
+
+disallowed-types = [
+    # NOTE: std::sync::Mutex is deliberately NOT banned. Per the tokio docs,
+    # a std (or parking_lot) Mutex is CORRECT for short, await-free critical
+    # sections — await_holding_lock (deny) catches the dangerous case.
+    # Banning it wholesale teaches agents "tokio::sync::Mutex everywhere",
+    # which is slower and hides the design smell instead of fixing it.
+
+    # ── uncomment per-project as needed ──────────────────────────────────
+    # { path = "std::sync::RwLock", reason = "OS-dependent writer starvation; use parking_lot::RwLock — and treat read-locks as non-reentrant", replacement = "parking_lot::RwLock" },
+    # { path = "dashmap::DashMap", reason = "hidden shard locks deadlock even single-threaded (holding any Ref while calling insert/remove/entry on the same shard); use Mutex<HashMap> or scc unless access is strictly point-wise and guards are scoped tightly" },
+]
+
+# Guards that must never live across an .await point (extends await_holding_lock).
+# Uncomment the entries matching your dependency tree:
+# await-holding-invalid-types = [
+#     { path = "tracing::span::Entered", reason = "hold the Span and use .instrument(span) instead" },
+#     { path = "tracing::span::EnteredSpan", reason = "hold the Span and use .instrument(span) instead" },
+#     { path = "dashmap::mapref::one::Ref", reason = "shard lock across .await deadlocks; clone the value out before awaiting" },
+#     { path = "dashmap::mapref::one::RefMut", reason = "shard lock across .await deadlocks; clone the value out before awaiting" },
+# ]
+
+# Gurgeh's own additions (kept from the pre-kit clippy.toml):
 doc-valid-idents = ["JjChange", "RunType", "RunStats"]

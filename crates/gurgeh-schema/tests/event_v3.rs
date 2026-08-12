@@ -5,6 +5,11 @@
 //! the exact canonical bytes and event id from the doc, so any drift between
 //! the implementation and the published spec is a red test, not a debate.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "test fixture: integration-test helpers assert on real binaries/stores; unwrap/expect are the test idiom"
+)]
 use chrono::{DateTime, Utc};
 use gurgeh_schema::event::{
     chain_entry_hash, merkle_scope_root, ApprovalBody, ApprovalSubject, Attribution, EventError,
@@ -13,7 +18,7 @@ use gurgeh_schema::event::{
 use serde_json::json;
 
 /// The §3 worked example: a `tool.failed` record built from the real
-/// Claude Code 2.1.198 PostToolUseFailure payload shape.
+/// Claude Code 2.1.198 `PostToolUseFailure` payload shape.
 fn worked_example_record() -> EventRecord {
     EventRecord {
         schema: EVENT_SCHEMA_V3.to_string(),
@@ -242,7 +247,7 @@ impl Redactor for BlankCommand {
             policy_version: self.policy_version().to_string(),
         }]
     }
-    fn policy_version(&self) -> &str {
+    fn policy_version(&self) -> &'static str {
         "test-policy-v1"
     }
 }

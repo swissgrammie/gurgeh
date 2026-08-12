@@ -6,7 +6,7 @@ Get Gurgeh installed and configured on a developer workstation in about 10 minut
 
 | Prerequisite | Why | How to verify |
 |---|---|---|
-| Rust 1.73+ (only for Option B, build from source) | Gurgeh is a Cargo workspace; skip this if you use the prebuilt-binary installer | `rustc --version` |
+| Rust 1.91+ (only for Option B, build from source; the repo pins the exact toolchain via `rust-toolchain.toml`) | Gurgeh is a Cargo workspace; skip this if you use the prebuilt-binary installer | `rustc --version` |
 | `git` 2.30+ | Gurgeh reads git history and parses commit trailers | `git --version` |
 | `jj` (optional but recommended) | jj snapshot history is the per-turn diff substrate Gurgeh correlates — see [No jj? Here's exactly what you get](#no-jj-heres-exactly-what-you-get) | `jj --version` |
 | Claude Code or another agent that writes JSONL session logs | The data Gurgeh ingests | Check that `~/.claude/projects/` exists |

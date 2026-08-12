@@ -18,7 +18,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
@@ -37,7 +37,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.95.0
       - uses: Swatinem/rust-cache@v2
       - name: install cargo-audit + cargo-deny
         run: |
@@ -47,3 +47,11 @@ jobs:
         run: cargo audit
       - name: cargo deny
         run: cargo deny check
+
+      # Unused dependencies (AI adds deps, never removes them) — the only
+      # new gate from the rust-quality-kit adoption (gurgeh already ran
+      # audit + deny).
+      - name: cargo machete
+        run: |
+          cargo install cargo-machete --locked
+          cargo machete

@@ -1,3 +1,13 @@
+// rust-quality-kit enforcement allow: the binary's output IS the product
+// (the kit's template sanctions this exact per-crate escape for CLI
+// binaries; the lib target carries the same allow in lib.rs).
+#![allow(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    clippy::multiple_crate_versions,
+    reason = "CLI output is the product — kit-sanctioned per-crate print allow (report §4.1 item 2); supply-chain: remaining duplicates are semver-pinned host pairs — hashbrown 0.16.1 (indexmap 2.13 <- h2 <- hyper <- axum/reqwest) vs 0.17.1 (hashlink 0.12.1 <- rusqlite 0.40), getrandom 0.2.17 (ring) vs 0.4.2 (uuid/tempfile) — not dedupable without breaking pinned constraints; hashbrown 0.15.5 + foldhash 0.1.5 are wasm32-wasip2-target-only via getrandom's wasip2 dep chain; windows-sys/targets are windows-only lockfile entries; winnow/toml and hashbrown 0.14 were deduped via cargo update"
+)]
+
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
@@ -127,7 +137,7 @@ enum Commands {
         #[arg(long)]
         no_open: bool,
     },
-    /// Push the Gurgeh-rendered intent into the PR (GitHub) or MR (GitLab) description for the current branch
+    /// Push the Gurgeh-rendered intent into the PR (`GitHub`) or MR (`GitLab`) description for the current branch
     #[command(visible_alias = "mr")]
     Pr {
         /// Show the pending queue for this repo (don't try to update)
@@ -178,7 +188,7 @@ enum LogAction {
         /// Only this session's log — full UUID or a prefix (≥4 hex chars)
         #[arg(long)]
         session: Option<String>,
-        /// Only events with occurred_at at or after this RFC 3339 timestamp
+        /// Only events with `occurred_at` at or after this RFC 3339 timestamp
         #[arg(long)]
         since: Option<String>,
         /// Every project's logs, not just the cwd project's
@@ -210,12 +220,16 @@ enum HooksAction {
     Status,
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
-
-    if let Err(e) = run(cli) {
-        eprintln!("Error: {}", e);
-        std::process::exit(1);
+    match run(cli) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            // Display (not Debug) keeps the human-readable cause+fix lines;
+            // ExitCode::FAILURE is exit code 1 without process::exit.
+            eprintln!("Error: {e}");
+            std::process::ExitCode::FAILURE
+        }
     }
 }
 
@@ -253,12 +267,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             per_task,
             message,
         } => {
-            let prompt_id = match prompt {
-                Some(p) => resolve_prompt_arg(&p)?,
-                None => {
-                    debug_assert!(latest, "clap enforces --prompt xor --latest");
-                    latest_prompt_id()?
-                }
+            let prompt_id = if let Some(p) = prompt {
+                resolve_prompt_arg(&p)?
+            } else {
+                debug_assert!(latest, "clap enforces --prompt xor --latest");
+                latest_prompt_id()?
             };
             commit::cmd_commit(&prompt_id, per_task, message.as_deref())
         }
@@ -290,7 +303,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         // Observational hook path: always exits 0, never reaches the
         // generic error handler in main() (which would exit 1).
-        Commands::HookHandler { event } => std::process::exit(cmd_hook_handler(&event)),
+        Commands::HookHandler { event } => run_hook_handler(&event),
         Commands::Hooks { action } => cmd_hooks(action),
         Commands::Log { action } => cmd_log(action),
         Commands::Version => {
@@ -345,13 +358,17 @@ fn all_project_dirs() -> Result<Vec<(String, PathBuf)>, Box<dyn std::error::Erro
 }
 
 /// Read the first line with a `cwd` field from any JSONL file in the directory.
+#[allow(
+    clippy::excessive_nesting,
+    reason = "sequential guard chain over jsonl files and lines"
+)]
 fn extract_cwd_from_dir(dir: &Path) -> Option<String> {
     let mut jsonl_files: Vec<_> = std::fs::read_dir(dir)
         .ok()?
-        .filter_map(|e| e.ok())
+        .filter_map(std::result::Result::ok)
         .filter(|e| e.path().extension().and_then(|ext| ext.to_str()) == Some("jsonl"))
         .collect();
-    jsonl_files.sort_by_key(|e| e.file_name());
+    jsonl_files.sort_by_key(std::fs::DirEntry::file_name);
 
     for entry in jsonl_files {
         if let Ok(file) = std::fs::File::open(entry.path()) {
@@ -380,6 +397,17 @@ fn extract_cwd_from_dir(dir: &Path) -> Option<String> {
 /// the payload's transcript (design §Stop behavior) so the dashboard is
 /// fresh the moment a turn ends. Ingest failures are logged and swallowed
 /// inside `run_hook_handler` — exit stays 0.
+/// The observational hook's exit path: the exit code must bypass the
+/// generic error handler in `main` (which would exit 1 and break the hook
+/// contract) — see the comment on `Commands::HookHandler`.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "hook contract: cmd_hook_handler's exit code must bypass the generic error handler (hooks.rs contract docs)"
+)]
+fn run_hook_handler(event: &str) -> ! {
+    std::process::exit(cmd_hook_handler(event))
+}
+
 fn cmd_hook_handler(event: &str) -> i32 {
     let home = match std::env::var("HOME") {
         // Empty-but-set HOME would make the spool path relative and litter
@@ -400,7 +428,7 @@ fn cmd_hook_handler(event: &str) -> i32 {
             keep_spool: std::env::var("GURGEH_KEEP_SPOOL").is_ok_and(|v| !v.is_empty() && v != "0"),
             policy_bump: false,
         };
-        ingest::ingest_session_file_opts(&store, transcript, &events_dir, &opts)?;
+        ingest::ingest_session_file_opts(&store, transcript, &events_dir, opts)?;
         Ok(())
     })
 }
@@ -408,6 +436,11 @@ fn cmd_hook_handler(event: &str) -> i32 {
 /// `gurgeh hooks install|uninstall|status`: project-scope Claude Code
 /// settings editing. Scope is a parameter internally (`--user` is a Phase 1
 /// one-liner) but only Project is exposed on the CLI.
+#[allow(
+    clippy::excessive_nesting,
+    clippy::needless_pass_by_value,
+    reason = "sequential guard chain over the hooks action; small enum dispatched by match"
+)]
 fn cmd_hooks(action: HooksAction) -> Result<(), Box<dyn std::error::Error>> {
     use gurgeh_cli::hooks_config::{self, Scope};
 
@@ -416,10 +449,9 @@ fn cmd_hooks(action: HooksAction) -> Result<(), Box<dyn std::error::Error>> {
         HooksAction::Install { create } => {
             let report = hooks_config::install(&cwd, Scope::Project, create)?;
             if report.created_claude_dir {
-                println!(
-                    "Created {}",
-                    report.settings_path.parent().unwrap().display()
-                );
+                if let Some(settings_dir) = report.settings_path.parent() {
+                    println!("Created {}", settings_dir.display());
+                }
             }
             if !report.added.is_empty() {
                 println!(
@@ -428,7 +460,7 @@ fn cmd_hooks(action: HooksAction) -> Result<(), Box<dyn std::error::Error>> {
                     report.settings_path.display()
                 );
                 for event in &report.added {
-                    println!("  + {}", event);
+                    println!("  + {event}");
                 }
             }
             if !report.already_present.is_empty() {
@@ -437,7 +469,7 @@ fn cmd_hooks(action: HooksAction) -> Result<(), Box<dyn std::error::Error>> {
                     report.already_present.len()
                 );
                 for event in &report.already_present {
-                    println!("  = {}", event);
+                    println!("  = {event}");
                 }
             }
             println!("\nVerify with `gurgeh hooks status`. Remove with `gurgeh hooks uninstall`.");
@@ -523,12 +555,17 @@ struct IngestPass {
 
 /// Ingest each project independently, isolating per-project errors so one
 /// broken project can't abort the rest. `verbose` gates human output.
+// pass counters accumulate bounded per-project results.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "accumulated per-project counts bounded by the project list"
+)]
 fn ingest_projects(
     store: &gurgeh_storage::LocalStore,
     projects: &[(String, PathBuf)],
     events_dir: &Path,
     verbose: bool,
-    opts: &ingest::IngestOptions,
+    opts: ingest::IngestOptions,
 ) -> IngestPass {
     let mut pass = IngestPass {
         projects_found: true,
@@ -621,14 +658,14 @@ fn perform_ingest(
     scope: &IngestScope,
     verbose: bool,
 ) -> Result<IngestPass, Box<dyn std::error::Error>> {
-    perform_ingest_opts(scope, verbose, &ingest::IngestOptions::default())
+    perform_ingest_opts(scope, verbose, ingest::IngestOptions::default())
 }
 
 /// [`perform_ingest`] with explicit SQ3/SQ4 knobs (`gurgeh ingest` flags).
 fn perform_ingest_opts(
     scope: &IngestScope,
     verbose: bool,
-    opts: &ingest::IngestOptions,
+    opts: ingest::IngestOptions,
 ) -> Result<IngestPass, Box<dyn std::error::Error>> {
     let store = open_store()?;
 
@@ -731,7 +768,7 @@ fn cmd_ingest(
         None if all => IngestScope::All,
         None => IngestScope::Cwd,
     };
-    let pass = perform_ingest_opts(&scope, true, &opts)?;
+    let pass = perform_ingest_opts(&scope, true, opts)?;
 
     if !pass.projects_found {
         match scope {
@@ -774,7 +811,7 @@ fn cmd_ingest(
 
     if !pass.failures.is_empty() {
         for (project, err) in &pass.failures {
-            eprintln!("failed: {} — {}", project, err);
+            eprintln!("failed: {project} — {err}");
         }
         return Err(format!(
             "{} project(s) failed to ingest (listed above); the rest were ingested normally.",
@@ -808,6 +845,11 @@ fn match_id_prefix(candidates: &[(Uuid, IdKind)], input: &str) -> Vec<(Uuid, IdK
 
 /// Resolve a user-supplied id (full UUID or prefix) against everything in
 /// the store, prompt-first. Errors name the problem and the fix.
+// matches[0] is guarded by the len()==1 arm below.
+#[allow(
+    clippy::indexing_slicing,
+    reason = "matches[0] guarded by the len()==1 match arm"
+)]
 fn resolve_id(
     store: &gurgeh_storage::LocalStore,
     input: &str,
@@ -835,7 +877,7 @@ fn resolve_id(
     }
 
     let mut candidates: Vec<(Uuid, IdKind)> = Vec::new();
-    for p in store.list_prompts(gurgeh_storage::PromptFilter::default())? {
+    for p in store.list_prompts(&gurgeh_storage::PromptFilter::default())? {
         candidates.push((p.id, IdKind::Prompt));
     }
     for r in store.list_runs(RunFilter::default())? {
@@ -881,7 +923,7 @@ fn resolve_prompt_arg(input: &str) -> Result<String, Box<dyn std::error::Error>>
 /// The cwd project's most recent prompt — powers `gurgeh commit --latest`.
 fn latest_prompt_id() -> Result<String, Box<dyn std::error::Error>> {
     let store = open_store()?;
-    let prompts = store.list_prompts(gurgeh_storage::PromptFilter {
+    let prompts = store.list_prompts(&gurgeh_storage::PromptFilter {
         project_path: Some(cwd_project_path()?),
         sort_by: Some(gurgeh_storage::PromptSortField::StartedAt),
         sort_order: Some(SortOrder::Desc),
@@ -907,7 +949,7 @@ fn cmd_list(
 
     if !runs && !sessions {
         // Default: prompts — the unit of review.
-        let entries = store.list_prompts(gurgeh_storage::PromptFilter {
+        let entries = store.list_prompts(&gurgeh_storage::PromptFilter {
             project_path: project_filter,
             sort_by: Some(gurgeh_storage::PromptSortField::StartedAt),
             sort_order: Some(SortOrder::Desc),
@@ -1010,6 +1052,10 @@ fn cmd_list(
     Ok(())
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "one render pass over the resolved id; decomposition would scatter the kind dispatch"
+)]
 fn cmd_show(id_str: &str) -> Result<(), Box<dyn std::error::Error>> {
     let store = open_store()?;
     let (id, kind) = resolve_id(&store, id_str)?;
@@ -1099,7 +1145,7 @@ fn cmd_show(id_str: &str) -> Result<(), Box<dyn std::error::Error>> {
         if !run.unexplained_files.is_empty() {
             println!("\nUnexplained files:");
             for f in &run.unexplained_files {
-                println!("  ! {}", f);
+                println!("  ! {f}");
             }
         }
 
@@ -1109,8 +1155,8 @@ fn cmd_show(id_str: &str) -> Result<(), Box<dyn std::error::Error>> {
             println!("\nSessions:");
             for (i, s) in sessions.iter().enumerate() {
                 let idx_label = match s.ralph_iteration_index {
-                    Some(idx) => format!("#{}", idx),
-                    None => format!("#{}", i),
+                    Some(idx) => format!("#{idx}"),
+                    None => format!("#{i}"),
                 };
                 println!(
                     "  {} {} {:?} — {} files, {} msgs",
@@ -1149,7 +1195,7 @@ fn cmd_show(id_str: &str) -> Result<(), Box<dyn std::error::Error>> {
         println!("jj changes: {}", session.jj_changes.len());
 
         if let Some(run_id) = session.run_id {
-            println!("Run: {}", run_id);
+            println!("Run: {run_id}");
         }
 
         if !session.files_changed.is_empty() {
@@ -1170,8 +1216,7 @@ fn cmd_show(id_str: &str) -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    eprintln!("Not found: {}", id_str);
-    std::process::exit(1);
+    Err(format!("session not found: {id_str}").into())
 }
 
 use gurgeh_reader::repo_display_name;
@@ -1183,10 +1228,16 @@ fn render_diff_groups(groups: &[(String, Vec<gurgeh_schema::DiffHunk>)]) -> Stri
     let multi = groups.len() > 1;
     for (root, hunks) in groups {
         if multi {
-            out.push_str(&format!("════ {} ════\n", repo_display_name(root)));
+            out.push_str("════ ");
+            out.push_str(repo_display_name(root));
+            out.push_str(" ════\n");
         }
         for hunk in hunks {
-            out.push_str(&format!("--- {}\n{}\n", hunk.path, hunk.diff));
+            out.push_str("--- ");
+            out.push_str(&hunk.path);
+            out.push('\n');
+            out.push_str(&hunk.diff);
+            out.push('\n');
         }
     }
     out
@@ -1213,7 +1264,15 @@ fn cmd_diff(id_str: &str) -> Result<(), Box<dyn std::error::Error>> {
             .ok_or_else(|| format!("Prompt vanished during lookup: {id}"))?;
         let repo_path = prompt.repo_root.as_deref().unwrap_or(&prompt.project_path);
 
-        if !prompt.jj_snapshots.is_empty() {
+        if prompt.jj_snapshots.is_empty() {
+            println!("No jj snapshots for this prompt — showing file summary instead:\n");
+            for f in &prompt.files_changed {
+                println!(
+                    "  {:?} {} +{} -{}",
+                    f.change_type, f.path, f.total_lines_added, f.total_lines_removed
+                );
+            }
+        } else {
             // Multi-root aware (ITW-63): snapshots aggregate per repo; roots
             // without jj degrade individually, not all-or-nothing.
             let groups = gurgeh_reader::aggregate_multi_root_diff(repo_path, &prompt.jj_snapshots);
@@ -1221,14 +1280,6 @@ fn cmd_diff(id_str: &str) -> Result<(), Box<dyn std::error::Error>> {
                 println!("No jj diff available for this prompt's time range.");
             } else {
                 print!("{}", render_diff_groups(&groups));
-            }
-        } else {
-            println!("No jj snapshots for this prompt — showing file summary instead:\n");
-            for f in &prompt.files_changed {
-                println!(
-                    "  {:?} {} +{} -{}",
-                    f.change_type, f.path, f.total_lines_added, f.total_lines_removed
-                );
             }
         }
         return Ok(());
@@ -1252,14 +1303,7 @@ fn cmd_diff(id_str: &str) -> Result<(), Box<dyn std::error::Error>> {
             .flat_map(|s| s.jj_changes.iter().cloned())
             .collect();
 
-        if !all_changes.is_empty() {
-            let groups = gurgeh_reader::aggregate_multi_root_diff(repo_path, &all_changes);
-            if groups.is_empty() {
-                println!("No jj diff available for this run's time range.");
-            } else {
-                print!("{}", render_diff_groups(&groups));
-            }
-        } else {
+        if all_changes.is_empty() {
             println!("No jj snapshots for this run — showing file summary instead:\n");
             for f in &run.files_changed {
                 println!(
@@ -1267,12 +1311,29 @@ fn cmd_diff(id_str: &str) -> Result<(), Box<dyn std::error::Error>> {
                     f.change_type, f.path, f.total_lines_added, f.total_lines_removed
                 );
             }
+        } else {
+            let groups = gurgeh_reader::aggregate_multi_root_diff(repo_path, &all_changes);
+            if groups.is_empty() {
+                println!("No jj diff available for this run's time range.");
+            } else {
+                print!("{}", render_diff_groups(&groups));
+            }
         }
         return Ok(());
     }
 
-    eprintln!("Run not found: {}", id_str);
-    std::process::exit(1);
+    Err(format!("run not found: {id_str}").into())
+}
+
+/// Sleep for the rescan thread. The thread is a plain `std::thread` (not
+/// tokio), so sleeping here blocks no executor — the disallowed-methods
+/// ban targets async code (kit's clippy.toml reason sanctions this).
+#[allow(
+    clippy::disallowed_methods,
+    reason = "sync rescan thread (std::thread::spawn), not async — blocks no executor; audit Check 5 confirmed the correct pattern"
+)]
+fn rescan_sleep(interval: std::time::Duration) {
+    std::thread::sleep(interval);
 }
 
 /// How often the serving process rescans `~/.claude/projects` for sessions
@@ -1293,7 +1354,7 @@ fn rescan_interval() -> std::time::Duration {
 /// Probe `port` before printing a URL or opening a browser, so a busy port
 /// fails with a fix instead of a bare bind error (Decision #20).
 fn probe_port(port: u16, command: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let addr = format!("127.0.0.1:{}", port);
+    let addr = format!("127.0.0.1:{port}");
     match std::net::TcpListener::bind(&addr) {
         Ok(probe) => {
             drop(probe);
@@ -1344,10 +1405,7 @@ fn cmd_serve(port: u16, all: bool, no_open: bool) -> Result<(), Box<dyn std::err
         }
         Ok(pass) => {
             for (project, err) in &pass.failures {
-                eprintln!(
-                    "note: could not ingest {} ({}); serving the rest",
-                    project, err
-                );
+                eprintln!("note: could not ingest {project} ({err}); serving the rest");
             }
             // SQ4 (audit §4.2 item 2): the policy-boundary freeze must be
             // visible on the serve-time auto-ingest too — a silent event-log
@@ -1367,32 +1425,36 @@ fn cmd_serve(port: u16, all: bool, no_open: bool) -> Result<(), Box<dyn std::err
     // the dashboard down, and the next tick retries anyway.
     let interval = rescan_interval();
     std::thread::spawn(move || loop {
-        std::thread::sleep(interval);
+        rescan_sleep(interval);
         let scope = if all {
             IngestScope::All
         } else {
             IngestScope::Cwd
         };
-        let _ = perform_ingest(&scope, false);
+        if let Err(e) = perform_ingest(&scope, false) {
+            eprintln!("note: rescan ingest failed ({e}); next tick retries");
+        }
     });
 
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async {
         let project_path = if all { None } else { Some(cwd_project_path()?) };
 
-        let addr = format!("127.0.0.1:{}", port);
+        let addr = format!("127.0.0.1:{port}");
         let token = uuid::Uuid::new_v4().simple().to_string();
-        let url = format!("http://{}/?token={}", addr, token);
+        let url = format!("http://{addr}/?token={token}");
 
-        println!("Gurgeh server starting at {}", url);
-        if project_path.is_some() {
-            println!("Scoped to: {}", project_path.as_deref().unwrap());
+        println!("Gurgeh server starting at {url}");
+        if let Some(project) = project_path.as_deref() {
+            println!("Scoped to: {project}");
         } else {
             println!("Showing all projects");
         }
 
         if !no_open {
-            let _ = open_browser(&url);
+            if let Err(e) = open_browser(&url) {
+                eprintln!("note: could not open a browser ({e}); open {url} manually");
+            }
         }
 
         server::run_server(&addr, project_path, token).await
@@ -1431,23 +1493,25 @@ fn cmd_demo(port: u16, no_open: bool) -> Result<(), Box<dyn std::error::Error>> 
         demo_root.display()
     );
 
-    let addr = format!("127.0.0.1:{}", port);
+    let addr = format!("127.0.0.1:{port}");
     // Busy port fails with a fix instead of a bare bind error.
     probe_port(port, "demo")?;
 
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async {
         let token = uuid::Uuid::new_v4().simple().to_string();
-        let url = format!("http://{}/?token={}", addr, token);
+        let url = format!("http://{addr}/?token={token}");
 
-        println!("\nGurgeh demo dashboard: {}", url);
+        println!("\nGurgeh demo dashboard: {url}");
         println!(
             "Start with the \"webhook signature verification\" prompt — the agent reported \
              \"12 passed\", but the hooks observed pytest exit 1 (TestFailure, observed)."
         );
 
         if !no_open {
-            let _ = open_browser(&url);
+            if let Err(e) = open_browser(&url) {
+                eprintln!("note: could not open a browser ({e}); open {url} manually");
+            }
         }
 
         server::run_server_at_root(
@@ -1482,10 +1546,10 @@ fn cmd_mr_update(status: bool, retry: bool) -> Result<(), Box<dyn std::error::Er
             // Local-only repo OR unrecognized remote: prompt the user.
             let chosen = prompt_user_for_backend(&reason)?;
             write_repo_config(&repo_path, chosen)?;
-            println!("Saved backend choice to {}/.gurgeh/config.toml", repo_path);
+            println!("Saved backend choice to {repo_path}/.gurgeh/config.toml");
             chosen
         }
-        Err(e) => return Err(format!("backend resolution failed: {}", e).into()),
+        Err(e) => return Err(format!("backend resolution failed: {e}").into()),
     };
 
     let forge = match backend {
@@ -1498,7 +1562,7 @@ fn cmd_mr_update(status: bool, retry: bool) -> Result<(), Box<dyn std::error::Er
     if retry {
         let report = rt.block_on(mr_update::retry_pending(&repo_path, &forge, &store))?;
         for line in report.format_for_cli() {
-            println!("{}", line);
+            println!("{line}");
         }
         return Ok(());
     }
@@ -1506,7 +1570,7 @@ fn cmd_mr_update(status: bool, retry: bool) -> Result<(), Box<dyn std::error::Er
     // Default flow: apply Gurgeh intent to this branch's MR/PR.
     let outcome = rt.block_on(mr_update::run_mr_update(&repo_path, &forge, &store))?;
     for line in outcome.format_for_cli() {
-        println!("{}", line);
+        println!("{line}");
     }
 
     Ok(())
@@ -1520,19 +1584,21 @@ fn cmd_review(port: u16, all: bool, no_open: bool) -> Result<(), Box<dyn std::er
     rt.block_on(async {
         let project_path = if all { None } else { Some(cwd_project_path()?) };
 
-        let addr = format!("127.0.0.1:{}", port);
+        let addr = format!("127.0.0.1:{port}");
         let token = uuid::Uuid::new_v4().simple().to_string();
-        let url = format!("http://{}/review/current?token={}", addr, token);
+        let url = format!("http://{addr}/review/current?token={token}");
 
-        println!("Gurgeh review starting at {}", url);
-        if project_path.is_some() {
-            println!("Scoped to: {}", project_path.as_deref().unwrap());
+        println!("Gurgeh review starting at {url}");
+        if let Some(project) = project_path.as_deref() {
+            println!("Scoped to: {project}");
         } else {
             println!("Showing all projects");
         }
 
         if !no_open {
-            let _ = open_browser(&url);
+            if let Err(e) = open_browser(&url) {
+                eprintln!("note: could not open a browser ({e}); open {url} manually");
+            }
         }
 
         server::run_server(&addr, project_path, token).await
@@ -1551,7 +1617,7 @@ fn cmd_mr_init() -> Result<(), Box<dyn std::error::Error>> {
                 "Cannot determine forge backend. Run `gurgeh pr` first to set it up.".into(),
             );
         }
-        Err(e) => return Err(format!("backend resolution failed: {}", e).into()),
+        Err(e) => return Err(format!("backend resolution failed: {e}").into()),
     };
     let forge = match backend {
         RemoteBackend::GitHub => Forge::github_from_env()?,
@@ -1561,7 +1627,7 @@ fn cmd_mr_init() -> Result<(), Box<dyn std::error::Error>> {
     let rt = tokio::runtime::Runtime::new()?;
     let outcome = rt.block_on(gurgeh_cli::mr_init::run_mr_init(&repo_path, &forge))?;
     for line in outcome.format_for_cli() {
-        println!("{}", line);
+        println!("{line}");
     }
     Ok(())
 }
@@ -1581,10 +1647,7 @@ fn prompt_user_for_backend(
             eprintln!("the forge backend. Which forge would you like Gurgeh to target?");
         }
         AmbiguousReason::UnrecognizedRemote { url } => {
-            eprintln!(
-                "Gurgeh didn't recognize the `origin` remote `{}` as GitHub or GitLab.",
-                url
-            );
+            eprintln!("Gurgeh didn't recognize the `origin` remote `{url}` as GitHub or GitLab.");
             eprintln!("Which forge would you like Gurgeh to target?");
         }
     }
@@ -1594,17 +1657,13 @@ fn prompt_user_for_backend(
     loop {
         eprint!("Type `github` or `gitlab`: ");
         std::io::stderr().flush().ok();
-        let line = match lines.next() {
-            Some(Ok(l)) => l,
-            _ => return Err("aborted: could not read from stdin".into()),
+        let Some(Ok(line)) = lines.next() else {
+            return Err("aborted: could not read from stdin".into());
         };
         match line.trim().to_ascii_lowercase().as_str() {
             "github" | "gh" => return Ok(RemoteBackend::GitHub),
             "gitlab" | "gl" => return Ok(RemoteBackend::GitLab),
-            other => eprintln!(
-                "Unrecognized choice `{}`. Type `github` or `gitlab`.",
-                other
-            ),
+            other => eprintln!("Unrecognized choice `{other}`. Type `github` or `gitlab`."),
         }
     }
 }
@@ -1623,6 +1682,11 @@ fn open_browser(url: &str) -> Result<(), Box<dyn std::error::Error>> {
 
 // ─── Formatting helpers ─────────────────────────────────────
 
+// passed+failed is bounded by the counts from the store.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "outcome counts bounded by real store sizes"
+)]
 fn format_outcome(outcome: &str, passed: i64, failed: i64) -> String {
     match outcome {
         "all_passed" => "all passed".to_string(),
@@ -1637,13 +1701,17 @@ fn format_run_outcome(outcome: &gurgeh_schema::RunOutcome) -> String {
         gurgeh_schema::RunOutcome::AllPassed => "All Passed".to_string(),
         gurgeh_schema::RunOutcome::AllFailed => "All Failed".to_string(),
         gurgeh_schema::RunOutcome::PartialFailure { passed, failed } => {
-            format!("Partial Failure ({} passed, {} failed)", passed, failed)
+            format!("Partial Failure ({passed} passed, {failed} failed)")
         }
         gurgeh_schema::RunOutcome::Unknown => "Unknown".to_string(),
     }
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    reason = "test fixtures with known shapes — positional assertion idiom"
+)]
 mod tests {
     use super::*;
 
@@ -1738,7 +1806,7 @@ mod tests {
             &projects,
             events.path(),
             false,
-            &ingest::IngestOptions::default(),
+            ingest::IngestOptions::default(),
         );
 
         // Restore permissions so TempDir can clean up.

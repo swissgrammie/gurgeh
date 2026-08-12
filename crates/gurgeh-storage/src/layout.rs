@@ -55,17 +55,17 @@ impl StorageLayout {
 
     pub fn session_path(&self, project_hash: &str, session_id: &uuid::Uuid) -> PathBuf {
         self.project_sessions_dir(project_hash)
-            .join(format!("{}.json", session_id))
+            .join(format!("{session_id}.json"))
     }
 
     pub fn run_path(&self, project_hash: &str, run_id: &uuid::Uuid) -> PathBuf {
         self.project_runs_dir(project_hash)
-            .join(format!("{}.json", run_id))
+            .join(format!("{run_id}.json"))
     }
 
     pub fn prompt_path(&self, project_hash: &str, prompt_id: &uuid::Uuid) -> PathBuf {
         self.prompt_dir(project_hash)
-            .join(format!("{}.json", prompt_id))
+            .join(format!("{prompt_id}.json"))
     }
 
     pub fn index_db_path(&self) -> PathBuf {
@@ -99,17 +99,17 @@ impl StorageLayout {
 
     pub fn session_tmp_path(&self, project_hash: &str, session_id: &uuid::Uuid) -> PathBuf {
         self.project_sessions_dir(project_hash)
-            .join(format!("{}.json.tmp", session_id))
+            .join(format!("{session_id}.json.tmp"))
     }
 
     pub fn run_tmp_path(&self, project_hash: &str, run_id: &uuid::Uuid) -> PathBuf {
         self.project_runs_dir(project_hash)
-            .join(format!("{}.json.tmp", run_id))
+            .join(format!("{run_id}.json.tmp"))
     }
 
     pub fn prompt_tmp_path(&self, project_hash: &str, prompt_id: &uuid::Uuid) -> PathBuf {
         self.prompt_dir(project_hash)
-            .join(format!("{}.json.tmp", prompt_id))
+            .join(format!("{prompt_id}.json.tmp"))
     }
 }
 
@@ -219,7 +219,7 @@ mod tests {
         let id = uuid::Uuid::new_v4();
         assert_eq!(
             layout.session_path(hash, &id),
-            PathBuf::from(format!("/tmp/test-gurgeh/sessions/{}/{}.json", hash, id))
+            PathBuf::from(format!("/tmp/test-gurgeh/sessions/{hash}/{id}.json"))
         );
     }
 }

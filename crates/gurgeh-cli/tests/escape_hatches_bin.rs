@@ -1,8 +1,12 @@
 //! End-to-end tests for the error-message bar + escape hatches
-//! (BUSINESS_PLAN §9 Decisions #20/#21): GURGEH_HOME storage override,
+//! (`BUSINESS_PLAN` §9 Decisions #20/#21): `GURGEH_HOME` storage override,
 //! `gurgeh ingest [PATH]`, missing-HOME hard error with a fix, and
 //! friendly busy-port failures for serve/review.
 
+#![allow(
+    clippy::unwrap_used,
+    reason = "test fixture: integration-test helpers assert on real binaries/stores; unwrap/expect are the test idiom"
+)]
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -61,7 +65,7 @@ fn gurgeh_home_redirects_the_storage_root() {
         store_root.path().join("index.db").exists(),
         "store must land under GURGEH_HOME, contents: {:?}",
         std::fs::read_dir(store_root.path()).map(|d| d
-            .filter_map(|e| e.ok())
+            .filter_map(std::result::Result::ok)
             .map(|e| e.file_name())
             .collect::<Vec<_>>())
     );

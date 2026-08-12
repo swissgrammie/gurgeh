@@ -4,7 +4,7 @@ pub const STYLE_CSS: &str = include_str!("../static/style.css");
 pub const APP_JS: &str = include_str!("../static/app.js");
 
 /// Format a duration in seconds as a human-readable "time ago" string.
-/// Mirrors the frontend timeAgo() function in app.js.
+/// Mirrors the frontend `timeAgo()` function in app.js.
 pub fn time_ago(seconds_ago: i64) -> String {
     if seconds_ago < 60 {
         return "just now".to_string();
@@ -16,12 +16,12 @@ pub fn time_ago(seconds_ago: i64) -> String {
         let h = seconds_ago / 3600;
         let m = (seconds_ago % 3600) / 60;
         return if m > 0 {
-            format!("{}h {}m ago", h, m)
+            format!("{h}h {m}m ago")
         } else {
-            format!("{}h ago", h)
+            format!("{h}h ago")
         };
     }
-    if seconds_ago < 604800 {
+    if seconds_ago < 604_800 {
         return format!("{}d ago", seconds_ago / 86400);
     }
     "over a week ago".to_string()
@@ -72,7 +72,7 @@ mod tests {
 
     #[test]
     fn test_time_ago_over_a_week() {
-        assert_eq!(time_ago(604800), "over a week ago");
+        assert_eq!(time_ago(604_800), "over a week ago");
         assert_eq!(time_ago(1_000_000), "over a week ago");
     }
 

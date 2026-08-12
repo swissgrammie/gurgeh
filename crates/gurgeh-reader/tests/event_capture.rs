@@ -6,6 +6,11 @@
 //! empirical 2.1.x facts hold: no numeric exit code is invented anywhere,
 //! failures keep their `error: "Exit code N"` string channel-encoding.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "test fixture: integration-test helpers assert on real binaries/stores; unwrap/expect are the test idiom"
+)]
 use chrono::{DateTime, Utc};
 use gurgeh_reader::event_capture::observed_events_from_spool;
 use gurgeh_reader::hook_events::{HookEvent, SpoolRead};
@@ -178,7 +183,10 @@ fn prompt_text_is_digested_not_hashed_into_the_chain() {
         digest["sha256"].as_str().unwrap().starts_with("sha256:"),
         "pointer + digest replaces the text: {digest}"
     );
-    assert_eq!(digest["len"], "Fix the flaky test in ci.rs".len() as i64);
+    assert_eq!(
+        digest["len"],
+        i64::try_from("Fix the flaky test in ci.rs".len()).unwrap()
+    );
     assert!(submitted.body.get("prompt").is_none());
 }
 

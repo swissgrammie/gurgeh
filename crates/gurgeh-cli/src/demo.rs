@@ -1,7 +1,7 @@
 //! `gurgeh demo`: bundled sample sessions ingested into an ISOLATED demo
 //! store, then served through the normal dashboard.
 //!
-//! Business anchor (BUSINESS_PLAN.md §9 Phase 0): without demo data,
+//! Business anchor (`BUSINESS_PLAN.md` §9 Phase 0): without demo data,
 //! activation is capped by the fraction of installers who already have
 //! Claude Code history in the directory they test from. The bundled
 //! fixtures make first insight unconditional and showcase the three
@@ -9,7 +9,7 @@
 //!
 //! 1. **Caught failure** — an interactive session whose `pytest` output
 //!    TEXT says "12 passed" but whose hook spool observed exit 1: the
-//!    dashboard shows outcome TestFailure with `exit_code_source: observed`.
+//!    dashboard shows outcome `TestFailure` with `exit_code_source: observed`.
 //! 2. **Ralph loop** — two loop iterations grouped into one prompt/run.
 //! 3. **Unexplained change** — the agent silently edits
 //!    `src/payments/legacy_reconcile.py`, a file never mentioned in the
@@ -17,7 +17,7 @@
 //!
 //! The demo store lives under `<gurgeh home>/demo` (see [`demo_root`]) and
 //! never touches the real `~/.gurgeh` sessions or index. Everything is
-//! deterministic (UUIDv5 ids), so re-running `gurgeh demo` is idempotent.
+//! deterministic (`UUIDv5` ids), so re-running `gurgeh demo` is idempotent.
 
 use std::path::{Path, PathBuf};
 
@@ -37,6 +37,7 @@ pub const UNEXPLAINED_SOURCE_SESSION_ID: &str = "9c8b7a65-4321-4f0e-9d8c-0a1b2c3
 /// One bundled demo session: a Claude Code transcript plus the hook-event
 /// spool captured "alongside" it, so demo ingest exercises the same
 /// transcript+spool merge as real capture.
+#[derive(Debug)]
 pub struct DemoFixture {
     pub name: &'static str,
     pub source_session_id: &'static str,
@@ -47,8 +48,8 @@ pub struct DemoFixture {
 /// The bundled fixtures, embedded in the binary (record shapes copied from
 /// test-data/jsonl/; spool payload shapes match the Claude Code 2.1.x
 /// empirical addendum in docs/plans/2026-07-02-hooks-capture-spike-design.md:
-/// `tool_response` not `tool_output`, failures via PostToolUseFailure with
-/// `error: "Exit code 1"`, snake_case `tool_use_id`).
+/// `tool_response` not `tool_output`, failures via `PostToolUseFailure` with
+/// `error: "Exit code 1"`, `snake_case` `tool_use_id`).
 pub const FIXTURES: &[DemoFixture] = &[
     DemoFixture {
         name: "interactive-caught-failure",
@@ -83,7 +84,7 @@ pub fn demo_root(gurgeh_home: &Path) -> PathBuf {
     gurgeh_home.join("demo")
 }
 
-/// Store id (UUIDv5, same derivation as ingest) for a demo source session —
+/// Store id (`UUIDv5`, same derivation as ingest) for a demo source session —
 /// also the spool file key under `<demo_root>/events/`.
 pub fn demo_session_id(source_session_id: &str) -> uuid::Uuid {
     gurgeh_schema::Session::new(source_session_id.to_string(), DEMO_PROJECT_PATH.to_string()).id
@@ -136,6 +137,10 @@ pub fn prepare_demo_store(demo_root: &Path) -> Result<DemoReport, Box<dyn std::e
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    reason = "test fixtures with known shapes — positional/counter assertion idiom (same shape as the tests/*.rs per-file allows, report §4.1 item 4)"
+)]
 mod tests {
     use super::*;
     use gurgeh_schema::{ExitCodeSource, PromptType, ReviewStatus, RunType, SessionOutcome};
@@ -227,7 +232,7 @@ mod tests {
         let store = LocalStore::open(&root).unwrap();
 
         let ralph_prompts: Vec<_> = store
-            .list_prompts(PromptFilter::default())
+            .list_prompts(&PromptFilter::default())
             .unwrap()
             .into_iter()
             .filter_map(|entry| store.get_prompt(entry.id).unwrap())
@@ -292,7 +297,7 @@ mod tests {
         let store = LocalStore::open(&root).unwrap();
 
         // Review a prompt between runs — re-preparing must not reset it.
-        let prompt_id = store.list_prompts(PromptFilter::default()).unwrap()[0].id;
+        let prompt_id = store.list_prompts(&PromptFilter::default()).unwrap()[0].id;
         store.approve_prompt(prompt_id, "demo-reviewer").unwrap();
         drop(store);
 
@@ -306,7 +311,7 @@ mod tests {
             "no duplicate sessions"
         );
         assert_eq!(
-            store.list_prompts(PromptFilter::default()).unwrap().len(),
+            store.list_prompts(&PromptFilter::default()).unwrap().len(),
             3,
             "no duplicate prompts (deterministic ids)"
         );

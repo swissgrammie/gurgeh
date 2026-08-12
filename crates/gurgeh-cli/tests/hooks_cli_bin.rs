@@ -3,6 +3,11 @@
 //! `hooks_config.rs` unit tests; these assert the subcommands exist, run
 //! against the project in cwd, and report what they did.
 
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "test fixture: integration-test helpers assert on real binaries/stores; unwrap/expect are the test idiom"
+)]
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -29,9 +34,9 @@ fn install_status_uninstall_lifecycle() {
 
     // install --create → success, six events reported, settings written
     let out = run_hooks(tmp.path(), &["install", "--create"]);
-    assert_eq!(out.status.code(), Some(0), "{:?}", out);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("6"), "reports six events wired: {stdout}");
+    assert!(stdout.contains('6'), "reports six events wired: {stdout}");
     let written: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
     assert!(written["hooks"]["Stop"].is_array());

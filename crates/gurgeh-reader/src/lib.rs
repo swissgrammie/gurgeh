@@ -3,6 +3,24 @@
 //! This crate reads Claude Code JSONL session transcripts and jj history,
 //! assembles them into Sessions, and groups Sessions into Runs.
 
+// rust-quality-kit enforcement allows (all with reasons, per the kit's
+// anti-Goodhart lock):
+// - expect_used: every expect() here is an invariant assertion with a
+//   why-impossible message ("hardcoded regex is valid", "object literal") —
+//   the exact idiom the kit sanctions (audit §3: compliant); unwrap_used
+//   stays deny.
+// - missing_errors_doc/missing_panics_doc: internal crate (publish=false);
+//   every error path is a typed thiserror enum and panic paths are named in
+//   the fn docs; the kit ships these as advisory warns and the audit
+//   verified compliance.
+#![allow(
+    clippy::expect_used,
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+    clippy::multiple_crate_versions,
+    reason = "internal crate: why-impossible expects (audit §3 compliant) and typed-error APIs; unwrap_used stays deny; supply-chain: remaining duplicates are semver-pinned host pairs — hashbrown 0.16.1 (indexmap 2.13 <- h2 <- hyper <- axum/reqwest) vs 0.17.1 (hashlink 0.12.1 <- rusqlite 0.40), getrandom 0.2.17 (ring) vs 0.4.2 (uuid/tempfile) — not dedupable without breaking pinned constraints; hashbrown 0.15.5 + foldhash 0.1.5 are wasm32-wasip2-target-only via getrandom's wasip2 dep chain; windows-sys/targets are windows-only lockfile entries; winnow/toml and hashbrown 0.14 were deduped via cargo update (rusqlite 0.40, toml 1.1)"
+)]
+
 pub mod error;
 pub mod event_capture;
 pub mod git;

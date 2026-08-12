@@ -2,17 +2,18 @@
 //! event log (design §8).
 //!
 //! `emit` streams stored `.gel.jsonl` envelope lines to stdout, verbatim —
-//! review agents and scripts read this, not the SQLite index. `verify`
+//! review agents and scripts read this, not the `SQLite` index. `verify`
 //! recomputes event ids and the entry-hash chain; its exit code is the CI
 //! policy-gate primitive ("fail the build if the chain is broken").
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use gurgeh_storage::event_log::{read_log, verify_log};
 use gurgeh_storage::LocalStore;
 
 /// Which session logs a `gurgeh log` invocation covers.
+#[derive(Debug)]
 pub struct LogScope {
     /// Full session UUID or a filename prefix (≥4 hex chars).
     pub session_prefix: Option<String>,
@@ -43,7 +44,7 @@ fn resolve_log_files(
             )
             .into());
         }
-        for file in all_gel_files(store)? {
+        for file in all_gel_files(store) {
             let name = file
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -71,43 +72,47 @@ fn resolve_log_files(
             .into());
         }
     } else if scope.all {
-        files = all_gel_files(store)?;
+        files = all_gel_files(store);
     } else {
         let ph = gurgeh_storage::project_hash(&scope.project_path);
-        files = gel_files_in(store.layout().project_log_dir(&ph))?;
+        files = gel_files_in(&store.layout().project_log_dir(&ph));
     }
 
     files.sort();
     Ok(files)
 }
 
-fn all_gel_files(store: &LocalStore) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
+fn all_gel_files(store: &LocalStore) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let log_root = store.layout().log_dir();
     let Ok(projects) = std::fs::read_dir(&log_root) else {
-        return Ok(files); // no logs yet — empty, not an error
+        return files; // no logs yet — empty, not an error
     };
-    for project in projects.filter_map(|e| e.ok()) {
-        files.extend(gel_files_in(project.path())?);
+    for project in projects.filter_map(std::result::Result::ok) {
+        files.extend(gel_files_in(&project.path()));
     }
-    Ok(files)
+    files
 }
 
-fn gel_files_in(dir: PathBuf) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
+fn gel_files_in(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Ok(files);
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return files;
     };
-    for entry in entries.filter_map(|e| e.ok()) {
+    for entry in entries.filter_map(std::result::Result::ok) {
         if entry.path().to_string_lossy().ends_with(".gel.jsonl") {
             files.push(entry.path());
         }
     }
-    Ok(files)
+    files
 }
 
 /// `gurgeh log emit`: stream envelope lines to stdout, verbatim. `--since`
 /// filters on the record's `occurred_at`.
+#[allow(
+    clippy::excessive_nesting,
+    reason = "sequential guard chain over scope/session resolution"
+)]
 pub fn cmd_log_emit(
     store: &LocalStore,
     scope: &LogScope,
@@ -170,8 +175,7 @@ pub fn cmd_log_verify(
                 "{session}: FAIL — chain diverges at seq {} ({} events)",
                 report
                     .first_divergence_seq
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| "?".to_string()),
+                    .map_or_else(|| "?".to_string(), |s| s.to_string()),
                 report.events
             );
         }
@@ -185,9 +189,8 @@ pub fn cmd_log_verify(
             let mirrored = store.event_log_head(&session_uuid)?.map(|(seq, _)| seq);
             if report.chain_ok && file_head != mirrored {
                 println!(
-                    "  note: index.db head mirror is stale (file at seq {:?}, mirror {:?}) — \
-                     self-heals on next append",
-                    file_head, mirrored
+                    "  note: index.db head mirror is stale (file at seq {file_head:?}, mirror {mirrored:?}) — \
+                     self-heals on next append"
                 );
             }
         }

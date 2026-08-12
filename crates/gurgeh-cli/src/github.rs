@@ -1,8 +1,8 @@
-//! GitHub REST API client for Gurgeh's mr-update flow (PRs).
+//! `GitHub` REST API client for Gurgeh's mr-update flow (PRs).
 //!
 //! Mirrors `gurgeh-cli/src/gitlab.rs` structure. Four endpoints:
 //! - `locate_pr_by_branch(head_branch)` — find an open PR by its source branch.
-//! - `fetch_pr_description(number)` — fetch a PR's body + ETag.
+//! - `fetch_pr_description(number)` — fetch a PR's body + `ETag`.
 //! - `patch_pr_description(number, body, expected_etag)` — update a PR body
 //!   with optional conditional-update via `If-Match`.
 //! - `parse_owner_repo_from_remote(url)` — pure URL parsing helper.
@@ -10,7 +10,7 @@
 //! Auth: `GITHUB_TOKEN` env var with a fine-grained or classic PAT carrying
 //! `pull_request:write` scope (or repo for classic). API base URL is
 //! `https://api.github.com` by default; set `GURGEH_GITHUB_API_URL` for
-//! GitHub Enterprise (e.g. `https://github.example.com/api/v3`).
+//! `GitHub` Enterprise (e.g. `https://github.example.com/api/v3`).
 //!
 //! Tokens are read once from env at client-construction time; never logged,
 //! never persisted to disk.
@@ -18,7 +18,7 @@
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, USER_AGENT};
 use serde::Deserialize;
 
-/// Errors produced by the GitHub client.
+/// Errors produced by the `GitHub` client.
 #[derive(Debug, thiserror::Error)]
 pub enum GithubError {
     #[error("GitHub token expired or invalid; refresh GITHUB_TOKEN and retry")]
@@ -72,7 +72,10 @@ const USER_AGENT_VALUE: &str = "gurgeh-cli";
 #[derive(Debug)]
 pub struct GithubClient {
     base_url: String,
-    #[allow(dead_code)] // used in async paths, suppresses spurious dead_code lint
+    #[allow(
+        dead_code,
+        reason = "used in async paths; suppresses a spurious dead_code lint"
+    )]
     token: String,
     owner: String,
     repo: String,
@@ -89,7 +92,7 @@ impl GithubClient {
     ///
     /// Optional:
     /// - `GURGEH_GITHUB_API_URL` — override default `https://api.github.com`
-    ///   for GitHub Enterprise.
+    ///   for `GitHub` Enterprise.
     pub fn from_env() -> Result<Self, GithubError> {
         fn env(name: &str) -> Result<String, GithubError> {
             std::env::var(name)
@@ -108,23 +111,18 @@ impl GithubClient {
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| DEFAULT_API_BASE.to_string());
 
-        Self::new(base_url, token, owner, repo)
+        Ok(Self::new(&base_url, token, owner, repo))
     }
 
-    pub fn new(
-        base_url: String,
-        token: String,
-        owner: String,
-        repo: String,
-    ) -> Result<Self, GithubError> {
+    pub fn new(base_url: &str, token: String, owner: String, repo: String) -> Self {
         let normalized = base_url.trim_end_matches('/').to_string();
-        Ok(Self {
+        Self {
             base_url: normalized,
             token,
             owner,
             repo,
             http: reqwest::Client::new(),
-        })
+        }
     }
 
     fn headers(&self) -> Result<HeaderMap, GithubError> {
@@ -132,7 +130,7 @@ impl GithubClient {
         h.insert(
             AUTHORIZATION,
             HeaderValue::from_str(&format!("Bearer {}", self.token))
-                .map_err(|e| GithubError::Other(format!("bad token header: {}", e)))?,
+                .map_err(|e| GithubError::Other(format!("bad token header: {e}")))?,
         );
         h.insert(
             ACCEPT,
@@ -186,7 +184,7 @@ impl GithubClient {
         let prs: Vec<PullRequest> = resp
             .json()
             .await
-            .map_err(|e| GithubError::Other(format!("parse: {}", e)))?;
+            .map_err(|e| GithubError::Other(format!("parse: {e}")))?;
         Ok(prs.into_iter().next())
     }
 
@@ -208,7 +206,7 @@ impl GithubClient {
             return Err(GithubError::Unauthorized);
         }
         if status.as_u16() == 404 {
-            return Err(GithubError::NotFound(format!("PR #{}", number)));
+            return Err(GithubError::NotFound(format!("PR #{number}")));
         }
         if !status.is_success() {
             return Err(GithubError::Other(format!(
@@ -221,12 +219,12 @@ impl GithubClient {
             .headers()
             .get("etag")
             .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_string());
+            .map(std::string::ToString::to_string);
 
         let body_only: PullRequestBodyOnly = resp
             .json()
             .await
-            .map_err(|e| GithubError::Other(format!("parse: {}", e)))?;
+            .map_err(|e| GithubError::Other(format!("parse: {e}")))?;
 
         Ok(PrDescription {
             body: body_only.body.unwrap_or_default(),
@@ -249,7 +247,7 @@ impl GithubClient {
             headers.insert(
                 "If-Match",
                 HeaderValue::from_str(tag)
-                    .map_err(|e| GithubError::Other(format!("bad etag header: {}", e)))?,
+                    .map_err(|e| GithubError::Other(format!("bad etag header: {e}")))?,
             );
         }
 
@@ -289,6 +287,12 @@ impl GithubClient {
 
 /// Parse `<owner>/<repo>` out of a GitHub-shaped remote URL. Returns `None`
 /// for unrecognized inputs. Pure function — no I/O.
+// find()-derived indices are in-bounds by construction (colon_idx+1,
+// slash+1 always < len) — the audit §1.4 verified this class.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "find()-derived slice offsets are in-bounds by construction"
+)]
 pub fn parse_owner_repo_from_remote(remote_url: &str) -> Option<(String, String)> {
     let trimmed = remote_url.trim();
     if trimmed.is_empty() {
@@ -335,12 +339,11 @@ mod tests {
 
     fn make_client(server: &MockServer) -> GithubClient {
         GithubClient::new(
-            server.uri(),
+            &server.uri(),
             "test-token-ghp".to_string(),
             "heirloom".to_string(),
             "gurgeh".to_string(),
         )
-        .expect("client")
     }
 
     // ─── parse_owner_repo_from_remote ─────────────────────────
@@ -427,7 +430,9 @@ mod tests {
 
     #[test]
     fn from_env_happy_path() {
-        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _g = EnvGuard::set(&[
             ("GITHUB_TOKEN", Some("ghp_xxxx")),
             ("GURGEH_GITHUB_OWNER", Some("heirloom")),
@@ -442,7 +447,9 @@ mod tests {
 
     #[test]
     fn from_env_uses_custom_api_url() {
-        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _g = EnvGuard::set(&[
             ("GITHUB_TOKEN", Some("ghp_xxxx")),
             ("GURGEH_GITHUB_OWNER", Some("heirloom")),
@@ -458,7 +465,9 @@ mod tests {
 
     #[test]
     fn from_env_missing_token_errs() {
-        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _g = EnvGuard::set(&[
             ("GITHUB_TOKEN", None),
             ("GURGEH_GITHUB_OWNER", Some("heirloom")),
@@ -469,7 +478,7 @@ mod tests {
             GithubError::ConfigMissing { var_name } => {
                 assert_eq!(var_name, "GITHUB_TOKEN");
             }
-            other => panic!("expected ConfigMissing(GITHUB_TOKEN), got {:?}", other),
+            other => panic!("expected ConfigMissing(GITHUB_TOKEN), got {other:?}"),
         }
     }
 
@@ -639,7 +648,7 @@ mod tests {
             GithubError::ETagMismatch { latest_body } => {
                 assert_eq!(latest_body, "latest-from-server");
             }
-            other => panic!("expected ETagMismatch, got {:?}", other),
+            other => panic!("expected ETagMismatch, got {other:?}"),
         }
     }
 

@@ -19,7 +19,7 @@ Try it with zero setup — bundled sample sessions include the catch shown above
 gurgeh demo
 ```
 
-**Supply chain:** releases ship signed binaries with a CycloneDX SBOM attached; every push is gated by `cargo audit` + `cargo deny` (advisories, licenses, sources), with a weekly advisory sweep on top. Triage runbook: [docs/ops/security-advisories.md](docs/ops/security-advisories.md).
+**Supply chain:** releases ship signed binaries with a CycloneDX SBOM attached; every push is gated by `cargo audit` + `cargo deny` (advisories, licenses, sources) and `cargo machete` (unused dependencies), with a weekly advisory sweep on top. Triage runbook: [docs/ops/security-advisories.md](docs/ops/security-advisories.md).
 
 ## What it does
 
@@ -53,7 +53,7 @@ Gurgeh detects Ralph loops (consecutive sessions with the same prompt), Agent Te
 cargo install --path crates/gurgeh-cli
 ```
 
-Requires Rust 1.73+ (the CLI uses `str::floor_char_boundary`, stable since 1.73).
+Requires Rust 1.91+ (the CLI uses `str::floor_char_boundary`, stable since 1.91).
 
 > **First time using Gurgeh?** See [docs/STARTUP.md](docs/STARTUP.md) for the full
 > install + configure walkthrough (prerequisites, env vars, GitLab credentials,

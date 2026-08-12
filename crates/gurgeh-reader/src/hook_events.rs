@@ -28,6 +28,12 @@ use gurgeh_schema::{ExitCodeSource, Session};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HookEvent {
     pub received_at: DateTime<Utc>,
+    /// The wire name — the spool JSON format documents `hook_event` as the
+    /// key (see the struct doc); rename the format first, then the field.
+    #[allow(
+        clippy::struct_field_names,
+        reason = "wire name in the spool JSON format"
+    )]
     pub hook_event: String,
     pub payload: Value,
 }
@@ -43,7 +49,7 @@ pub struct SpoolRead {
 }
 
 /// What `merge_hook_events` did: `matched` / `unmatched` count the
-/// correlation-eligible events (PostToolUse / PostToolUseFailure);
+/// correlation-eligible events (`PostToolUse` / `PostToolUseFailure`);
 /// `corrupt_lines` is carried through from the spool read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MergeReport {
@@ -54,6 +60,11 @@ pub struct MergeReport {
 
 /// Read a session's spool file. A missing file is an empty spool; corrupt
 /// lines are skipped and counted. Never errors.
+// counters below are bounded by spool line count.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "bounded line counters over the spool file"
+)]
 pub fn read_spool(path: &Path) -> SpoolRead {
     let mut spool = SpoolRead {
         path: path.to_path_buf(),
@@ -86,8 +97,16 @@ pub fn read_spool(path: &Path) -> SpoolRead {
 /// On a match for Bash the observed exit code (see [`apply_observed_output`]
 /// for how it is extracted from real payloads) OVERWRITES any inferred exit
 /// code (even on disagreement — the hook saw the real execution);
-/// `stderr`/`duration_ms` only fill in blanks. PostToolUseFailure marks the
+/// `stderr`/`duration_ms` only fill in blanks. `PostToolUseFailure` marks the
 /// matching `ToolCall.failed`. Everything else is counted only.
+// conversation/commands indexing below: every index comes from a Matcher
+// scan over the very same vectors (enumerate over conversation/commands), so
+// the hits are in-bounds by construction.
+#[allow(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "matcher-derived indices over the same conversation/commands vectors — in-bounds by construction; bounded counters"
+)]
 pub fn merge_hook_events(session: &mut Session, spool: &SpoolRead) -> MergeReport {
     let mut counts: HashMap<String, u64> = HashMap::new();
     let mut matched = 0usize;
@@ -97,7 +116,7 @@ pub fn merge_hook_events(session: &mut Session, spool: &SpoolRead) -> MergeRepor
     // ONE matcher for both event types: PostToolUse and PostToolUseFailure
     // must consume occurrence slots from the same state, or a failure event
     // for the 2nd occurrence of a repeated command lands on the 1st.
-    let mut matcher = Matcher::new(session);
+    let mut correlator = Matcher::new(session);
 
     for event in &spool.events {
         *counts.entry(event.hook_event.clone()).or_insert(0) += 1;
@@ -109,14 +128,14 @@ pub fn merge_hook_events(session: &mut Session, spool: &SpoolRead) -> MergeRepor
         if !matches!(kind.as_str(), "posttooluse" | "posttoolusefailure") {
             continue;
         }
-        match matcher.correlate(&event.payload) {
+        match correlator.correlate(&event.payload) {
             Some(hit) => {
                 if kind == "posttoolusefailure" {
-                    session.conversation[hit.msg_idx].tool_calls[hit.tc_idx].failed = Some(true);
+                    session.conversation[hit.msg].tool_calls[hit.tool_call].failed = Some(true);
                 }
                 // Either event type may carry observed execution facts for a
                 // Bash command (a failed command still has a real exit code).
-                if let Some(cmd_idx) = hit.command_idx {
+                if let Some(cmd_idx) = hit.command {
                     observed_applied |= apply_observed_output(
                         &mut session.commands[cmd_idx],
                         &event.payload,
@@ -160,7 +179,7 @@ pub fn merge_hook_events(session: &mut Session, spool: &SpoolRead) -> MergeRepor
 
 // ── payload field access (tolerant of spelling variants) ───────────
 
-/// `tool_use_id` from a hook payload — both snake_case and camelCase are
+/// `tool_use_id` from a hook payload — both `snake_case` and camelCase are
 /// accepted (the Agent SDK documents camelCase; shell-hook docs are silent,
 /// the Task-7 spike settles it empirically).
 fn payload_tool_use_id(payload: &Value) -> Option<&str> {
@@ -201,14 +220,14 @@ fn payload_tool_output(payload: &Value) -> Option<&Value> {
 ///
 /// Exit-code extraction, in order (real shapes per the Task-7 empirical
 /// addendum in the design doc — Claude Code 2.1.198 never sends a numeric
-/// exit_code field):
+/// `exit_code` field):
 /// 1. Explicit `exit_code`/`exitCode` inside `tool_output`/`tool_response`
 ///    (the shape the docs described; kept in case a version ships it).
 /// 2. Failure event: parse `error: "Exit code N"` — nonzero Bash exits fire
-///    PostToolUseFailure with the code embedded in that string. Skipped when
+///    `PostToolUseFailure` with the code embedded in that string. Skipped when
 ///    `is_interrupt` is true (a user interrupt is not a command exit).
 /// 3. Success event: a `tool_response` object with `interrupted != true` on
-///    the PostToolUse channel IS the observation of exit 0.
+///    the `PostToolUse` channel IS the observation of exit 0.
 fn apply_observed_output(
     cmd: &mut gurgeh_schema::CommandExecution,
     payload: &Value,
@@ -268,7 +287,7 @@ fn apply_observed_output(
     applied
 }
 
-/// Parse Claude Code's PostToolUseFailure `error` string for a Bash exit
+/// Parse Claude Code's `PostToolUseFailure` `error` string for a Bash exit
 /// code. Observed shape (2.1.198): exactly `"Exit code 1"`. Tolerates
 /// trailing text after the number, nothing before the prefix.
 fn parse_exit_code_error(error: &str) -> Option<i64> {
@@ -288,24 +307,34 @@ fn parse_exit_code_error(error: &str) -> Option<i64> {
 /// a Bash command.
 #[derive(Clone, Copy)]
 struct MatchHit {
-    msg_idx: usize,
-    tc_idx: usize,
-    command_idx: Option<usize>,
+    /// Position of the conversation message holding the tool call.
+    msg: usize,
+    /// Position of the tool call within that message.
+    tool_call: usize,
+    /// Index of the matching `session.commands` entry (Bash calls only).
+    command: Option<usize>,
 }
 
 /// Matches hook events to transcript tool calls. A single instance serves
-/// PostToolUse AND PostToolUseFailure so both consume occurrence slots from
+/// `PostToolUse` AND `PostToolUseFailure` so both consume occurrence slots from
 /// the same `used` state — independent counters would let a failure event
 /// for the 2nd occurrence of a repeated command mark the 1st occurrence.
 struct Matcher {
-    /// tool_use_id → flat index (pass 1).
+    /// `tool_use_id` → flat index (pass 1).
     by_id: HashMap<String, usize>,
-    /// (hit, tool_name, input command) per flat index, transcript order.
+    /// (hit, `tool_name`, input command) per flat index, transcript order.
     entries: Vec<(MatchHit, String, Option<String>)>,
     used: Vec<bool>,
 }
 
 impl Matcher {
+    // Deep guard chain over transcript entries; counters bounded by the
+    // transcript size. Early-return refactor would obscure the pairing logic.
+    #[allow(
+        clippy::excessive_nesting,
+        clippy::arithmetic_side_effects,
+        reason = "sequential guard chain over transcript entries; bounded counters"
+    )]
     fn new(session: &Session) -> Self {
         // The parser emits one CommandExecution per Bash tool call, in
         // encounter order: the Kth Bash call with a `command` input pairs
@@ -358,9 +387,9 @@ impl Matcher {
                 }
                 entries.push((
                     MatchHit {
-                        msg_idx,
-                        tc_idx,
-                        command_idx,
+                        msg: msg_idx,
+                        tool_call: tc_idx,
+                        command: command_idx,
                     },
                     tc.tool_name.clone(),
                     command,
@@ -375,6 +404,15 @@ impl Matcher {
         }
     }
 
+    /// Correlate one spool event to a transcript entry. `flat` indices used
+    /// below come from the `by_id` map (built over self.entries) or from
+    /// `position()` over self.entries itself — in-bounds by construction.
+    #[allow(
+        clippy::indexing_slicing,
+        clippy::excessive_nesting,
+        clippy::arithmetic_side_effects,
+        reason = "flat indices derive from by_id/position() over the same entries vec; sequential guard chain; bounded counters"
+    )]
     fn correlate(&mut self, payload: &Value) -> Option<MatchHit> {
         // Pass 1: tool_use_id.
         if let Some(id) = payload_tool_use_id(payload) {
@@ -419,7 +457,7 @@ fn tool_names_match(a: &str, b: &str) -> bool {
     a == b || (is_bash(a) && is_bash(b))
 }
 
-/// "PostToolUse", "post-tool-use", "post_tool_use" → "posttooluse".
+/// "`PostToolUse`", "post-tool-use", "`post_tool_use`" → "posttooluse".
 pub(crate) fn normalize_event_name(name: &str) -> String {
     name.chars()
         .filter(|c| *c != '-' && *c != '_')
@@ -428,6 +466,13 @@ pub(crate) fn normalize_event_name(name: &str) -> String {
 }
 
 #[cfg(test)]
+// Test fixtures build known-shape sessions and assert on them with
+// positional access — the integration-test idiom (same shape as the
+// tests/*.rs per-file allows, report §4.1 item 4).
+#[allow(
+    clippy::indexing_slicing,
+    reason = "test fixtures with known shapes — positional assertion idiom"
+)]
 mod tests {
     use super::*;
     use crate::jsonl::derive_session_outcome;

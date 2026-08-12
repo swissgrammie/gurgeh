@@ -60,7 +60,7 @@ fn run_git(repo_path: &str, args: &[&str]) -> Result<String, ScopeError> {
         .args(args)
         .current_dir(repo_path)
         .output()
-        .map_err(|e| ScopeError::GitNotAvailable(format!("{}: {}", repo_path, e)))?;
+        .map_err(|e| ScopeError::GitNotAvailable(format!("{repo_path}: {e}")))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -85,12 +85,11 @@ pub fn resolve_upstream_baseline(repo_path: &str) -> Result<(String, String), Sc
         .args(["merge-base", "@", &upstream_ref])
         .current_dir(repo_path)
         .output()
-        .map_err(|e| ScopeError::GitNotAvailable(format!("{}: {}", repo_path, e)))?;
+        .map_err(|e| ScopeError::GitNotAvailable(format!("{repo_path}: {e}")))?;
 
     if !merge_base.status.success() {
         let hint = format!(
-            "run `git fetch origin` or set {} to a ref that exists locally (tried `{}`)",
-            UPSTREAM_REF_ENV, upstream_ref
+            "run `git fetch origin` or set {UPSTREAM_REF_ENV} to a ref that exists locally (tried `{upstream_ref}`)"
         );
         return Err(ScopeError::NoUpstreamBaseline { upstream_ref, hint });
     }
@@ -101,8 +100,7 @@ pub fn resolve_upstream_baseline(repo_path: &str) -> Result<(String, String), Sc
 
     if sha.is_empty() {
         let hint = format!(
-            "run `git fetch origin` or set {} (merge-base produced no output)",
-            UPSTREAM_REF_ENV
+            "run `git fetch origin` or set {UPSTREAM_REF_ENV} (merge-base produced no output)"
         );
         return Err(ScopeError::NoUpstreamBaseline { upstream_ref, hint });
     }
@@ -117,7 +115,7 @@ pub fn resolve_upstream_baseline(repo_path: &str) -> Result<(String, String), Sc
 /// `git log` defaults; callers that need chronological order should reverse
 /// the vec.
 pub fn list_unpushed_commits(repo_path: &str, baseline: &str) -> Result<Vec<String>, ScopeError> {
-    let range = format!("{}..HEAD", baseline);
+    let range = format!("{baseline}..HEAD");
     let stdout = run_git(repo_path, &["rev-list", &range])?;
     Ok(stdout
         .lines()
@@ -140,6 +138,10 @@ pub fn commit_message(repo_path: &str, sha: &str) -> Result<String, ScopeError> 
 /// something that isn't a UUID (older Gurgeh versions used non-UUID ids),
 /// it is silently skipped; the storage query will treat such prompts as
 /// "still uncommitted," which is the safer failure mode.
+#[allow(
+    clippy::excessive_nesting,
+    reason = "sequential guard chain over session events"
+)]
 pub fn collect_promoted_prompt_ids(
     repo_path: &str,
     baseline: &str,
@@ -205,6 +207,10 @@ pub fn repo_root(repo_path: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    reason = "test fixtures with known shapes — positional/counter assertion idiom (same shape as the tests/*.rs per-file allows, report §4.1 item 4)"
+)]
 mod tests {
     use super::*;
     use std::path::Path;
@@ -221,7 +227,7 @@ mod tests {
             .current_dir(repo)
             .status()
             .expect("git should run");
-        assert!(status.success(), "git {:?} failed in {:?}", args, repo);
+        assert!(status.success(), "git {args:?} failed in {repo:?}");
     }
 
     fn init_repo() -> TempDir {

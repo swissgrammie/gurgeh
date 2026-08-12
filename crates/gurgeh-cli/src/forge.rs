@@ -1,4 +1,4 @@
-//! Unified API surface over the GitLab and GitHub clients.
+//! Unified API surface over the `GitLab` and `GitHub` clients.
 //!
 //! `mr_update.rs` calls into `Forge` rather than the specific clients so
 //! the orchestration logic is identical regardless of which forge a given
@@ -10,7 +10,7 @@ use crate::gitlab::{GitlabClient, GitlabError};
 
 /// One open merge request / pull request, slimmed for the mr-update flow.
 ///
-/// `id` is `iid` for GitLab and `number` for GitHub — both happen to be u64
+/// `id` is `iid` for `GitLab` and `number` for `GitHub` — both happen to be u64
 /// and the API endpoints accept either under those names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForgeMergeRequest {
@@ -18,7 +18,7 @@ pub struct ForgeMergeRequest {
     pub web_url: String,
 }
 
-/// One MR/PR description body + (optional) ETag for concurrent-edit detection.
+/// One MR/PR description body + (optional) `ETag` for concurrent-edit detection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForgeDescription {
     pub body: String,
@@ -74,7 +74,7 @@ impl From<GithubError> for ForgeError {
 /// The forge backend in play for a `gurgeh mr-update` invocation.
 ///
 /// Built from environment variables matching the backend selected via
-/// `gurgeh_cli::remote::resolve_backend_for`. mr_update.rs doesn't care
+/// `gurgeh_cli::remote::resolve_backend_for`. `mr_update.rs` doesn't care
 /// which variant it gets — it calls the unified methods below.
 #[derive(Debug)]
 pub enum Forge {
@@ -83,18 +83,18 @@ pub enum Forge {
 }
 
 impl Forge {
-    /// Construct a GitLab forge from env vars.
+    /// Construct a `GitLab` forge from env vars.
     pub fn gitlab_from_env() -> Result<Self, ForgeError> {
         Ok(Forge::GitLab(GitlabClient::from_env()?))
     }
 
-    /// Construct a GitHub forge from env vars.
+    /// Construct a `GitHub` forge from env vars.
     pub fn github_from_env() -> Result<Self, ForgeError> {
         Ok(Forge::GitHub(GithubClient::from_env()?))
     }
 
     /// Which backend this forge speaks. Used by the CLI to format
-    /// output ("PR #N" for GitHub, "MR !N" for GitLab) and to tag
+    /// output ("PR #N" for `GitHub`, "MR !N" for `GitLab`) and to tag
     /// queue entries with the right backend.
     pub fn kind(&self) -> crate::remote::RemoteBackend {
         match self {
@@ -126,7 +126,7 @@ impl Forge {
         }
     }
 
-    /// Fetch a description (body + ETag).
+    /// Fetch a description (body + `ETag`).
     pub async fn fetch_description(&self, id: u64) -> Result<ForgeDescription, ForgeError> {
         match self {
             Forge::GitLab(c) => {
@@ -202,7 +202,7 @@ mod tests {
         .into();
         match f {
             ForgeError::ETagMismatch { latest_body } => assert_eq!(latest_body, "from-gitlab"),
-            other => panic!("expected ETagMismatch, got {:?}", other),
+            other => panic!("expected ETagMismatch, got {other:?}"),
         }
     }
 
@@ -214,7 +214,7 @@ mod tests {
         .into();
         match f {
             ForgeError::ETagMismatch { latest_body } => assert_eq!(latest_body, "from-github"),
-            other => panic!("expected ETagMismatch, got {:?}", other),
+            other => panic!("expected ETagMismatch, got {other:?}"),
         }
     }
 
@@ -232,7 +232,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let client = GitlabClient::new(server.uri(), "t".to_string(), 42).unwrap();
+        let client = GitlabClient::new(&server.uri(), "t".to_string(), 42).unwrap();
         let forge = Forge::GitLab(client);
 
         let mr = forge.locate_mr_by_branch("feat/x").await.unwrap().unwrap();
@@ -253,12 +253,11 @@ mod tests {
             .await;
 
         let client = GithubClient::new(
-            server.uri(),
+            &server.uri(),
             "t".to_string(),
             "h".to_string(),
             "c".to_string(),
-        )
-        .unwrap();
+        );
         let forge = Forge::GitHub(client);
 
         let mr = forge.locate_mr_by_branch("feat/x").await.unwrap().unwrap();
@@ -285,12 +284,11 @@ mod tests {
             .await;
 
         let client = GithubClient::new(
-            server.uri(),
+            &server.uri(),
             "t".to_string(),
             "h".to_string(),
             "c".to_string(),
-        )
-        .unwrap();
+        );
         let forge = Forge::GitHub(client);
 
         let desc = forge.fetch_description(7).await.unwrap();
