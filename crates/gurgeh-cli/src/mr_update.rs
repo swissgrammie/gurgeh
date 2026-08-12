@@ -280,9 +280,11 @@ pub fn format_pending_queue(entries: &[gurgeh_storage::PendingMrUpdate]) -> Stri
             ));
         }
         if let Some(ref err) = e.last_error {
-            // Truncate long errors to keep the table readable.
+            // Truncate long errors to keep the table readable. Byte-slicing at
+            // 117 panics on multibyte UTF-8 (audit §3.2 R3, forge error
+            // strings); floor_char_boundary keeps the cut safe.
             let truncated = if err.len() > 120 {
-                format!("{}...", &err[..117])
+                format!("{}...", &err[..err.floor_char_boundary(117)])
             } else {
                 err.clone()
             };
@@ -898,6 +900,48 @@ mod tests {
         // Truncated to 120 chars + "..." (so 123 max in the error line).
         let error_line = s.lines().find(|l| l.contains("last error:")).unwrap();
         assert!(error_line.contains("..."));
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // Byte-slice panic fix (audit §3.2 R3)
+    // ─────────────────────────────────────────────────────────────
+
+    #[test]
+    fn format_pending_queue_truncates_multibyte_error_without_panicking() {
+        // The audit's suggested repro for the 117-byte cut: 101 Cyrillic
+        // "Ж" (2 bytes each = 202 bytes) — byte 117 is mid-char.
+        // `&err[..117]` panicked; floor_char_boundary must not.
+        let long_err = "Ж".repeat(101);
+        let e = gurgeh_storage::PendingMrUpdate {
+            id: 1,
+            repo_root: "/x".to_string(),
+            branch: "feat/y".to_string(),
+            forge_backend: "github".to_string(),
+            description: "body".to_string(),
+            created_at: "2026-05-11T10:00:00Z".to_string(),
+            last_attempt_at: None,
+            attempts: 1,
+            last_error: Some(long_err.clone()),
+            status: "pending".to_string(),
+        };
+
+        let s = format_pending_queue(&[e]);
+
+        // No panic above; verify sensible truncation of the error line.
+        let error_line = s.lines().find(|l| l.contains("last error:")).unwrap();
+        assert!(error_line.contains("..."), "got: {error_line:?}");
+        let body = error_line
+            .trim_start_matches("    last error:  ")
+            .trim_end_matches("...");
+        assert!(body.len() <= 117, "body {} bytes", body.len());
+        assert!(
+            long_err.starts_with(body),
+            "body must be a prefix of the original error"
+        );
+        assert!(
+            long_err.is_char_boundary(body.len()),
+            "cut must land on a char boundary of the original error"
+        );
     }
 
     // ─── Polish 6: retry_pending ──────────────────────────────

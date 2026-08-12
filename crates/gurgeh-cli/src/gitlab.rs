@@ -307,7 +307,10 @@ fn truncate(s: &str, max: usize) -> String {
     if s.len() <= max {
         s.to_string()
     } else {
-        format!("{}...", &s[..max])
+        // Cut at the nearest char boundary at or below `max`: byte-slicing
+        // at `max` panics on multibyte UTF-8 — 67 CJK chars is 201 bytes
+        // with byte 200 mid-char (audit §3.2 R2, GitLab API error bodies).
+        format!("{}...", &s[..s.floor_char_boundary(max)])
     }
 }
 
@@ -882,5 +885,38 @@ mod tests {
             }
             other => panic!("expected Network, got {:?}", other),
         }
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // truncate — byte-slice panic fix (audit §3.2 R2)
+    // ─────────────────────────────────────────────────────────────
+
+    #[test]
+    fn truncate_survives_multibyte_utf8_at_the_cut_point() {
+        // The audit's confirmed repro: 67 CJK chars (3 bytes each = 201
+        // bytes) truncated at max=200 — byte 200 is mid-char. `&s[..200]`
+        // panicked while FORMATTING the forge error; floor_char_boundary
+        // must not.
+        let s = "日".repeat(67);
+        assert_eq!(s.len(), 201, "repro precondition");
+
+        let out = truncate(&s, 200);
+
+        // No panic above; verify sensible truncation: "..." appended to a
+        // char-boundary prefix of the original, never exceeding 200 bytes.
+        assert!(out.ends_with("..."), "got: {out:?}");
+        let body = &out[..out.len() - 3];
+        assert!(body.len() <= 200, "body {} bytes", body.len());
+        assert!(s.starts_with(body), "body must be a prefix of the original");
+        assert!(
+            s.is_char_boundary(body.len()),
+            "cut must land on a char boundary of the original string"
+        );
+    }
+
+    #[test]
+    fn truncate_short_input_is_unchanged() {
+        let s = "short";
+        assert_eq!(truncate(s, 200), s);
     }
 }

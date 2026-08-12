@@ -168,6 +168,13 @@ pub struct Session {
     pub started_at: DateTime<Utc>,
     pub ended_at: DateTime<Utc>,
     pub duration_seconds: u64,
+    /// At least one record's timestamp was unparseable and fell back to
+    /// ingest-time `Utc::now()` (jsonl.rs parse). Session windows built from
+    /// fabricated times are meaningless — `merge_jj_into_sessions` skips
+    /// such sessions to avoid bogus VCS-baseline unexplained-changes flags
+    /// (audit §5.3 / itw18-h5).
+    #[serde(default)]
+    pub timestamps_fell_back: bool,
 
     pub conversation: Vec<ConversationMessage>,
     pub files_read: Vec<FileAccess>,
@@ -231,6 +238,7 @@ impl Session {
             started_at: now,
             ended_at: now,
             duration_seconds: 0,
+            timestamps_fell_back: false,
             conversation: vec![],
             files_read: vec![],
             files_changed: vec![],

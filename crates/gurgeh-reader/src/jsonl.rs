@@ -31,6 +31,10 @@ struct RawRecord {
     subtype: Option<String>,
     session_id: String,
     timestamp: DateTime<Utc>,
+    /// The timestamp was unparseable and fell back to ingest-time
+    /// `Utc::now()` (audit §5.3 / itw18-h5). Any such record poisons the
+    /// session's time window — jj attribution must be skipped.
+    timestamp_fell_back: bool,
     uuid: String,
     #[allow(dead_code)]
     parent_uuid: Option<String>,
@@ -110,7 +114,12 @@ fn parse_raw_record(line: &str, line_num: usize) -> Result<RawRecord> {
     // Skip record types that don't carry conversation data or timestamps
     if matches!(
         record_type.as_str(),
-        "progress" | "file-history-snapshot" | "last-prompt"
+        "progress"
+            | "file-history-snapshot"
+            | "last-prompt"
+            | "mode"
+            | "ai-title"
+            | "permission-mode"
     ) {
         return Err(ReaderError::MissingField {
             line: line_num,
@@ -124,11 +133,19 @@ fn parse_raw_record(line: &str, line_num: usize) -> Result<RawRecord> {
         .unwrap_or("")
         .to_string();
 
-    let timestamp = v
+    // Timestamp-fallback guard (audit §5.3): a missing/unparseable
+    // timestamp falls back to `Utc::now()` so the record is still usable —
+    // but the fabricated time must be remembered, because a session window
+    // built from it would make `merge_jj_into_sessions` attribute unrelated
+    // jj commits (bogus VCS-baseline unexplained-changes flags).
+    let (timestamp, timestamp_fell_back) = match v
         .get("timestamp")
         .and_then(|t| t.as_str())
         .and_then(|t| t.parse::<DateTime<Utc>>().ok())
-        .unwrap_or_else(Utc::now);
+    {
+        Some(ts) => (ts, false),
+        None => (Utc::now(), true),
+    };
 
     let uuid = v
         .get("uuid")
@@ -177,6 +194,7 @@ fn parse_raw_record(line: &str, line_num: usize) -> Result<RawRecord> {
         subtype,
         session_id,
         timestamp,
+        timestamp_fell_back,
         uuid,
         parent_uuid,
         logical_parent_uuid,
@@ -255,6 +273,13 @@ fn assemble_session(
     let duration = session.ended_at.signed_duration_since(session.started_at);
     session.duration_seconds = duration.num_seconds().unsigned_abs();
 
+    // Timestamp-fallback guard (audit §5.3 / itw18-h5): any record whose
+    // timestamp fell back to ingest-time `Utc::now()` makes the session's
+    // time range fabricated — `merge_jj_into_sessions` skips such sessions
+    // so the VCS-baseline unexplained-changes lane is never built on
+    // garbage windows.
+    session.timestamps_fell_back = records.iter().any(|r| r.timestamp_fell_back);
+
     // Build conversation messages and extract tool calls
     let mut messages = Vec::new();
     let mut all_tool_calls: Vec<ToolCall> = Vec::new();
@@ -279,34 +304,36 @@ fn assemble_session(
 
     for rec in records {
         match rec.record_type.as_str() {
-            "system" => {
-                if rec.subtype.as_deref() == Some("compact_boundary") {
-                    let trigger = rec
-                        .compact_metadata
-                        .as_ref()
-                        .and_then(|m| m.get("trigger"))
-                        .and_then(|t| t.as_str())
-                        .map(|t| match t {
-                            "manual" => CompactionTrigger::Manual,
-                            _ => CompactionTrigger::Auto,
-                        })
-                        .unwrap_or(CompactionTrigger::Auto);
+            // Collapsed into a match guard (clippy collapsible_match, 1.95):
+            // the remaining arms can't match "system" and the wildcard arm is
+            // a no-op, so a failed guard falls through exactly like the old
+            // inner `if` did.
+            "system" if rec.subtype.as_deref() == Some("compact_boundary") => {
+                let trigger = rec
+                    .compact_metadata
+                    .as_ref()
+                    .and_then(|m| m.get("trigger"))
+                    .and_then(|t| t.as_str())
+                    .map(|t| match t {
+                        "manual" => CompactionTrigger::Manual,
+                        _ => CompactionTrigger::Auto,
+                    })
+                    .unwrap_or(CompactionTrigger::Auto);
 
-                    let pre_tokens = rec
-                        .compact_metadata
-                        .as_ref()
-                        .and_then(|m| m.get("preTokens"))
-                        .and_then(|t| t.as_u64());
+                let pre_tokens = rec
+                    .compact_metadata
+                    .as_ref()
+                    .and_then(|m| m.get("preTokens"))
+                    .and_then(|t| t.as_u64());
 
-                    let last_msg_uuid = rec.logical_parent_uuid.clone().unwrap_or_default();
+                let last_msg_uuid = rec.logical_parent_uuid.clone().unwrap_or_default();
 
-                    compactions.push(CompactionEvent {
-                        timestamp: rec.timestamp,
-                        trigger,
-                        pre_tokens,
-                        last_message_uuid: last_msg_uuid,
-                    });
-                }
+                compactions.push(CompactionEvent {
+                    timestamp: rec.timestamp,
+                    trigger,
+                    pre_tokens,
+                    last_message_uuid: last_msg_uuid,
+                });
             }
             "user" | "assistant" => {
                 let role = if rec.record_type == "user" {
@@ -1499,6 +1526,80 @@ THIS IS NOT JSON
         let session = parse_jsonl_reader(cursor, "/test").unwrap();
         assert_eq!(session.outcome, SessionOutcome::Unknown);
         assert!(session.conversation.is_empty());
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // Timestamp-fallback guard (audit §5.3 / itw18-h5)
+    // ─────────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_unparseable_timestamp_sets_fallback_guard_flag() {
+        // itw18-h5: a transcript (the jdk17 case) parsed with no usable
+        // timestamps; started_at/ended_at fell back to ingest-time now() — a
+        // ~2ms window + 60s grace that matched gurgeh's own ingest probe
+        // amending `@`, a bogus VCS attribution. The session must carry the
+        // fallback fact so merge_jj_into_sessions skips jj window extraction.
+        let input = r#"{"type":"user","sessionId":"t1","timestamp":"NOT-A-DATE","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"hi"}}
+{"type":"assistant","sessionId":"t1","timestamp":"2026-03-15T10:00:05.000Z","uuid":"a1","parentUuid":"u1","message":{"role":"assistant","content":"hello"}}"#;
+        let cursor = Cursor::new(input.as_bytes());
+        let session = parse_jsonl_reader(cursor, "/test").unwrap();
+        assert!(
+            session.timestamps_fell_back,
+            "any unparseable record timestamp must set the guard flag"
+        );
+    }
+
+    #[test]
+    fn test_missing_timestamp_field_sets_fallback_guard_flag() {
+        // Same guard when the field is absent entirely (not just unparseable).
+        let input = r#"{"type":"user","sessionId":"t1","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"hi"}}"#;
+        let cursor = Cursor::new(input.as_bytes());
+        let session = parse_jsonl_reader(cursor, "/test").unwrap();
+        assert!(session.timestamps_fell_back);
+    }
+
+    #[test]
+    fn test_parseable_timestamps_do_not_set_fallback_guard_flag() {
+        let input = r#"{"type":"user","sessionId":"t1","timestamp":"2026-03-15T10:00:00.000Z","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"hi"}}
+{"type":"assistant","sessionId":"t1","timestamp":"2026-03-15T10:00:05.000Z","uuid":"a1","parentUuid":"u1","message":{"role":"assistant","content":"hello"}}"#;
+        let cursor = Cursor::new(input.as_bytes());
+        let session = parse_jsonl_reader(cursor, "/test").unwrap();
+        assert!(
+            !session.timestamps_fell_back,
+            "fully parseable timestamps must leave the guard flag clear"
+        );
+        assert!(session.started_at < session.ended_at);
+    }
+
+    #[test]
+    fn test_timestampless_metadata_records_do_not_set_fallback_guard_flag() {
+        // Claude Code emits `mode`, `ai-title` and `permission-mode` records
+        // with no `timestamp` field at all — routinely as the FIRST line of a
+        // transcript. They carry no conversation data, so they are skipped at
+        // parse time; treating them as fallbacks would switch off jj
+        // attribution (and the VCS-baseline tier) for ordinary sessions.
+        let input = r#"{"type":"mode","mode":"normal","sessionId":"t1"}
+{"type":"permission-mode","mode":"acceptEdits","sessionId":"t1"}
+{"type":"user","sessionId":"t1","timestamp":"2026-03-15T10:00:00.000Z","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"hi"}}
+{"type":"ai-title","title":"Some title","sessionId":"t1"}
+{"type":"assistant","sessionId":"t1","timestamp":"2026-03-15T10:00:05.000Z","uuid":"a1","parentUuid":"u1","message":{"role":"assistant","content":"hello"}}"#;
+        let cursor = Cursor::new(input.as_bytes());
+        let session = parse_jsonl_reader(cursor, "/test").unwrap();
+
+        assert!(
+            !session.timestamps_fell_back,
+            "timestamp-less metadata records must not trip the fallback guard"
+        );
+        assert_eq!(session.conversation.len(), 2);
+        assert_eq!(
+            session.started_at,
+            "2026-03-15T10:00:00.000Z".parse::<DateTime<Utc>>().unwrap(),
+            "started_at must come from the first real record, not now()"
+        );
+        assert_eq!(
+            session.ended_at,
+            "2026-03-15T10:00:05.000Z".parse::<DateTime<Utc>>().unwrap()
+        );
     }
 
     #[test]

@@ -748,6 +748,10 @@ async fn get_prompt_sessions(
                 "files_changed_count": s.files_changed.len(),
                 "outcome": format!("{:?}", s.outcome).to_lowercase(),
                 "review_status": format!("{:?}", s.review.status).to_lowercase(),
+                // The dashboard labels the degraded tier from this: no jj
+                // snapshots were attributed because the transcript's
+                // timestamps were unreadable (audit §5.3 / itw18-h5).
+                "timestamps_fell_back": s.timestamps_fell_back,
             })
         })
         .collect();
@@ -1129,6 +1133,46 @@ mod tests {
         assert!(value.get("scope").is_some());
         assert!(value.get("prompts").is_some());
         assert!(value.get("proposed_mr_description").is_some());
+    }
+
+    /// The timestamp-fallback guard costs a session its jj snapshots, so the
+    /// dashboard needs to be able to say so. Both session-carrying endpoints
+    /// must report the fact rather than just showing an empty snapshot list.
+    #[tokio::test]
+    async fn session_endpoints_report_the_timestamp_fallback_guard() {
+        let state = make_test_state(None);
+
+        let mut session = gurgeh_schema::Session::new("src-1".to_string(), "/proj".to_string());
+        session.timestamps_fell_back = true;
+        let mut prompt = gurgeh_schema::Prompt::new("do a thing".to_string(), "/proj".to_string());
+        prompt.session_ids = vec![session.id];
+        session.prompt_id = Some(prompt.id);
+        let (session_id, prompt_id) = (session.id, prompt.id);
+        state
+            .with_store(|s| {
+                s.save_session(&session)?;
+                s.save_prompt(&prompt)
+            })
+            .expect("seed store");
+
+        let Json(one) = get_session(State(state.clone()), Path(session_id.to_string()))
+            .await
+            .expect("session must be found");
+        assert_eq!(
+            one.get("timestamps_fell_back"),
+            Some(&serde_json::Value::Bool(true)),
+            "GET /api/sessions/{{id}} must carry the guard flag"
+        );
+
+        let Json(listed) = get_prompt_sessions(State(state), Path(prompt_id.to_string()))
+            .await
+            .expect("prompt sessions must be found");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            listed[0].get("timestamps_fell_back"),
+            Some(&serde_json::Value::Bool(true)),
+            "GET /api/prompts/{{id}}/sessions must carry the guard flag"
+        );
     }
 
     // ── Local auth: per-launch token + Origin check (CG4) ──

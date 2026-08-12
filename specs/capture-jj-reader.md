@@ -60,7 +60,8 @@ This is the "what actually changed from beginning to end" view, collapsing all i
 
 1. jj-derived changes are authoritative for what actually changed.
 2. JSONL-detected changes NOT in jj → likely reverted. Flag.
-3. jj-detected changes NOT in JSONL conversation → check against spec files too (see /specs/capture-jsonl-reader.md §Unexplained changes). If still not explained → unexplained.
+3. jj-detected changes NOT in JSONL conversation → unexplained under the shipped gate-#3 definition (VCS tier): jj-diff files minus transcript-visible changes minus prose mentions. The historical spec-file check is superseded — implemented and unit-tested but with no production caller (see /specs/ai-unexplained-changes.md).
+4. **Timestamp-fallback guard:** sessions whose record timestamps fell back to ingest time (`Session::timestamps_fell_back`, set by the jsonl parser) are skipped by `merge_jj_into_sessions` — no jj_changes, no repo_roots, never the VCS tier — because fabricated windows would attribute unrelated commits (audit §5.3 / itw18-h5). The skip is named in the ingest summary and the serve-time auto-ingest, and the flag is carried on the session API.
 
 ## JjChange — Updated Struct
 
@@ -75,6 +76,9 @@ pub struct JjChange {
     pub lines_removed: u32,
     /// Which session this commit is attributed to. None if ambiguous.
     pub attributed_session_id: Option<Uuid>,
+    /// Which Task this snapshot belongs to (correlated by timestamp).
+    #[serde(default)]
+    pub task_id: Option<String>,
 }
 ```
 

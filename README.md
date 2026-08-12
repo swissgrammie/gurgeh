@@ -53,7 +53,7 @@ Gurgeh detects Ralph loops (consecutive sessions with the same prompt), Agent Te
 cargo install --path crates/gurgeh-cli
 ```
 
-Requires Rust 1.70+.
+Requires Rust 1.73+ (the CLI uses `str::floor_char_boundary`, stable since 1.73).
 
 > **First time using Gurgeh?** See [docs/STARTUP.md](docs/STARTUP.md) for the full
 > install + configure walkthrough (prerequisites, env vars, GitLab credentials,

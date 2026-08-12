@@ -15,14 +15,14 @@
 See previous version of this spec for full format reference. Key points:
 
 - Files in `~/.claude/projects/{encoded-path}/{session-uuid}.jsonl`
-- Record types: user, assistant (with tool_use/tool_result/text/thinking blocks), system (compact_boundary), progress (skip)
+- Record types: user, assistant (with tool_use/tool_result/text/thinking blocks), system (compact_boundary). Skipped at parse time: `progress`, `file-history-snapshot`, `last-prompt`, `mode`, `ai-title`, `permission-mode` — none carry conversation data, and none carry a `timestamp` field
 - Compaction: `compact_boundary` + synthetic summary with `isCompactSummary: true`
 - Continuation: new file starts with old session's ID, then switches
 
 ## Parsing Pipeline (per JSONL file → Session)
 
 1. Stream line-by-line (BufReader). Skip malformed lines with warning.
-2. Filter: process user/assistant/system. Skip progress.
+2. Filter: process user/assistant/system. Skip the timestamp-less metadata types listed above.
 3. Detect continuation (session ID mismatch).
 4. Build conversation: order by parentUuid chain, fallback to timestamp.
 5. Extract tool calls: pair tool_use ↔ tool_result by id.
@@ -32,11 +32,26 @@ See previous version of this spec for full format reference. Key points:
 9. Detect Ralph iterations (PROMPT.md content in first user message, or claude -p pattern).
 10. Detect Agent Team membership (team coordination tool calls in lead transcripts).
 11. **Derive SessionOutcome:** Find last Bash command matching test/build patterns. Check exit code. See /specs/session-schema.md §Session Outcome Detection.
-12. **Unexplained changes — enhanced keyword matching:**
-    - Check if filename or parent directory appears in conversation message text.
-    - **Also check IMPLEMENTATION_PLAN.md references.** If the session is a Ralph iteration, load the task description from the first user message (which is PROMPT.md). Parse any spec file references (e.g. "/specs/capture-jsonl-reader.md"). Load those spec files and check for filename mentions. This catches files that are "explained" by the spec even if not mentioned in the conversation.
-    - **Also check the referenced spec.** If the task says "Read spec: /specs/session-storage.md", load that spec and check for filenames.
-    - Set `discussed_in_conversation` accordingly.
+12. **Unexplained changes — shipped gate-#3 definition (VCS baseline + transcript degraded tier):**
+    - `mark_discussed_files` sets `discussed_in_conversation` per file: mentioned
+      in conversation prose, or the explicit target of a NON-mutating tool call
+      (Read/Grep/...). A mutating call (Edit/Write/Bash) never explains the very
+      file it changed. Path-token-boundary + mutual path-suffix matching; stem
+      mentions with strict boundaries (see /specs/ai-unexplained-changes.md).
+    - `unexplained_files_for` (module `unexplained`) switches on jj-snapshot
+      presence: with snapshots, the **VCS tier** flags jj-diff files minus
+      transcript-visible minus prose-mentioned; without, the **transcript tier**
+      flags `files_changed` entries with `discussed == Some(false)`, repo-scoped.
+    - **Timestamp-fallback guard:** sessions whose record timestamps fell back to
+      ingest-time `Utc::now()` (`Session::timestamps_fell_back`) are skipped by
+      `merge_jj_into_sessions` — fabricated windows never produce VCS flags.
+      Only records that reach assembly count: the timestamp-less metadata
+      types are skipped at parse time, so an ordinary transcript keeps its
+      jj attribution.
+    - **Superseded (test-only):** the historical spec-file awareness
+      (`check_specs_for_files` / `extract_spec_references`) is implemented and
+      unit-tested but has no production caller; the approved gate-#3 definition
+      replaces it. See the supersession note in /specs/ai-unexplained-changes.md.
 13. Read sessions-index.json for slug, branch metadata.
 14. Assemble Session.
 
@@ -117,8 +132,8 @@ Build `AggregateFileChange` list:
 7. Agent Team: lead + 3 teammates grouped into one Run.
 8. SessionOutcome: correctly derived from last test command exit code.
 9. Cross-session file tracking: file in sessions 3, 7, 12 → touch_count=3.
-10. Unexplained changes: file mentioned in the referenced spec but not in conversation → discussed_in_conversation=true (not flagged).
-11. Unexplained changes: file not in conversation, not in spec → discussed_in_conversation=false (flagged).
+10. Unexplained changes: file mentioned in the referenced spec but not in conversation → discussed_in_conversation=true (not flagged). **Superseded** — spec-file awareness is test-only; the shipped gate-#3 VCS-baseline definition replaces it (see /specs/ai-unexplained-changes.md). The test for this criterion remains green against `check_specs_for_files` but no production caller exists.
+11. Unexplained changes: file not in conversation, not in spec → discussed_in_conversation=false (flagged). **Superseded** — same note as 10. In the shipped definition, a jj-diff file with no transcript trace and no prose mention is the VCS-tier flag.
 
 ## Test Scenarios
 
@@ -126,5 +141,5 @@ Build `AggregateFileChange` list:
 10. **Ralph run grouping.** 40 JSONL files with Ralph iterations, consecutive timestamps. Verify one Run with 40 sessions.
 11. **Ralph run splitting.** 40 files, but a 3-hour gap after file 20. Verify two Runs (20 + 20).
 12. **SessionOutcome.** Session ending with `cargo test` exit 0 → Success. Exit 1 → TestFailure. No test → Incomplete.
-13. **Spec-aware unexplained detection.** Session references /specs/session-storage.md which mentions "rusqlite". Agent creates a file containing "rusqlite" in the name. Verify not flagged as unexplained.
+13. **Spec-aware unexplained detection.** Session references /specs/session-storage.md which mentions "rusqlite". Agent creates a file containing "rusqlite" in the name. Verify not flagged as unexplained. — *kept as a unit test for `check_specs_for_files`; this layer is superseded in production (see ai-unexplained-changes.md).*
 14. **Cross-session overlap.** 3 sessions all modify src/lib.rs. Verify AggregateFileChange.touch_count=3.

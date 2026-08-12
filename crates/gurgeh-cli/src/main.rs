@@ -504,6 +504,15 @@ struct IngestPass {
     runs: u32,
     prompts: u32,
     unexplained: u32,
+    /// SQ4: sessions skipped because the project's pinned redaction policy
+    /// differs from this binary's (silent skip is the bug this fixes —
+    /// audit §4.2 item 2). Never 0-and-silent: the summary prints it.
+    policy_boundary_skipped: usize,
+    /// Sessions whose jj attribution was skipped because their transcript
+    /// timestamps were unreadable (audit §5.3 / itw18-h5). Printed for the
+    /// same reason as `policy_boundary_skipped`: a feature that quietly
+    /// stops working is the bug.
+    jj_attribution_skipped: usize,
     /// False when no Claude Code project dir exists for the selected scope
     /// (fresh machine / never used Claude Code here).
     projects_found: bool,
@@ -543,6 +552,8 @@ fn ingest_projects(
         pass.runs += result.runs;
         pass.prompts += result.prompts;
         pass.unexplained += result.unexplained;
+        pass.policy_boundary_skipped += result.policy_boundary_skipped;
+        pass.jj_attribution_skipped += result.jj_attribution_skipped;
 
         if result.sessions > 0 {
             jj_statuses.push(result.jj_status);
@@ -573,6 +584,35 @@ fn ingest_projects(
     }
 
     pass
+}
+
+/// One-line SQ4 notice for a policy-boundary skip: per-project event
+/// emission freezes until an explicit `--policy-bump` (SQ4). The freeze
+/// used to be completely silent — the ingest summary showed sessions/runs/
+/// prompts only, so the next redaction-policy bump would have frozen every
+/// project's event log with no user-visible sign (audit §4.2 item 2).
+fn policy_boundary_notice(skipped: usize) -> Option<String> {
+    (skipped > 0).then(|| {
+        format!(
+            "{skipped} session(s) skipped: the redaction policy changed since their events \
+             were logged. Run `gurgeh ingest --policy-bump` to re-derive them under the new policy."
+        )
+    })
+}
+
+/// One-line notice for the timestamp-fallback guard: a session whose
+/// transcript timestamps could not be parsed gets a fabricated time window,
+/// so `merge_jj_into_sessions` skips it rather than attribute unrelated jj
+/// commits to it (audit §5.3 / itw18-h5). The cost is real — no per-turn jj
+/// snapshots, and unexplained changes fall back to the transcript tier — so
+/// it is named here instead of degrading silently.
+fn jj_attribution_notice(skipped: usize) -> Option<String> {
+    (skipped > 0).then(|| {
+        format!(
+            "{skipped} session(s) skipped jj attribution: their transcript timestamps were \
+             unreadable, so their jj snapshots and VCS-baseline unexplained changes are unavailable."
+        )
+    })
 }
 
 /// One ingest pass over the selected scope. Shared by `gurgeh ingest`, the
@@ -720,6 +760,17 @@ fn cmd_ingest(
             String::new()
         }
     );
+
+    // SQ4 (audit §4.2 item 2): the policy-boundary freeze used to be silent
+    // — nothing told the user that event emission stopped until an explicit
+    // `--policy-bump`. Name the skip and the remedy.
+    if let Some(notice) = policy_boundary_notice(pass.policy_boundary_skipped) {
+        eprintln!("{notice}");
+    }
+
+    if let Some(notice) = jj_attribution_notice(pass.jj_attribution_skipped) {
+        eprintln!("{notice}");
+    }
 
     if !pass.failures.is_empty() {
         for (project, err) in &pass.failures {
@@ -1298,6 +1349,15 @@ fn cmd_serve(port: u16, all: bool, no_open: bool) -> Result<(), Box<dyn std::err
                     project, err
                 );
             }
+            // SQ4 (audit §4.2 item 2): the policy-boundary freeze must be
+            // visible on the serve-time auto-ingest too — a silent event-log
+            // freeze is exactly the bug this fixes.
+            if let Some(notice) = policy_boundary_notice(pass.policy_boundary_skipped) {
+                eprintln!("{notice}");
+            }
+            if let Some(notice) = jj_attribution_notice(pass.jj_attribution_skipped) {
+                eprintln!("{notice}");
+            }
         }
         Err(e) => eprintln!("note: initial ingest failed ({e}); serving existing data"),
     }
@@ -1740,5 +1800,46 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         drop(listener);
         assert!(probe_port(port, "serve").is_ok());
+    }
+
+    // ── SQ4 policy-boundary notice (audit §4.2 item 2) ───────────────
+
+    #[test]
+    fn policy_boundary_notice_is_silent_when_nothing_was_skipped() {
+        assert_eq!(policy_boundary_notice(0), None);
+    }
+
+    #[test]
+    fn policy_boundary_notice_names_the_count_and_the_remedy() {
+        let notice = policy_boundary_notice(3).expect("skip > 0 must produce a notice");
+        assert!(notice.contains("3 session(s) skipped"), "got: {notice}");
+        assert!(
+            notice.contains("gurgeh ingest --policy-bump"),
+            "must offer the remedy: {notice}"
+        );
+    }
+
+    // ── Timestamp-fallback guard notice (audit §5.3 / itw18-h5) ──────
+
+    #[test]
+    fn jj_attribution_notice_is_silent_when_nothing_was_skipped() {
+        assert_eq!(jj_attribution_notice(0), None);
+    }
+
+    #[test]
+    fn jj_attribution_notice_names_the_count_and_what_was_lost() {
+        let notice = jj_attribution_notice(2).expect("skip > 0 must produce a notice");
+        assert!(
+            notice.contains("2 session(s) skipped jj attribution"),
+            "got: {notice}"
+        );
+        assert!(
+            notice.contains("timestamps were unreadable"),
+            "must name the cause: {notice}"
+        );
+        assert!(
+            notice.contains("unexplained changes"),
+            "must name what the user loses: {notice}"
+        );
     }
 }

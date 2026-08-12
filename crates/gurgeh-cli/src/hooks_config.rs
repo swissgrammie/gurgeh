@@ -382,7 +382,83 @@ fn save_settings(path: &Path, settings: &Value) -> Result<(), ConfigError> {
             reason: format!("could not serialize: {e}"),
         })?;
     pretty.push('\n');
-    std::fs::write(path, pretty)?;
+    // Atomic write (repo convention, specs/session-storage.md): write .tmp in
+    // the same directory then rename, so a crash mid-write can never leave
+    // `.claude/settings.json` truncated/corrupt (audit §4.2 item 5). A
+    // symlinked settings path is resolved first so the rename lands on the
+    // real file and the symlink itself is not replaced.
+    let target = match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+        }
+        _ => path.to_path_buf(),
+    };
+    let tmp = target.with_extension("json.tmp");
+    // `.claude/settings.json` may be deliberately restricted (`chmod 600` is
+    // reasonable — settings can carry an `env` block with secrets). The tmp
+    // sibling is created with the target's mode BEFORE any content reaches
+    // it, so the secrets it holds are never readable more widely than the
+    // file they are replacing — not even for an instant, and not if the
+    // process dies before the rename.
+    if let Err(e) = write_tmp_matching_target_mode(&tmp, &target, pretty.as_bytes()) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    if let Err(e) = std::fs::rename(&tmp, &target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+/// Write `content` to `tmp`, created up front with `target`'s permissions
+/// when `target` already exists (default creation otherwise).
+#[cfg(unix)]
+fn write_tmp_matching_target_mode(
+    tmp: &Path,
+    target: &Path,
+    content: &[u8],
+) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let target_mode = std::fs::metadata(target)
+        .ok()
+        .map(|m| m.permissions().mode());
+
+    // A stale tmp left by an earlier crash keeps its own (possibly wider)
+    // mode, because open(2) only applies `mode` when it creates the file.
+    let _ = std::fs::remove_file(tmp);
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    if let Some(mode) = target_mode {
+        opts.mode(mode);
+    }
+    let mut file = opts.open(tmp)?;
+    file.write_all(content)?;
+    file.sync_all()?;
+    drop(file);
+
+    // open(2)'s mode is masked by umask, which can only narrow it; restore
+    // the target's exact bits now that nothing can widen the file's contents.
+    if let Some(mode) = target_mode {
+        std::fs::set_permissions(tmp, std::fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn write_tmp_matching_target_mode(
+    tmp: &Path,
+    target: &Path,
+    content: &[u8],
+) -> std::io::Result<()> {
+    let target_perms = std::fs::metadata(target).ok().map(|m| m.permissions());
+    std::fs::write(tmp, content)?;
+    if let Some(perms) = target_perms {
+        std::fs::set_permissions(tmp, perms)?;
+    }
     Ok(())
 }
 
@@ -729,6 +805,136 @@ mod tests {
         let empty = TempDir::new().unwrap();
         let report = uninstall(empty.path(), Scope::Project).unwrap();
         assert_eq!(report.removed, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_install_preserves_restricted_settings_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TempDir::new().unwrap();
+        std::fs::create_dir(tmp.path().join(".claude")).unwrap();
+        let path = tmp.path().join(".claude/settings.json");
+        std::fs::write(&path, FIXTURE).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        install(tmp.path(), Scope::Project, false).unwrap();
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "install must not widen settings.json mode");
+
+        uninstall(tmp.path(), Scope::Project).unwrap();
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "uninstall must not widen settings.json mode");
+        assert!(
+            !tmp.path().join(".claude/settings.json.tmp").exists(),
+            "no stray tmp file left behind"
+        );
+    }
+
+    /// A dotfiles-managed settings.json (`settings.json` → real file) must
+    /// keep receiving writes through the symlink: the symlink survives, the
+    /// resolved target holds the new content, and its mode is preserved.
+    #[cfg(unix)]
+    #[test]
+    fn file_install_writes_through_symlinked_settings() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let tmp = TempDir::new().unwrap();
+        let dotfiles = tmp.path().join("dotfiles/claude");
+        std::fs::create_dir_all(&dotfiles).unwrap();
+        let target = dotfiles.join("settings.json");
+        std::fs::write(&target, FIXTURE).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        std::fs::create_dir(tmp.path().join(".claude")).unwrap();
+        let link = tmp.path().join(".claude/settings.json");
+        symlink(&target, &link).unwrap();
+
+        install(tmp.path(), Scope::Project, false).unwrap();
+
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "install must not replace the symlink with a regular file"
+        );
+        let written: Value =
+            serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
+        assert!(
+            gurgeh_hook_status(&written).iter().all(|s| s.installed),
+            "resolved target received the write"
+        );
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "target mode preserved through the symlink write"
+        );
+        assert!(
+            !dotfiles.join("settings.json.tmp").exists(),
+            "no stray tmp next to the resolved target"
+        );
+    }
+
+    /// The tmp sibling holds the full settings content — including any `env`
+    /// block with secrets — so it must carry the target's mode from the
+    /// moment it exists, not only after the content has been written.
+    #[cfg(unix)]
+    #[test]
+    fn file_tmp_settings_never_wider_than_the_file_it_replaces() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp_dir = TempDir::new().unwrap();
+        let target = tmp_dir.path().join("settings.json");
+        std::fs::write(&target, FIXTURE).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let tmp = tmp_dir.path().join("settings.json.tmp");
+
+        write_tmp_matching_target_mode(&tmp, &target, b"{\"env\":{\"KEY\":\"secret\"}}").unwrap();
+
+        let mode = std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "tmp must not be readable more widely");
+        assert_eq!(
+            std::fs::read_to_string(&tmp).unwrap(),
+            "{\"env\":{\"KEY\":\"secret\"}}"
+        );
+    }
+
+    /// A tmp left behind by an earlier crash keeps its own mode, because
+    /// `open(2)` only applies the requested mode when it creates the file.
+    #[cfg(unix)]
+    #[test]
+    fn file_stale_world_readable_tmp_is_not_reused() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp_dir = TempDir::new().unwrap();
+        let target = tmp_dir.path().join("settings.json");
+        std::fs::write(&target, FIXTURE).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let tmp = tmp_dir.path().join("settings.json.tmp");
+        std::fs::write(&tmp, "stale").unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o666)).unwrap();
+
+        write_tmp_matching_target_mode(&tmp, &target, b"fresh").unwrap();
+
+        let mode = std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "a stale broad tmp must not survive as-is");
+        assert_eq!(std::fs::read_to_string(&tmp).unwrap(), "fresh");
+    }
+
+    /// A fresh install has no target to copy a mode from; creation must fall
+    /// back to the process default rather than failing.
+    #[test]
+    fn file_tmp_write_works_when_target_does_not_exist_yet() {
+        let tmp_dir = TempDir::new().unwrap();
+        let target = tmp_dir.path().join("settings.json");
+        let tmp = tmp_dir.path().join("settings.json.tmp");
+
+        write_tmp_matching_target_mode(&tmp, &target, b"{}").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&tmp).unwrap(), "{}");
     }
 
     #[test]

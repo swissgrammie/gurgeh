@@ -275,11 +275,23 @@ pub struct Session {
 
     pub project_path: String,
     pub repo_root: Option<String>,
+    /// All repo roots discovered from this session's changed files (multi-repo
+    /// workspace sessions, ITW-62). Sorted + deduped. Empty = legacy data or
+    /// nothing discovered (fall back to `repo_root`).
+    #[serde(default)]
+    pub repo_roots: Vec<String>,
     pub branch: Option<String>,
 
     pub started_at: DateTime<Utc>,
     pub ended_at: DateTime<Utc>,
     pub duration_seconds: u64,
+    /// At least one record's timestamp was unparseable and fell back to
+    /// ingest-time `Utc::now()` (jsonl.rs parse). Session windows built from
+    /// fabricated times are meaningless — `merge_jj_into_sessions` skips
+    /// such sessions to avoid bogus VCS-baseline unexplained-changes flags
+    /// (audit §5.3 / itw18-h5).
+    #[serde(default)]
+    pub timestamps_fell_back: bool,
 
     pub conversation: Vec<ConversationMessage>,
     pub files_read: Vec<FileAccess>,

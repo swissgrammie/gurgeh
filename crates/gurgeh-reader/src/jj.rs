@@ -473,6 +473,16 @@ pub fn merge_jj_into_sessions(sessions: &mut [Session], repo_path: &str) -> JjSt
     };
 
     for session in sessions.iter_mut() {
+        // Timestamp-fallback guard (audit §5.3 / itw18-h5): when any record's
+        // timestamp was unparseable and fell back to ingest-time `Utc::now()`,
+        // the session's time window is fabricated — matching jj commits
+        // against it would attribute gurgeh's own ingest probe amending `@`
+        // and any concurrent human work (the itw18 jdk17 case). Such sessions
+        // get no jj extraction: no jj_changes, no repo_roots, and therefore
+        // never enter the VCS-baseline unexplained-changes lane.
+        if session.timestamps_fell_back {
+            continue;
+        }
         let files: Vec<String> = session
             .files_changed
             .iter()
@@ -759,6 +769,66 @@ new file mode 100644
         let dir = tempfile::TempDir::new().unwrap();
         let status = merge_jj_into_sessions(&mut [], dir.path().to_str().unwrap());
         assert_ne!(status, JjStatus::Available);
+    }
+
+    #[test]
+    fn merge_jj_skips_sessions_with_fallback_timestamps() {
+        // The itw18-h5 regression the audit calls for (audit §5.3): a
+        // transcript whose timestamps fell back to ingest-time `Utc::now()`
+        // (the jdk17 case) got a ~2ms window + 60s grace that matched
+        // gurgeh's own ingest probe amending `@` — a bogus VCS attribution
+        // and false unexplained-changes flags. Sessions whose timestamps fell
+        // back must never run jj window extraction.
+        if !jj_binary_present() {
+            eprintln!("skipping: jj binary not installed");
+            return;
+        }
+        let dir = tempfile::TempDir::new().unwrap();
+        init_jj_repo_with_commit(dir.path(), "a.txt");
+
+        let root = dir.path().to_str().unwrap();
+        let mut session = workspace_session(root, &[&dir.path().join("a.txt")]);
+        // The parser sets this when any record's timestamp was unparseable
+        // (jsonl.rs); the merge must honor it.
+        session.timestamps_fell_back = true;
+
+        let status = merge_jj_into_sessions(std::slice::from_mut(&mut session), root);
+
+        assert!(
+            status.is_available(),
+            "the jj probe still reports the repo truth"
+        );
+        assert!(
+            session.jj_changes.is_empty(),
+            "fallback-timestamp session must not get jj attribution"
+        );
+        assert!(
+            session.repo_roots.is_empty(),
+            "no repo roots discovered for a fallback-timestamp session"
+        );
+    }
+
+    #[test]
+    fn merge_jj_still_attributed_when_timestamps_are_real() {
+        // Guard sanity: a normal session in the same repo still gets its jj
+        // changes — the guard must not disable the feature wholesale.
+        if !jj_binary_present() {
+            eprintln!("skipping: jj binary not installed");
+            return;
+        }
+        let dir = tempfile::TempDir::new().unwrap();
+        init_jj_repo_with_commit(dir.path(), "a.txt");
+
+        let root = dir.path().to_str().unwrap();
+        let mut session = workspace_session(root, &[&dir.path().join("a.txt")]);
+        session.timestamps_fell_back = false;
+
+        let status = merge_jj_into_sessions(std::slice::from_mut(&mut session), root);
+        assert!(status.is_available());
+        assert!(
+            !session.jj_changes.is_empty(),
+            "real-timestamp sessions keep jj attribution"
+        );
     }
 
     // ── multi-repo workspace sessions (ITW-62) ───────────────────────

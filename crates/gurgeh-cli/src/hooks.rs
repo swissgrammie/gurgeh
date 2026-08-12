@@ -271,10 +271,7 @@ fn truncate_tool_output(payload: &mut Value) {
         for key in ["stdout", "stderr"] {
             let truncated = match tool_output.get_mut(key) {
                 Some(Value::String(s)) if s.len() > MAX_OUTPUT_BYTES => {
-                    let mut end = MAX_OUTPUT_BYTES;
-                    while !s.is_char_boundary(end) {
-                        end -= 1;
-                    }
+                    let end = s.floor_char_boundary(MAX_OUTPUT_BYTES);
                     s.truncate(end);
                     true
                 }

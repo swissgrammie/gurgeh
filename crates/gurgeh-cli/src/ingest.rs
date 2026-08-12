@@ -17,6 +17,17 @@ pub struct IngestResult {
     pub unexplained: u32,
     /// v3 events appended to the append-only logs across all sessions.
     pub events_appended: usize,
+    /// SQ4: sessions whose event re-derivation was skipped because the
+    /// project's pinned redaction policy differs from this binary's. Rerun
+    /// with `--policy-bump` to cross the boundary explicitly. Never silent:
+    /// the ingest summary and serve-time output print this (audit §4.2 item 2).
+    pub policy_boundary_skipped: usize,
+    /// Sessions `merge_jj_into_sessions` skipped because their transcript
+    /// timestamps were unreadable and fell back to ingest time. Their window
+    /// would be fabricated, so they get no jj snapshots and unexplained
+    /// changes drop to the transcript tier — named, never silent
+    /// (audit §5.3 / itw18-h5).
+    pub jj_attribution_skipped: usize,
     /// What the jj probe found for this project — the honest name for the
     /// snapshot-detail degradation (jj-less golden path). Not available ⇒
     /// sessions carry no per-turn jj snapshots.
@@ -44,6 +55,10 @@ pub struct IngestOutcome {
     /// redaction policy differs from this binary's — rerun with
     /// `--policy-bump` to cross the boundary explicitly.
     pub policy_boundary_skipped: bool,
+    /// This session's jj attribution was skipped because its transcript
+    /// timestamps fell back to ingest time (see
+    /// [`IngestResult::jj_attribution_skipped`]).
+    pub jj_attribution_skipped: bool,
     /// What the jj probe found (see [`IngestResult::jj_status`]). The hook
     /// handler stays silent about it — hooks never print — but the fact is
     /// carried so callers can surface it.
@@ -366,6 +381,7 @@ pub fn ingest_session_file_opts(
     // Merge jj changes (graceful no-op when jj isn't available; the status
     // is carried in the outcome so the degradation is named, not silent).
     let jj_status = merge_jj_into_sessions(std::slice::from_mut(&mut session), &project_path);
+    let jj_attribution_skipped = session.timestamps_fell_back;
 
     // Merge the hook-event spool. A missing spool file means hooks never fired
     // for this session — skip the merge entirely so the result is
@@ -485,6 +501,7 @@ pub fn ingest_session_file_opts(
         events_appended: emission.events_appended,
         spool_pruned: emission.spool_pruned,
         policy_boundary_skipped: emission.policy_boundary_skipped,
+        jj_attribution_skipped,
         jj_status,
     })
 }
@@ -614,6 +631,8 @@ pub fn ingest_project_opts(
             prompts: 0,
             unexplained: 0,
             events_appended: 0,
+            policy_boundary_skipped: 0,
+            jj_attribution_skipped: 0,
             jj_status: gurgeh_reader::jj_status(project_path),
         });
     }
@@ -649,6 +668,8 @@ pub fn ingest_project_opts(
             prompts: 0,
             unexplained: 0,
             events_appended: 0,
+            policy_boundary_skipped: 0,
+            jj_attribution_skipped: 0,
             jj_status: gurgeh_reader::jj_status(project_path),
         });
     }
@@ -660,11 +681,13 @@ pub fn ingest_project_opts(
     // The probe status is carried in the result: the jj-less degradation
     // must be nameable by the caller, never silent.
     let jj_status = merge_jj_into_sessions(&mut sessions, project_path);
+    let jj_attribution_skipped = sessions.iter().filter(|s| s.timestamps_fell_back).count();
 
     // v3 event emission per session (after the jj merge so snapshots are
     // present) — same pipeline as the Stop-hook path, so a batch re-ingest
     // appends nothing new (§4.2).
     let mut events_appended = 0usize;
+    let mut policy_boundary_skipped = 0usize;
     for session in &sessions {
         if let Some((transcript_path, spool, unmatched)) = emission_inputs.get(&session.id) {
             let spool_path = events_dir.join(format!("{}.jsonl", session.id));
@@ -678,6 +701,9 @@ pub fn ingest_project_opts(
                 opts,
             )?;
             events_appended += emission.events_appended;
+            if emission.policy_boundary_skipped {
+                policy_boundary_skipped += 1;
+            }
         }
     }
 
@@ -711,6 +737,8 @@ pub fn ingest_project_opts(
         prompts: prompt_count,
         unexplained: unexplained_count,
         events_appended,
+        policy_boundary_skipped,
+        jj_attribution_skipped,
         jj_status,
     })
 }
@@ -974,6 +1002,63 @@ mod tests {
         );
         let after = std::fs::read(fixture_log_path(&h)).unwrap();
         assert_eq!(before, after, "the log is byte-identical");
+    }
+
+    // ── Timestamp-fallback guard visibility (audit §5.3 / itw18-h5) ──
+
+    /// A transcript whose timestamps cannot be parsed gets a fabricated time
+    /// window, so `merge_jj_into_sessions` skips it. That costs the user
+    /// per-turn jj snapshots and the VCS-baseline unexplained-changes tier,
+    /// so the count has to reach the caller that prints the ingest summary.
+    #[test]
+    fn ingest_counts_sessions_whose_jj_attribution_was_skipped() {
+        let h = harness();
+        let project_dir = TempDir::new().unwrap();
+
+        std::fs::write(
+            project_dir.path().join("unreadable-times.jsonl"),
+            "{\"type\":\"user\",\"sessionId\":\"bad-1\",\"timestamp\":\"NOT-A-DATE\",\"uuid\":\"u1\",\"parentUuid\":null,\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            project_dir.path().join("good-times.jsonl"),
+            "{\"type\":\"user\",\"sessionId\":\"good-1\",\"timestamp\":\"2026-03-15T10:00:00.000Z\",\"uuid\":\"u1\",\"parentUuid\":null,\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+        )
+        .unwrap();
+
+        let result = ingest_project_opts(
+            &h.store,
+            FIXTURE_PROJECT,
+            project_dir.path(),
+            &h.events,
+            &IngestOptions::default(),
+        )
+        .unwrap();
+
+        assert_eq!(result.sessions, 2, "both transcripts ingest normally");
+        assert_eq!(
+            result.jj_attribution_skipped, 1,
+            "only the fabricated-window session is skipped, and the fact is reported"
+        );
+    }
+
+    #[test]
+    fn single_session_ingest_reports_its_own_jj_attribution_skip() {
+        let h = harness();
+        let transcript_dir = TempDir::new().unwrap();
+        let transcript = transcript_dir.path().join("unreadable-times.jsonl");
+        std::fs::write(
+            &transcript,
+            format!("{{\"type\":\"user\",\"sessionId\":\"bad-1\",\"timestamp\":\"NOT-A-DATE\",\"uuid\":\"u1\",\"parentUuid\":null,\"cwd\":\"{FIXTURE_PROJECT}\",\"message\":{{\"role\":\"user\",\"content\":\"hi\"}}}}\n"),
+        )
+        .unwrap();
+
+        let outcome = ingest_session_file(&h.store, &transcript, &h.events).unwrap();
+
+        assert!(
+            outcome.jj_attribution_skipped,
+            "the Stop-hook path carries the fact too, so its callers can surface it"
+        );
     }
 
     // ── SQ4: policy_version pin per project ─────────────────────────

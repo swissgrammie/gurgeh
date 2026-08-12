@@ -8,6 +8,16 @@ use gurgeh_schema::{GitCommitRef, JjChange, Prompt, TaskStatus};
 
 use crate::open_store;
 
+/// First 69 bytes of a user/LLM commit message, cut at a char boundary, with
+/// "..." appended (the 72-byte commit-message summary). Byte-slicing at 69
+/// panics on multibyte UTF-8 — e.g. 35 Cyrillic chars + "abc" is 73 bytes
+/// with byte 69 mid-char (audit §3.2 R1). `floor_char_boundary` keeps the
+/// cut safe.
+fn truncate_commit_summary(msg: &str) -> String {
+    let end = msg.floor_char_boundary(69);
+    format!("{}...", &msg[..end])
+}
+
 /// Where the repo stands right now — appended to every git failure so the
 /// user sees the state they're debugging, not just the failing command
 /// (Decision #20: problem + cause + fix).
@@ -161,7 +171,7 @@ pub fn cmd_commit(
         None => {
             let msg = &prompt.user_message;
             if msg.len() > 72 {
-                format!("{}...", &msg[..69])
+                truncate_commit_summary(msg)
             } else {
                 msg.clone()
             }
@@ -747,5 +757,62 @@ mod tests {
             "no per-task commits should be created when overlap is detected"
         );
         assert!(messages[0].starts_with("initial"));
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // Byte-slice panic fix (audit §3.2 R1)
+    // ─────────────────────────────────────────────────────────────
+
+    #[test]
+    fn commit_summary_truncation_survives_multibyte_utf8() {
+        // The audit's confirmed repro: 35 Cyrillic "Ж" (2 bytes each = 70
+        // bytes) + "abc" = 73 bytes, with byte 69 landing mid-character.
+        // `&msg[..69]` panicked; floor_char_boundary must not.
+        let msg = format!("{}abc", "Ж".repeat(35));
+        assert_eq!(msg.len(), 73, "repro precondition");
+        assert!(msg.len() > 72, "must exercise the truncation branch");
+
+        let out = truncate_commit_summary(&msg);
+
+        // No panic above; now verify sensible truncation: "..." appended to
+        // a char-boundary prefix of the original, never exceeding 69 bytes.
+        assert!(out.ends_with("..."), "got: {out:?}");
+        let body = &out[..out.len() - 3];
+        assert!(body.len() <= 69, "body {} bytes", body.len());
+        assert!(
+            msg.starts_with(body),
+            "body must be a prefix of the message"
+        );
+        assert!(
+            msg.is_char_boundary(body.len()),
+            "cut must land on a char boundary of the original message"
+        );
+    }
+
+    #[test]
+    fn commit_summary_truncation_cuts_mid_ascii_still_works() {
+        // The ASCII case keeps its exact old behavior: 73 ASCII bytes cut at
+        // byte 69.
+        let msg = "x".repeat(73);
+        assert!(msg.len() > 72);
+        let out = truncate_commit_summary(&msg);
+        assert!(out.ends_with("..."));
+        assert_eq!(out.len(), 72); // 69 + "..."
+    }
+
+    #[test]
+    fn commit_summary_truncation_survives_emoji() {
+        // The audit's second R1 repro: 19 emoji = 76 bytes, byte 69 mid-emoji
+        // (4-byte chars). Must not panic.
+        let msg = "🚀".repeat(19);
+        assert_eq!(msg.len(), 76);
+        assert!(msg.len() > 72);
+
+        let out = truncate_commit_summary(&msg);
+        assert!(out.ends_with("..."));
+        let body = &out[..out.len() - 3];
+        assert!(body.len() <= 69, "body {} bytes", body.len());
+        assert!(msg.starts_with(body));
+        assert!(msg.is_char_boundary(body.len()));
     }
 }
