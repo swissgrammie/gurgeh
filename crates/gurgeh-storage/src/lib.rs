@@ -389,6 +389,42 @@ mod tests {
     }
 
     #[test]
+    fn test_approve_prompt_propagates_index_failure_keeps_disk_consistent() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(dir.path()).unwrap();
+
+        let mut session = make_session("/home/user/project", SessionOutcome::Success);
+        let prompt = make_prompt("/home/user/project", vec![session.id]);
+        session.prompt_id = Some(prompt.id);
+        store.save_session(&session).unwrap();
+        store.save_prompt(&prompt).unwrap();
+
+        // Make the session-status index write fail. The prompt write is
+        // unaffected, so the failure lands on exactly the
+        // `update_session_review_status_single` call inside approve_prompt.
+        store.poison_session_update_for_test();
+
+        // approve_prompt must surface the index failure instead of silently
+        // swallowing it with `let _ =`.
+        assert!(
+            store.approve_prompt(prompt.id, "graham").is_err(),
+            "index write failure must propagate out of approve_prompt"
+        );
+
+        // ...and the on-disk session file must NOT have been flipped to
+        // Approved. Under the old `let _ =` the disk update right below the
+        // swallowed index write ran anyway, leaving the SQLite index at
+        // "pending" while the file said "approved" — a silent divergence.
+        // Now both agree (still pending).
+        let stored = store.get_session(session.id).unwrap().unwrap();
+        assert_eq!(
+            stored.review.status,
+            ReviewStatus::Pending,
+            "on-disk session must not diverge from the failed index update"
+        );
+    }
+
+    #[test]
     fn test_flag_failing_sessions() {
         let dir = tempfile::tempdir().unwrap();
         let store = LocalStore::open(dir.path()).unwrap();

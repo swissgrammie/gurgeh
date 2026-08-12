@@ -647,6 +647,22 @@ impl SqliteIndex {
         Ok(())
     }
 
+    /// Test-only hook: install a trigger that aborts every `UPDATE` on the
+    /// `sessions` table, simulating an index write failure. Reads and writes
+    /// to other tables (e.g. the `prompts` UPDATE in a prompt review) keep
+    /// working, so a test can drive the exact `update_session_review_status_single`
+    /// failure path in a batch review and assert the index never silently
+    /// diverges from the on-disk files.
+    #[cfg(test)]
+    pub fn poison_session_update_for_test(&self) {
+        self.conn
+            .execute_batch(
+                "CREATE TRIGGER poison_session_update BEFORE UPDATE ON sessions \
+                 BEGIN SELECT RAISE(ABORT, 'poisoned index write'); END;",
+            )
+            .expect("installing poison trigger");
+    }
+
     pub fn update_run_review_status(&self, run_id: Uuid, status: &str) -> Result<()> {
         let changed = self.conn.execute(
             "UPDATE runs SET review_status = ?1 WHERE id = ?2",

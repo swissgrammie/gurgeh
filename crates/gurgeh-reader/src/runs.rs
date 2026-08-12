@@ -315,8 +315,7 @@ fn compute_outcome(sessions: &[&Session]) -> RunOutcome {
 fn compute_aggregate_files(sessions: &[&Session]) -> Vec<AggregateFileChange> {
     let mut map: HashMap<String, AggregateFileChange> = HashMap::new();
 
-    for (session_idx, session) in sessions.iter().enumerate() {
-        let _ = session_idx;
+    for session in sessions {
         for fc in &session.files_changed {
             let entry = map
                 .entry(fc.path.clone())

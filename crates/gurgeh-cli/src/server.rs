@@ -89,7 +89,7 @@ fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/api/prompts/{id}/review", patch(patch_prompt_review))
         .route_layer(middleware::from_fn_with_state(
-            state.clone(),
+            Arc::clone(&state),
             require_local_auth,
         ));
 
@@ -447,10 +447,23 @@ async fn get_run_diff(
         .flat_map(|s| s.jj_changes.iter().cloned())
         .collect();
 
-    let repo_path = run.repo_root.as_deref().unwrap_or(&run.project_path);
+    let repo_path = run
+        .repo_root
+        .clone()
+        .unwrap_or_else(|| run.project_path.clone());
     // Multi-root aware (ITW-63): aggregate per repo group; single-root runs
-    // serialize exactly as before (no `repo` key).
-    let groups = gurgeh_reader::aggregate_multi_root_diff(repo_path, &all_changes);
+    // serialize exactly as before (no `repo` key). `jj diff` shells out per
+    // root, so run it on a blocking thread to avoid stalling tokio workers.
+    let groups = tokio::task::spawn_blocking(move || {
+        gurgeh_reader::aggregate_multi_root_diff(&repo_path, &all_changes)
+    })
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("jj diff task failed: {e}"),
+        )
+    })?;
     let multi = groups.len() > 1;
     let result: Vec<DiffEntry> = groups
         .into_iter()
@@ -483,10 +496,23 @@ async fn get_run_commits(
         .flat_map(|s| s.jj_changes.iter().cloned())
         .collect();
 
-    let repo_path = run.repo_root.as_deref().unwrap_or(&run.project_path);
+    let repo_path = run
+        .repo_root
+        .clone()
+        .unwrap_or_else(|| run.project_path.clone());
     // Multi-root aware (ITW-63): per-commit diffs resolve against each
-    // commit's own repo, tagged for the client.
-    let commits = gurgeh_reader::per_commit_diffs_multi_root(repo_path, &all_changes);
+    // commit's own repo, tagged for the client. These shell out to `jj` per
+    // commit, so run them on a blocking thread.
+    let commits = tokio::task::spawn_blocking(move || {
+        gurgeh_reader::per_commit_diffs_multi_root(&repo_path, &all_changes)
+    })
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("jj commits task failed: {e}"),
+        )
+    })?;
 
     let result: Vec<serde_json::Value> = commits
         .into_iter()
@@ -935,7 +961,15 @@ async fn serve_frontend() -> impl IntoResponse {
 pub(crate) async fn get_review_current(
     State(state): State<Arc<AppState>>,
 ) -> Json<ReviewCurrentResponse> {
-    Json(build_review_current_or_placeholder(&state))
+    // build_review_current_response takes the store mutex and runs up to
+    // four git subprocesses (upstream baseline, branch, unpushed commits,
+    // promoted ids). Run it on a blocking thread so a slow git call can't
+    // stall a tokio worker; the store lock is taken inside the closure.
+    Json(
+        tokio::task::spawn_blocking(move || build_review_current_or_placeholder(state.as_ref()))
+            .await
+            .unwrap_or_else(|_| placeholder_review_response()),
+    )
 }
 
 fn build_review_current_or_placeholder(state: &AppState) -> ReviewCurrentResponse {
@@ -1155,7 +1189,7 @@ mod tests {
             })
             .expect("seed store");
 
-        let Json(one) = get_session(State(state.clone()), Path(session_id.to_string()))
+        let Json(one) = get_session(State(Arc::clone(&state)), Path(session_id.to_string()))
             .await
             .expect("session must be found");
         assert_eq!(

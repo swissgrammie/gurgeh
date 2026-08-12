@@ -63,6 +63,14 @@ impl LocalStore {
         &self.layout
     }
 
+    /// Test-only hook: make the next session-status index write fail so a
+    /// review propagates the error instead of silently diverging from disk.
+    /// See `SqliteIndex::poison_session_update_for_test`.
+    #[cfg(test)]
+    pub fn poison_session_update_for_test(&self) {
+        self.index.poison_session_update_for_test();
+    }
+
     // ── v3 event log (design §4, §6.1) ───────────────────────
 
     /// Append already-redacted v3 event records to their sessions'
@@ -314,9 +322,8 @@ impl LocalStore {
         // Also approve all sessions belonging to this prompt
         let session_ids = self.index.get_session_ids_for_prompt(id)?;
         for sid in session_ids {
-            let _ = self
-                .index
-                .update_session_review_status_single(sid, "approved");
+            self.index
+                .update_session_review_status_single(sid, "approved")?;
             self.update_session_review_on_disk(sid, &ph, ReviewStatus::Approved, reviewer)?;
         }
         Ok(())
@@ -332,9 +339,8 @@ impl LocalStore {
         // Also skip all sessions belonging to this prompt
         let session_ids = self.index.get_session_ids_for_prompt(id)?;
         for sid in session_ids {
-            let _ = self
-                .index
-                .update_session_review_status_single(sid, "skipped");
+            self.index
+                .update_session_review_status_single(sid, "skipped")?;
             self.update_session_review_on_disk(sid, &ph, ReviewStatus::Skipped, reviewer)?;
         }
         Ok(())
