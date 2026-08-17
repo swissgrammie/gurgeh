@@ -18,6 +18,9 @@
 # Gurgeh local data (don't commit user's session data)
 .gurgeh/
 
+# RFM register output (PRIVATE people data — never commit; see scripts/rfm_register.py)
+.gurgeh-register/
+
 # Playwright
 playwright-profile/
 .playwright-mcp/
