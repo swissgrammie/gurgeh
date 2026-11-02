@@ -67,7 +67,11 @@ Everything else is **scaffold**: valuable while the agent worked, archived after
 - **+1 per bug fixed**, written red-first.
 - **Boundary/edge tests only where the code branches on them.** One per branch, not one per imaginable input.
 - **0 for trivial code**: getters, constructors, wiring, framework config, "file exists", "returns without error".
-- **Agent default should be a budget, not a target.** Meta's funnel kept ~25%. The 17% dead-weight experiment is a floor. Hypothesis for Gurgeh's own suite: **40–70% of agent-added tests are scaffold.** §7 measures it before we claim it.
+- **Agent default should be a budget, not a target.** Meta's funnel kept ~25%. The 17% dead-weight experiment is a floor. The hypothesis was that **40–70% of agent-added tests are scaffold.**
+  - **ITW-95 measured about 26%** (95% CI 16–40%, one labeller): 45% among pre-July tests, 11% among ticketed ones, 0% among integration tests. See [the dogfood report](../research/2026-11-test-pruning-dogfood.md).
+- **(ITW-95) Fold near-duplicate rows into one table-driven test** rather than archiving them one by one. Near-duplicates are the commonest kind of scaffold.
+- **(ITW-95) A test of code nothing ships is worse than no test.** Check that the code under test has a production caller.
+- **(ITW-95) Mutation evidence ranks tests of the same behaviour.** It can't say whether a behaviour deserves a test, because derives and some hazards are invisible to it.
 
 ### What "too many" costs, so we can measure it
 
@@ -148,7 +152,14 @@ $ gurgeh tests audit [--since]     # backlog: existing agent-authored tests, sam
 ```
 
 - **Harvest mechanics (jj):** pruned test code is removed from the change being committed. Its content and evidence (runs, exit codes, kill matrix) go into Gurgeh's blob store, keyed by content hash and linked to the prompt. Restore re-applies it. The scaffold tests also remain in the jj op log, but Gurgeh's archive is the durable, searchable copy.
-- **Board:** a "Tests" panel per prompt: "+23 tests · 6 keep · 15 scaffold · 2 rewrite", each expandable to evidence; one-click toggle. Commit trailer: `Gurgeh-Tests: kept=6 archived=15 (sha256:…)`.
+- **Board:** decided 2026-11-02: **behaviour cards** (direction A). Mockup: `design/mockups/tests-view-behaviour-cards.html`.
+  - *Entry:* a sidebar "Tests" panel on the prompt page, next to Unexplained changes: "14 new · Keep 6 · Archive 7 · Your call 1 — the kept tests still catch everything the 14 catch".
+  - *Tests view:* one card per **behaviour protected**, not per test. The card header is a plain sentence ("Protects: GitHub Enterprise hosts are recognised as GitHub") plus the code under test. Under it, each test shows Gurgeh's recommendation (Keep/Archive, with a sub-reason: contract / regression / duplicate / trivial), a one-line why, and evidence in plain words: "catches N planted bugs no other test catches", "seen failing before the fix, then passing", "same check as X, different input". The test and the code it checks open side by side.
+  - *Attention order:* "Your call" (low-confidence) cards come first; everything else can be taken with **Accept suggestions**.
+  - *Why:* in the ITW-95 labelling attempt the founder found a bare test (code with no context and no recommendation) impossible to judge. The unit of attention is the behaviour, the same idea as the directory cards in `design/DESIGN_RATIONALE.md`.
+  - The `--harvest` terminal flow reuses the same suggestions and wording.
+  - Commit trailer: `Gurgeh-Tests: kept=6 archived=7 (sha256:…)`.
+  - Implied requirement for ITW-96/97: each test must be mapped to the **function it exercises** and given a one-sentence "protects" description. Generate it from the test name, its asserts and the code under test, and let the reviewer edit it.
 
 ### 5.7 Steering the agent (later)
 

@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Gurgeh · Tests view — real evidence (ITW-95)</title>
+<style>
+/* Gurgeh tokens, copied from crates/gurgeh-app/static/style.css */
+:root{
+  --bg-app:#0d1117;--bg-card:#161b22;--bg-elevated:#1c2129;--bg-code:#131820;--bg-hover:#1c2433;--bg-inset:#0b0f14;
+  --border:#30363d;--border-subtle:#21262d;
+  --text-primary:#e6edf3;--text-secondary:#9198a1;--text-muted:#656d76;
+  --accent:#6d8ff8;--accent-bg:#1a2744;--accent-text:#91abfc;
+  --green:#3fb950;--green-text:#56d364;--amber:#d29922;--amber-text:#e3b341;--red-text:#ff7b72;
+  --radius:8px;--radius-sm:4px;
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans",Helvetica,Arial,sans-serif;
+  --font-mono:ui-monospace,"SF Mono","Cascadia Code",Menlo,Consolas,monospace;
+}
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg-app);color:var(--text-primary);font:15px/1.55 var(--font);-webkit-font-smoothing:antialiased}
+.doc{max-width:1120px;margin:0 auto;padding:28px 20px 80px}
+.doc > h1{font-size:24px;margin-bottom:6px}
+.doc > p.lede{color:var(--text-secondary);max-width:760px;margin-bottom:8px}
+.note{color:var(--text-muted);font-size:13px;margin-bottom:22px}
+h2.section{font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--text-secondary);margin:34px 0 10px}
+.mono{font-family:var(--font-mono)}
+
+/* App frame */
+.frame{border:1px solid var(--border);border-radius:12px;overflow:hidden;background:var(--bg-app)}
+.topbar{display:flex;align-items:center;gap:14px;padding:10px 16px;border-bottom:1px solid var(--border);background:var(--bg-card);font-size:14px}
+.brand{font-weight:700}
+.crumb{color:var(--text-secondary);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.crumb b{color:var(--text-primary);font-weight:600}
+.body{padding:20px}
+
+/* Summary */
+.summary{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:center;background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius);padding:16px 18px}
+.summary h3{font-size:18px;margin-bottom:4px}
+.summary p{color:var(--text-secondary)}
+.summary p strong{color:var(--text-primary)}
+.btn{font:600 14px var(--font);padding:8px 16px;border-radius:6px;border:1px solid var(--border);background:var(--bg-elevated);color:var(--text-primary);cursor:pointer;white-space:nowrap}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#0d1117}
+.actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.bar{display:flex;height:8px;border-radius:4px;overflow:hidden;margin-top:10px;max-width:420px;background:var(--border-subtle)}
+.bar span{display:block}
+
+/* Behaviour cards */
+.group-title{display:flex;justify-content:space-between;align-items:baseline;margin:22px 0 8px;gap:12px}
+.group-title h4{font-size:15px}
+.group-title .count{color:var(--text-secondary);font-size:13px;white-space:nowrap}
+.card{background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius);margin-bottom:12px;overflow:hidden}
+.card.eye{border-color:var(--amber)}
+.card-head{padding:14px 16px;border-bottom:1px solid var(--border-subtle)}
+.protects{font-size:16px;font-weight:600}
+.protects .lbl{color:var(--text-secondary);font-weight:400}
+.under{color:var(--text-secondary);font-size:13px;margin-top:3px}
+.under code{font-family:var(--font-mono);color:var(--text-primary)}
+.row{display:grid;grid-template-columns:150px minmax(0,1fr) auto;gap:14px;padding:12px 16px;border-top:1px solid var(--border-subtle);align-items:start}
+.row:first-of-type{border-top:0}
+.verdict{font-weight:700;font-size:14px}
+.verdict.keep{color:var(--green-text)}
+.verdict.archive{color:var(--text-secondary)}
+.verdict.unsure{color:var(--amber-text)}
+.verdict small{display:block;font-weight:400;color:var(--text-muted);font-size:12px}
+.tname{font-family:var(--font-mono);font-size:13px;word-break:break-all}
+.why{margin-top:3px}
+.ev{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:6px;font-size:13px;color:var(--text-secondary)}
+.ev span::before{content:"· ";color:var(--text-muted)}
+.ev span:first-child::before{content:""}
+.seg{display:inline-flex;border:1px solid var(--border);border-radius:6px;overflow:hidden}
+.seg button{font:13px var(--font);padding:5px 11px;background:var(--bg-elevated);color:var(--text-secondary);border:0;cursor:pointer}
+.seg button+button{border-left:1px solid var(--border)}
+.seg button.on{background:var(--accent-bg);color:var(--accent-text);font-weight:600}
+.seg button.on.arch{background:var(--bg-hover);color:var(--text-primary)}
+details.code{grid-column:2 / 4}
+details.code summary{cursor:pointer;color:var(--accent-text);font-size:13px}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;margin-top:8px}
+.split h5{font-size:12px;color:var(--text-secondary);font-weight:600;margin-bottom:4px}
+pre{background:var(--bg-code);border:1px solid var(--border-subtle);border-radius:6px;padding:10px;overflow:auto;font:12.5px/1.5 var(--font-mono);color:var(--text-primary)}
+.foot{margin-top:18px;padding:12px 16px;border:1px dashed var(--border);border-radius:var(--radius);color:var(--text-secondary);font-size:14px}
+.foot code{font-family:var(--font-mono);color:var(--text-primary)}
+.collapsed-row{padding:10px 16px;color:var(--text-secondary);font-size:14px;cursor:pointer}
+
+/* Sidebar sketch */
+.two{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px}
+.ghost{background:var(--bg-card);border:1px solid var(--border-subtle);border-radius:var(--radius);padding:14px;color:var(--text-muted);font-size:14px;min-height:220px}
+.panel{background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius);padding:12px 14px;margin-bottom:10px}
+.panel-title{font-size:12px;letter-spacing:.05em;text-transform:uppercase;color:var(--text-secondary);margin-bottom:8px}
+.panel .big{font-size:15px}
+.panel a{color:var(--accent-text);text-decoration:none;font-size:14px}
+
+/* Alternatives + decision form */
+.alts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.alt{background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius);padding:14px}
+.alt h4{margin-bottom:6px}
+.alt p{color:var(--text-secondary);font-size:14px;margin-bottom:8px}
+.alt pre{font-size:11.5px}
+form.q{background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius);padding:16px;margin-top:14px}
+form.q fieldset{border:0;margin-bottom:12px}
+form.q legend{font-weight:600;margin-bottom:6px}
+form.q label{display:block;color:var(--text-primary);margin:4px 0}
+form.q textarea{width:100%;min-height:70px;background:var(--bg-inset);color:var(--text-primary);border:1px solid var(--border);border-radius:6px;padding:8px;font:14px var(--font)}
+@media (max-width:820px){.two,.alts,.split{grid-template-columns:minmax(0,1fr)}.row{grid-template-columns:minmax(0,1fr)}details.code{grid-column:1}.summary{grid-template-columns:minmax(0,1fr)}.actions{justify-content:flex-start}}
+.ev .nm{color:var(--amber-text)}
+.ev .blind{color:var(--accent-text)}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:14px 0 4px}
+.stat{background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius);padding:12px 14px}
+.stat b{display:block;font-size:22px}
+.stat span{color:var(--text-secondary);font-size:13px}
+.lesson{background:var(--bg-card);border-left:3px solid var(--accent);border-radius:var(--radius-sm);padding:10px 14px;margin:8px 0;color:var(--text-secondary)}
+.lesson b{color:var(--text-primary)}
+@media (max-width:820px){.stats{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
+</style>
+</head>
+<body>
+<div class="doc">
+<h1>The Tests view, filled with real evidence from Gurgeh's own suite</h1>
+<p class="lede">These are the behaviour cards you chose, rendered from ITW-95's measurements instead of made-up numbers. Every test, line of code and number here is real. The aim is to see whether the evidence lines tell you enough to decide, and where the real data proved the mockup wrong.</p>
+<p class="note">Measured at gurgeh e8ef2ce. Mutation: cargo-mutants 27.1, all of storage/schema/app plus 25% of cli/reader, and a full run of every mutant in remote.rs and the GitLab truncate helper. The keep reasons are the model's own blind labels. The numbers were re-derived from the raw files by a reviewer agent.</p>
+
+<h2 class="section">What the spike found</h2>
+<div class="stats">
+  <div class="stat"><b>622</b><span>tests; test code ≈ half the codebase (16.2k of 32.6k lines)</span></div>
+  <div class="stat"><b>~26%</b><span>look like scaffold (13 of 50 sampled; 95% CI 16–40%)</span></div>
+  <div class="stat"><b>102</b><span>tests (16%) catch every planted bug the whole suite catches</span></div>
+  <div class="stat"><b>49</b><span>test edits outside 3 repo-wide sweeps; the recurring cost is fixture structs</span></div>
+</div>
+
+<h2 class="section">Three things the real data changed</h2>
+<div class="lesson"><b>"Caught 0 bugs" usually meant "not measured".</b> The card now says which: <span style="color:var(--amber-text)">not measured</span> (code wasn't mutated), <span style="color:var(--accent-text)">tool can't see this</span> (serde derives, or a hazard no mutation creates), or a real 0.</div>
+<div class="lesson"><b>Some of the most important tests are invisible to mutation testing.</b> They're kept for their reason (hazard or regression), never because of a score.</div>
+<div class="lesson"><b>A test can catch many bugs and still be worthless</b> if nothing ships the code it tests. That's a new check: is the code under test used in production?</div>
+
+<h2 class="section">The Tests view</h2>
+<div class="frame">
+  <div class="topbar"><span class="brand">Gurgeh</span><span class="crumb">Gurgeh's own tests › <b>4 behaviours, 15 tests</b></span></div>
+  <div class="body">
+    <div class="summary">
+      <div>
+        <h3>15 tests across 4 behaviours. Gurgeh suggests keeping 3, archiving 3; 9 need your call.</h3>
+        <p>Your calls are the cases where <strong>the reason to keep a test and the mutation evidence disagree</strong>. That's exactly where Gurgeh shouldn't decide for you. It also found <strong>one gap</strong>: code no test checks.</p>
+        <div class="bar" title="3 keep · 3 archive · 9 your call"><span style="width:20%;background:var(--green)"></span><span style="width:20%;background:var(--text-muted)"></span><span style="width:60%;background:var(--amber)"></span></div>
+      </div>
+      <div class="actions"><button class="btn primary">Accept suggestions</button><button class="btn">Copy commit command</button></div>
+    </div>
+
+    <div class="group-title"><h4>Detecting GitHub vs GitLab from the git remote</h4><span class="count">1 keep · 2 archive · 2 your call · 1 gap</span></div>
+    <div class="card">
+      <div class="card-head">
+        <div class="protects"><span class="lbl">Protects:</span> <span class="mono">gurgeh pr</span> picks the right forge (GitHub, GitHub Enterprise, gitlab.com, self-hosted GitLab) from the git remote, and a repo config overrides the guess</div>
+        <div class="under">Code under test: <code>detect_backend_from_remote()</code>, <code>resolve_backend_for()</code> · crates/gurgeh-cli/src/remote.rs · <b style="color:var(--text-primary)">all 26 planted bugs run</b>: 18 caught, 4 missed, 4 didn't compile</div>
+      </div>
+      <div class="row">
+        <div class="verdict keep">Keep<small>contract</small></div>
+        <div>
+          <div class="tname">detect_github_enterprise</div>
+          <div class="why">The only test of the Enterprise rule. If it broke, Enterprise users would silently get the wrong forge.</div>
+          <div class="ev"><span>Catches 3 planted bugs no other test catches</span><span>Documented rule</span></div>
+        </div>
+        <div class="seg"><button class="on" onclick="setv(this,'keep')">Keep</button><button onclick="setv(this,'archive')">Archive</button></div>
+        <details class="code"><summary>Show test and the code it checks</summary>
+          <div class="split">
+            <div><h5>Test</h5><pre>assert_eq!(detect_backend_from_remote(
+  "https://github.example.com/owner/repo.git"),
+  Some(RemoteBackend::GitHub));
+assert_eq!(detect_backend_from_remote(
+  "git@github.example.com:owner/repo.git"),
+  Some(RemoteBackend::GitHub));</pre></div>
+            <div><h5>Code under test</h5><pre>if host == "github.com"
+    || is_github_enterprise_host(&amp;host) {
+    return Some(RemoteBackend::GitHub);
+}</pre></div>
+          </div>
+        </details>
+      </div>
+      <div class="row">
+        <div class="verdict unsure">Your call<small>keep reason vs evidence</small></div>
+        <div>
+          <div class="tname">resolve_falls_back_to_remote_when_no_config</div>
+          <div class="why">States a rule users rely on: with no repo config, guess from the remote. But every bug it catches is caught by other tests too. Keep it if you want the precedence rule written down as a test.</div>
+          <div class="ev"><span>Catches 5 planted bugs, 0 unique</span><span>Contract (precedence rule)</span><span>Mockup said "2 unique"; that was invented</span></div>
+        </div>
+        <div class="seg"><button onclick="setv(this,'keep')">Keep</button><button onclick="setv(this,'archive')">Archive</button></div>
+      </div>
+      <div class="row">
+        <div class="verdict unsure">Your call<small>leaning archive</small></div>
+        <div>
+          <div class="tname">detect_gitlab_self_hosted_https</div>
+          <div class="why">The only test named for self-hosted GitLab, but <span class="mono">detect_gitlab_ssh</span> already uses <span class="mono">gitlab.example.com</span> and catches everything this one does.</div>
+          <div class="ev"><span>Catches 7 planted bugs, 0 unique</span><span>Overlaps detect_gitlab_ssh</span></div>
+        </div>
+        <div class="seg"><button onclick="setv(this,'keep')">Keep</button><button onclick="setv(this,'archive')">Archive</button></div>
+      </div>
+      <div class="row">
+        <div class="verdict archive">Archive<small>duplicate</small></div>
+        <div>
+          <div class="tname">detect_github_ssh</div>
+          <div class="why">One row of a table: <span class="mono">git@github.com:…</span>. The Enterprise and case-insensitivity tests already exercise the ssh path.</div>
+          <div class="ev"><span>Catches 5 planted bugs, 0 unique</span><span>Better: fold the detect_* rows into one table-driven test</span></div>
+        </div>
+        <div class="seg"><button onclick="setv(this,'keep')">Keep</button><button class="on arch" onclick="setv(this,'archive')">Archive</button></div>
+      </div>
+      <div class="row">
+        <div class="verdict archive">Archive<small>duplicate</small></div>
+        <div>
+          <div class="tname">write_then_read_round_trips_github_backend</div>
+          <div class="why">A copy of the GitLab round-trip test with the enum value swapped. The GitLab one stays.</div>
+          <div class="ev"><span>Catches 4 planted bugs, 0 unique</span><span>Identical kills to the GitLab twin</span></div>
+        </div>
+        <div class="seg"><button onclick="setv(this,'keep')">Keep</button><button class="on arch" onclick="setv(this,'archive')">Archive</button></div>
+      </div>
+      <div class="row">
+        <div class="verdict" style="color:var(--red-text)">Gap<small>no test</small></div>
+        <div>
+          <div class="tname">read_origin_remote()  · remote.rs:179</div>
+          <div class="why">Runs <span class="mono">git remote get-url origin</span>. Gurgeh broke it 4 ways (always None, empty string, junk, inverted success check) and <b>no test noticed</b>. 22 tests in this file, and none cover the one function that touches the real world.</div>
+          <div class="ev"><span>4 of 4 planted bugs missed</span></div>
+        </div>
+        <div></div>
+      </div>
+    </div>
+
+    <div class="group-title"><h4>Shortening GitLab error text for display</h4><span class="count">1 keep · 1 archive</span></div>
+    <div class="card">
+      <div class="card-head">
+        <div class="protects"><span class="lbl">Protects:</span> a long GitLab error made of non-English text doesn't crash Gurgeh while it's being shortened</div>
+        <div class="under">Code under test: <code>truncate()</code> · crates/gurgeh-cli/src/gitlab.rs:310 · fixed after audit §3.2 R2</div>
+      </div>
+      <div class="row">
+        <div class="verdict keep">Keep<small>regression</small></div>
+        <div>
+          <div class="tname">truncate_survives_multibyte_utf8_at_the_cut_point</div>
+          <div class="why">Reproduces a real crash: 67 Chinese characters are 201 bytes, and cutting at byte 200 lands mid-character. Without this test the fix could quietly be undone.</div>
+          <div class="ev"><span>From a bug-fix commit (audit R2)</span><span>Catches the same 2 planted bugs as its sibling</span><span class="blind">Tool can't see this: no mutation reintroduces the mid-character cut</span></div>
+        </div>
+        <div class="seg"><button class="on" onclick="setv(this,'keep')">Keep</button><button onclick="setv(this,'archive')">Archive</button></div>
+        <details class="code"><summary>Show test and the code it checks</summary>
+          <div class="split">
+            <div><h5>Test</h5><pre>let s = "日".repeat(67);
+assert_eq!(s.len(), 201, "repro precondition");
+let out = truncate(&amp;s, 200);
+// no panic; "..." appended to a valid prefix</pre></div>
+            <div><h5>Code under test</h5><pre>fn truncate(s: &amp;str, max: usize) -&gt; String {
+    if s.len() &lt;= max { s.to_string() }
+    else {
+        format!("{}...",
+          &amp;s[..s.floor_char_boundary(max)])
+    }
+}</pre></div>
+          </div>
+        </details>
+      </div>
+      <div class="row">
+        <div class="verdict archive">Archive<small>trivial</small></div>
+        <div>
+          <div class="tname">truncate_short_input_is_unchanged</div>
+          <div class="why">Checks that "short" comes back as "short". The test above already exercises both branches.</div>
+          <div class="ev"><span>Catches 2 planted bugs, both also caught by the regression test above</span><span>0 unique</span></div>
+        </div>
+        <div class="seg"><button onclick="setv(this,'keep')">Keep</button><button class="on arch" onclick="setv(this,'archive')">Archive</button></div>
+      </div>
+    </div>
+
+    <div class="group-title"><h4>Keeping secrets out of captured transcripts</h4><span class="count">1 keep</span></div>
+    <div class="card">
+      <div class="card-head">
+        <div class="protects"><span class="lbl">Protects:</span> adding your own deny patterns can never switch off the built-in ones (like <span class="mono">.env</span>)</div>
+        <div class="under">Code under test: <code>DenyList::with_user_config()</code> → <code>build()</code> · crates/gurgeh-reader/src/redaction.rs:555</div>
+      </div>
+      <div class="row">
+        <div class="verdict keep">Keep<small>hazard</small></div>
+        <div>
+          <div class="tname">user_globs_extend_but_never_replace_defaults</div>
+          <div class="why">If someone "simplified" <span class="mono">DEFAULT_DENY.chain(extra)</span> to just <span class="mono">extra</span>, every user with a config file would start capturing their <span class="mono">.env</span>. This is the only test that would notice.</div>
+          <div class="ev"><span>Security guarantee (RQ6)</span><span class="nm">Not measured: this code was outside the 25% sample</span><span class="blind">Tool can't see the risky edit anyway</span></div>
+        </div>
+        <div class="seg"><button class="on" onclick="setv(this,'keep')">Keep</button><button onclick="setv(this,'archive')">Archive</button></div>
+        <details class="code"><summary>Show test and the code it checks</summary>
+          <div class="split">
+            <div><h5>Test</h5><pre>let deny = DenyList::with_user_config(
+  r#"[capture]
+deny = ["*.acmekey", "internal-creds/*"]"#)?;
+assert!(deny.matches("/proj/prod.acmekey"));
+assert!(deny.matches("/proj/.env"),
+  "defaults survive user config");</pre></div>
+            <div><h5>Code under test</h5><pre>let all = DEFAULT_DENY
+    .iter()
+    .map(ToString::to_string)
+    .chain(extra.iter().cloned());</pre></div>
+          </div>
+        </details>
+      </div>
+    </div>
+
+    <div class="group-title"><h4 style="color:var(--amber-text)">Tests of code nothing uses (1 group)</h4><span class="count">Gurgeh suggests archiving the code too</span></div>
+    <div class="card eye">
+      <div class="card-head">
+        <div class="protects"><span class="lbl">Protects:</span> nothing that ships. <span class="mono">time_ago()</span> is a Rust copy of the dashboard's JavaScript <span class="mono">timeAgo()</span>, and no Rust code calls it.</div>
+        <div class="under">Code under test: <code>time_ago()</code> · crates/gurgeh-app/src/lib.rs:8 · 0 production callers</div>
+      </div>
+      <div class="row">
+        <div class="verdict unsure">Your call<small>archive code + 7 tests</small></div>
+        <div>
+          <div class="tname">test_time_ago_* (6 tests) + test_app_js_contains_matching_time_ago_logic</div>
+          <div class="why">Mutation testing rates these highly: 4 of the 6 catch bugs no other test does. But they test the copy, and the copy has already drifted. The real JavaScript has a "yesterday" case and handles future dates; the Rust copy has neither, and every test still passes. The 7th test only greps app.js for two strings.</div>
+          <div class="ev"><span>Catches all 23 planted bugs in gurgeh-app, and every one is in the unused copy</span><span>Code drifted from app.js</span><span>No production caller</span></div>
+        </div>
+        <div class="seg"><button onclick="setv(this,'keep')">Keep</button><button onclick="setv(this,'archive')">Archive</button></div>
+        <details class="code"><summary>Show the copy next to the real code</summary>
+          <div class="split">
+            <div><h5>Rust copy (tested, unused)</h5><pre>if seconds_ago &lt; 86400 { … "{h}h {m}m ago" }
+if seconds_ago &lt; 604_800 {
+    return format!("{}d ago", seconds_ago / 86400);
+}
+"over a week ago"</pre></div>
+            <div><h5>app.js (shipped, untested)</h5><pre>if (sec &lt; 0) return 'just now';
+…
+if (sec &lt; 172800) return 'yesterday';
+if (sec &lt; 604800) return `${Math.floor(sec/86400)}d ago`;</pre></div>
+          </div>
+        </details>
+      </div>
+    </div>
+    <div class="foot">The evidence lines use three states: <b>Catches N</b> means measured. <span style="color:var(--amber-text)">Not measured</span> means the code wasn't mutated in this run; at commit time Gurgeh runs every mutant on your diff, so this should be rare. <span style="color:var(--accent-text)">Tool can't see this</span> means no mutation creates the bug the test guards against.</div>
+  </div>
+</div>
+
+<h2 class="section">Your reaction</h2>
+<form class="q" data-lavish-question="real-cards" onsubmit="event.preventDefault();sendQ(this)">
+  <fieldset><legend>With this evidence, could you decide on each card without opening the code?</legend>
+    <label><input type="radio" name="decide" value="yes, mostly"> Yes, mostly</label>
+    <label><input type="radio" name="decide" value="only after opening the code"> Only after opening the code</label>
+    <label><input type="radio" name="decide" value="no, still missing something"> No, something's still missing (say what below)</label>
+  </fieldset>
+  <fieldset><legend>Your calls (these become calibration data for ITW-96)</legend>
+    <label>resolve_falls_back_to_remote_when_no_config: <select name="c1"><option value="">–</option><option>keep</option><option>archive</option></select></label>
+    <label>detect_gitlab_self_hosted_https: <select name="c2"><option value="">–</option><option>keep</option><option>archive</option></select></label>
+    <label>time_ago copy + its 7 tests: <select name="c3"><option value="">–</option><option>delete code and tests</option><option>keep</option><option>replace with a test of the real app.js</option></select></label>
+  </fieldset>
+  <fieldset><legend>Should the Tests view also show gaps (code no test checks), like read_origin_remote?</legend>
+    <label><input type="radio" name="gaps" value="yes"> Yes, on the same cards</label>
+    <label><input type="radio" name="gaps" value="separate"> Yes, but in a separate list</label>
+    <label><input type="radio" name="gaps" value="no"> No, keep the view about pruning</label>
+  </fieldset>
+  <fieldset><legend>Anything else? (optional)</legend><textarea name="notes"></textarea></fieldset>
+  <button class="btn primary" type="submit">Queue answer</button>
+</form>
+</div>
+<script>
+function setv(b,v){const s=b.parentElement;[...s.children].forEach(x=>x.classList.remove('on','arch'));b.classList.add('on');if(v==='archive')b.classList.add('arch');}
+function sendQ(f){const d=new FormData(f);const g=k=>(d.get(k)||'').trim()||'(none)';
+const t=`Real cards: can decide = ${g('decide')}; resolve_falls_back = ${g('c1')}; gitlab_self_hosted = ${g('c2')}; time_ago = ${g('c3')}; gaps = ${g('gaps')}.${d.get('notes')?' Notes: '+d.get('notes'):''}`;
+window.lavish.queuePrompt(t,{tag:'choice',text:'Real cards answers',element:f,queueKey:'real-cards',data:Object.fromEntries(d)});}
+</script>
+</body>
+</html>
