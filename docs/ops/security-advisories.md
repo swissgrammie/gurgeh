@@ -29,4 +29,5 @@ A red run on either workflow is the alert. Unmaintained dependencies are still r
 
 ## History
 
+- 2026-12-18: temporarily ignored RUSTSEC-2026-0620 with the serial backend and stable release toolchain as mitigations; revisit by 2027-03-18 ([HEI-4](Linear HEI-4)).
 - 2026-07-13: first audit run caught RUSTSEC-2026-0185 (quinn-proto 0.11.14, high 7.5, remote memory exhaustion) + RUSTSEC-2026-0190 (anyhow unsound warning). Both fixed by `cargo update` the same day, before the gate was even wired into CI.

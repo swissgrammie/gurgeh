@@ -20,6 +20,8 @@ name = "gurgeh"
 path = "src/main.rs"
 
 [dependencies]
+gurgeh-feed = { path = "../gurgeh-feed" }
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
 gurgeh-schema = { path = "../gurgeh-schema" }
 gurgeh-reader = { path = "../gurgeh-reader" }
 gurgeh-storage = { path = "../gurgeh-storage" }
@@ -35,9 +37,9 @@ tokio = { version = "1", features = ["full"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 toml = "1.1.2"
 sha2 = "0.11.0"
+tempfile = "3"
 
 [dev-dependencies]
-tempfile = "3"
 wiremock = "0.6"
 tower = { version = "0.5", features = ["util"] }
 

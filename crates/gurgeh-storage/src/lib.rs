@@ -15,6 +15,7 @@ pub mod filter;
 pub mod index;
 pub mod layout;
 pub mod store;
+pub mod team_store;
 
 pub use error::{Result, StorageError};
 pub use filter::{

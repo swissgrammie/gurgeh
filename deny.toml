@@ -10,6 +10,10 @@ all-features = true
 # without blocking patches; it does not exempt unsound or yanked crates.
 version = 2
 yanked = "deny"
+# 2026-12-18; revisit 2027-03-18: Linear HEI-4
+# Local and CI builds select serial; releases rely on stable Rust 1.95.0.
+# ed25519-dalek and age's x25519-dalek require v4, blocking the v5.1.0 fix.
+ignore = ["RUSTSEC-2026-0620"]
 
 [licenses]
 version = 2

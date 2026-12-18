@@ -95,6 +95,46 @@ impl StorageLayout {
         self.root.join("locks").join(format!("{project_hash}.lock"))
     }
 
+    pub fn teams_dir(&self) -> PathBuf {
+        self.root.join("teams")
+    }
+
+    pub fn team_dir(&self, team: &str) -> PathBuf {
+        self.teams_dir().join(team)
+    }
+
+    pub fn team_config_path(&self, team: &str) -> PathBuf {
+        self.team_dir(team).join("team.json")
+    }
+
+    pub fn team_invites_path(&self, team: &str) -> PathBuf {
+        self.team_dir(team).join("invites.json")
+    }
+
+    pub fn team_feed_dir(&self, team: &str) -> PathBuf {
+        self.team_dir(team).join("feed")
+    }
+
+    pub fn team_peer_dir(&self, team: &str, device: &str) -> PathBuf {
+        self.team_dir(team).join("peers").join(device)
+    }
+
+    pub fn team_blobs_dir(&self, team: &str) -> PathBuf {
+        self.team_dir(team).join("blobs")
+    }
+
+    pub fn team_pending_dir(&self, team: &str) -> PathBuf {
+        self.team_dir(team).join("pending")
+    }
+
+    pub fn team_quarantine_dir(&self, team: &str) -> PathBuf {
+        self.team_dir(team).join("quarantine")
+    }
+
+    pub fn team_outbox_dir(&self, team: &str) -> PathBuf {
+        self.team_dir(team).join("outbox")
+    }
+
     // ── Temp files for atomic writes ─────────────────────────
 
     pub fn session_tmp_path(&self, project_hash: &str, session_id: &uuid::Uuid) -> PathBuf {
@@ -151,6 +191,26 @@ fn dirs_home() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn approved_logbook_layout_keeps_feed_outbox_and_quarantine_separate() {
+        let layout = super::StorageLayout::new("/g");
+        assert_eq!(
+            layout.team_feed_dir("0123456789abcdef"),
+            std::path::PathBuf::from("/g/teams/0123456789abcdef/feed")
+        );
+        assert_eq!(
+            layout.team_outbox_dir("0123456789abcdef"),
+            std::path::PathBuf::from("/g/teams/0123456789abcdef/outbox")
+        );
+        assert_eq!(
+            layout.team_quarantine_dir("0123456789abcdef"),
+            std::path::PathBuf::from("/g/teams/0123456789abcdef/quarantine")
+        );
+        assert_eq!(
+            layout.team_peer_dir("0123456789abcdef", "ed25519-device"),
+            std::path::PathBuf::from("/g/teams/0123456789abcdef/peers/ed25519-device")
+        );
+    }
     use super::*;
 
     /// Env mutation is process-global; serialize the tests that touch it.

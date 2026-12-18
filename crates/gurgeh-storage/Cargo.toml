@@ -12,6 +12,7 @@ thiserror.workspace = true
 rusqlite.workspace = true
 chrono.workspace = true
 uuid.workspace = true
+tempfile = "3"
 
 [dev-dependencies]
 rusqlite.workspace = true

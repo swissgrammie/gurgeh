@@ -22,7 +22,8 @@ Use conventional commit types: `feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `
 
 ## Project Structure
 
-Rust Cargo workspace with 5 crates:
+Rust Cargo workspace with 6 crates:
+- `gurgeh-feed` — signed and sealed team feed protocol
 - `gurgeh-schema` — data types (Session, Run, Prompt, Task, Message, etc.)
 - `gurgeh-reader` — JSONL parsing, jj/git integration, run grouping, prompt extraction (`prompts.rs`, `tasks.rs`, `git.rs`, `commit.rs`)
 - `gurgeh-storage` — SQLite index + filesystem session/run/prompt storage

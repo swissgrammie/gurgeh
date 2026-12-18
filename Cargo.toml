@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/gurgeh-schema",
+    "crates/gurgeh-feed",
     "crates/gurgeh-reader",
     "crates/gurgeh-storage",
     "crates/gurgeh-cli",

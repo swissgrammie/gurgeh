@@ -92,7 +92,11 @@ fn fresh_db_is_stamped_with_the_latest_schema_version() {
 
     SqliteIndex::open(&path).unwrap();
 
-    assert_eq!(user_version(&path), 2, "fresh DB lands on the ladder's top");
+    assert_eq!(
+        user_version(&path),
+        i64::from(SqliteIndex::SCHEMA_VERSION),
+        "fresh DB lands on the ladder's top"
+    );
     let tables = table_names(&path);
     assert!(
         tables.contains(&"events".to_string()),
@@ -113,7 +117,7 @@ fn legacy_unversioned_db_migrates_in_place_preserving_rows() {
 
     let idx = SqliteIndex::open(&path).unwrap();
 
-    assert_eq!(user_version(&path), 2);
+    assert_eq!(user_version(&path), i64::from(SqliteIndex::SCHEMA_VERSION));
     assert_eq!(idx.session_count().unwrap(), 1, "existing rows survive");
     assert_eq!(
         column_count(&path, "sessions", "prompt_id"),
@@ -133,7 +137,7 @@ fn pre_prompt_id_db_gains_the_column_via_checked_migration() {
 
     SqliteIndex::open(&path).unwrap();
 
-    assert_eq!(user_version(&path), 2);
+    assert_eq!(user_version(&path), i64::from(SqliteIndex::SCHEMA_VERSION));
     assert_eq!(column_count(&path, "sessions", "prompt_id"), 1);
 }
 
@@ -164,5 +168,26 @@ fn reopening_a_migrated_db_is_a_no_op() {
     let path = tmp.path().join("index.db");
     SqliteIndex::open(&path).unwrap();
     SqliteIndex::open(&path).unwrap();
-    assert_eq!(user_version(&path), 2);
+    assert_eq!(user_version(&path), i64::from(SqliteIndex::SCHEMA_VERSION));
+}
+
+#[test]
+fn approved_team_index_upgrades_version_two_without_losing_existing_rows() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("index.db");
+    fabricate_legacy_db(&path, true);
+    SqliteIndex::open(&path).unwrap();
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "DROP TABLE team_entries; DROP TABLE team_heads; PRAGMA user_version = 2;",
+        )
+        .unwrap();
+    }
+    let idx = SqliteIndex::open(&path).unwrap();
+    assert_eq!(idx.session_count().unwrap(), 1);
+    assert_eq!(user_version(&path), 3);
+    let tables = table_names(&path);
+    assert!(tables.contains(&"team_entries".to_string()));
+    assert!(tables.contains(&"team_heads".to_string()));
 }

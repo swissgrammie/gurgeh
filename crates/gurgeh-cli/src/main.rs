@@ -177,8 +177,58 @@ enum Commands {
         #[command(subcommand)]
         action: LogAction,
     },
+    /// Import verified entries from a shared folder
+    Share {
+        #[command(subcommand)]
+        action: ShareAction,
+    },
+    /// Manage a serverless team logbook
+    Team {
+        #[command(subcommand)]
+        action: TeamAction,
+    },
     /// Print version info
     Version,
+}
+
+#[derive(Subcommand)]
+enum ShareAction {
+    /// Synchronize encrypted team files
+    Sync { team: String },
+}
+
+#[derive(Subcommand)]
+enum TeamAction {
+    /// Show the verified team roster and feed heads
+    Status { team: String },
+    /// Create a team and its first signed, sealed entry
+    Init {
+        name: String,
+        #[arg(long)]
+        member: String,
+        #[arg(long)]
+        carrier: PathBuf,
+    },
+    /// Create a single-use invitation
+    Invite {
+        team: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long, default_value = "voting")]
+        role: String,
+        #[arg(long, default_value_t = 7)]
+        expires_days: i64,
+    },
+    /// Show join requests and their safety codes
+    Requests { team: String },
+    /// Accept a request after comparing its safety code
+    Accept { team: String, device: String },
+    /// Send a sealed request using an invitation
+    Join {
+        token: String,
+        #[arg(long)]
+        carrier: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -306,8 +356,122 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Commands::HookHandler { event } => run_hook_handler(&event),
         Commands::Hooks { action } => cmd_hooks(action),
         Commands::Log { action } => cmd_log(action),
+        Commands::Share { action } => cmd_share(action),
+        Commands::Team { action } => cmd_team(action),
         Commands::Version => {
             println!("gurgeh {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+    }
+}
+
+fn cmd_share(action: ShareAction) -> Result<(), Box<dyn std::error::Error>> {
+    match action {
+        ShareAction::Sync { team } => {
+            let ctx = gurgeh_cli::team::TeamCtx {
+                layout: gurgeh_storage::StorageLayout::default_location()
+                    .ok_or("home directory is unavailable")?,
+                keystore: gurgeh_cli::keystore::open_keystore(),
+            };
+            let report = gurgeh_cli::share::sync(&ctx, &team)?;
+            println!(
+                "accepted {}  pending {}  quarantined {}  not for this device {}",
+                report.accepted, report.pending, report.quarantined, report.not_for_us
+            );
+            Ok(())
+        }
+    }
+}
+
+fn cmd_team(action: TeamAction) -> Result<(), Box<dyn std::error::Error>> {
+    match action {
+        TeamAction::Status { team } => {
+            let ctx = gurgeh_cli::team::TeamCtx {
+                layout: gurgeh_storage::StorageLayout::default_location()
+                    .ok_or("home directory is unavailable")?,
+                keystore: gurgeh_cli::keystore::open_keystore(),
+            };
+            for line in gurgeh_cli::team::status(&ctx, &team)? {
+                println!("{line}");
+            }
+            Ok(())
+        }
+        TeamAction::Init {
+            name,
+            member,
+            carrier,
+        } => {
+            let layout = gurgeh_storage::StorageLayout::default_location()
+                .ok_or("home directory is unavailable")?;
+            let ctx = gurgeh_cli::team::TeamCtx {
+                layout,
+                keystore: gurgeh_cli::keystore::open_keystore(),
+            };
+            let team = gurgeh_cli::team::init(&ctx, &name, &member, &carrier)?;
+            println!("created team {}  team_id {}", team.team_name, team.team_id);
+            println!("this device {}  role admin", team.device_id);
+            println!("warning: add a second admin before relying on this team");
+            Ok(())
+        }
+        TeamAction::Invite {
+            team,
+            name,
+            role,
+            expires_days,
+        } => {
+            let role = match role.as_str() {
+                "admin" => gurgeh_feed::member::Role::Admin,
+                "voting" => gurgeh_feed::member::Role::Voting,
+                "observer" => gurgeh_feed::member::Role::Observer,
+                _ => return Err("role must be admin, voting or observer".into()),
+            };
+            let duration = chrono::Duration::try_days(expires_days).ok_or("invalid expiry")?;
+            let expiry = chrono::Utc::now()
+                .checked_add_signed(duration)
+                .ok_or("invalid expiry")?;
+            let ctx = gurgeh_cli::team::TeamCtx {
+                layout: gurgeh_storage::StorageLayout::default_location()
+                    .ok_or("home directory is unavailable")?,
+                keystore: gurgeh_cli::keystore::open_keystore(),
+            };
+            println!(
+                "{}",
+                gurgeh_cli::team::invite(&ctx, &team, &name, role, expiry)?
+            );
+            Ok(())
+        }
+        TeamAction::Requests { team } => {
+            let ctx = gurgeh_cli::team::TeamCtx {
+                layout: gurgeh_storage::StorageLayout::default_location()
+                    .ok_or("home directory is unavailable")?,
+                keystore: gurgeh_cli::keystore::open_keystore(),
+            };
+            for request in gurgeh_cli::team::requests(&ctx, &team)? {
+                println!(
+                    "{}  {}  safety code {}",
+                    request.name, request.device_id, request.safety_code
+                );
+            }
+            Ok(())
+        }
+        TeamAction::Accept { team, device } => {
+            let ctx = gurgeh_cli::team::TeamCtx {
+                layout: gurgeh_storage::StorageLayout::default_location()
+                    .ok_or("home directory is unavailable")?,
+                keystore: gurgeh_cli::keystore::open_keystore(),
+            };
+            gurgeh_cli::team::accept(&ctx, &team, &device)?;
+            println!("device added: {device}");
+            Ok(())
+        }
+        TeamAction::Join { token, carrier } => {
+            let ctx = gurgeh_cli::team::TeamCtx {
+                layout: gurgeh_storage::StorageLayout::default_location()
+                    .ok_or("home directory is unavailable")?,
+                keystore: gurgeh_cli::keystore::open_keystore(),
+            };
+            let code = gurgeh_cli::team::join(&ctx, &token, &carrier)?;
+            println!("join request sent; compare this safety code with an admin: {code}");
             Ok(())
         }
     }

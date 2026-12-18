@@ -31,12 +31,15 @@ pub mod gitlab;
 pub mod hooks;
 pub mod hooks_config;
 pub mod ingest;
+pub mod keystore;
 pub mod log_cmd;
 pub mod mr_init;
 pub mod mr_update;
 pub mod remote;
 pub mod review;
 pub mod server;
+pub mod share;
+pub mod team;
 
 use gurgeh_storage::{LocalStore, StorageLayout};
 

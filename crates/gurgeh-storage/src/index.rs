@@ -93,6 +93,15 @@ pub struct PendingMrUpdate {
     pub status: String,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct TeamIndexEntry {
+    pub device_id: String,
+    pub seq: u64,
+    pub entry_hash: String,
+    pub kind: String,
+    pub body: serde_json::Value,
+}
+
 #[derive(Debug)]
 pub struct SqliteIndex {
     conn: Connection,
@@ -104,6 +113,7 @@ type Migration = fn(&rusqlite::Connection) -> rusqlite::Result<()>;
 const MIGRATIONS: &[Migration] = &[
     SqliteIndex::migrate_v0_baseline,
     SqliteIndex::migrate_v1_event_substrate,
+    SqliteIndex::migrate_v2_team,
 ];
 
 impl SqliteIndex {
@@ -129,8 +139,8 @@ impl SqliteIndex {
 
     /// Latest index.db schema version this binary understands (§6.2 ladder).
     /// 1 = today's tables, versioned; 2 = v3 event substrate (events +
-    /// `log_heads`).
-    pub const SCHEMA_VERSION: u32 = 2;
+    /// `log_heads`); 3 = team feed index.
+    pub const SCHEMA_VERSION: u32 = 3;
 
     /// Run the `PRAGMA user_version` migration ladder (design §6.2). Each
     /// migration runs in one transaction and sets `user_version` as its last
@@ -300,6 +310,72 @@ impl SqliteIndex {
             );
             ",
         )
+    }
+
+    fn migrate_v2_team(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS team_entries (
+                team_id TEXT NOT NULL,
+                device_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                entry_hash TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                body TEXT NOT NULL,
+                PRIMARY KEY (team_id, device_id, seq, entry_hash)
+            );
+            CREATE INDEX IF NOT EXISTS idx_team_entries_kind ON team_entries(team_id, kind);
+            CREATE TABLE IF NOT EXISTS team_heads (
+                team_id TEXT NOT NULL,
+                device_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                entry_hash TEXT NOT NULL,
+                PRIMARY KEY (team_id, device_id)
+            );",
+        )
+    }
+
+    /// Replace the rebuildable index for a team with its verified feed set.
+    pub fn replace_team_entries(&self, team_id: &str, entries: &[TeamIndexEntry]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM team_entries WHERE team_id = ?1", [team_id])?;
+        tx.execute("DELETE FROM team_heads WHERE team_id = ?1", [team_id])?;
+        for entry in entries {
+            let seq = i64::try_from(entry.seq).map_err(|error| {
+                StorageError::EventCanonicalization(format!(
+                    "team sequence exceeds SQLite integer range: {error}"
+                ))
+            })?;
+            tx.execute("INSERT INTO team_entries (team_id, device_id, seq, entry_hash, kind, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![team_id, entry.device_id, seq, entry.entry_hash, entry.kind, serde_json::to_string(&entry.body)?])?;
+            tx.execute("INSERT INTO team_heads (team_id, device_id, seq, entry_hash) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(team_id, device_id) DO UPDATE SET seq=excluded.seq, entry_hash=excluded.entry_hash WHERE excluded.seq > team_heads.seq", params![team_id, entry.device_id, seq, entry.entry_hash])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn team_entries(&self, team_id: &str) -> Result<Vec<TeamIndexEntry>> {
+        let mut statement = self.conn.prepare("SELECT device_id, seq, entry_hash, kind, body FROM team_entries WHERE team_id = ?1 ORDER BY device_id, seq, entry_hash")?;
+        let rows = statement.query_map([team_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (device_id, seq, entry_hash, kind, body) = row?;
+            Ok(TeamIndexEntry {
+                device_id,
+                seq: u64::try_from(seq).map_err(|error| {
+                    StorageError::EventCanonicalization(format!("negative team sequence: {error}"))
+                })?,
+                entry_hash,
+                kind,
+                body: serde_json::from_str(&body)?,
+            })
+        })
+        .collect()
     }
 
     // ── Session index operations ─────────────────────────────

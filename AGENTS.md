@@ -58,6 +58,7 @@ sessions. The --all flag is there when you need the global view.
 ```
 crates/
   gurgeh-schema/    — Rust structs (serde), the canonical Session type
+  gurgeh-feed/      — Signed and sealed team feed protocol
   gurgeh-reader/    — JSONL parser, jj reader, session assembly, keyword unexplained detection
   gurgeh-storage/   — Local storage (JSON files + SQLite index)
   gurgeh-cli/       — CLI commands (clap), local HTTP server (axum)
@@ -148,6 +149,7 @@ Non-negotiable:
 - Toolchain is PINNED: `rust-toolchain.toml` = 1.95.0 (matches the Nix
   devshell and CI). Upgrading the lint set is a conscious edit of the pin,
   not an incidental `@stable` drift.
+- RUSTSEC-2026-0620: `.cargo/config.toml` selects curve25519-dalek's serial backend; `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, or target-specific rustflags replace it, including in dist release builds. `scripts/check-curve-backend.sh` checks CI's effective backend.
 - Cargo.toml members opt in via `[lints] workspace = true` — new crates
   must add the same block.
 - Tests use `PATH=/usr/bin:/bin:/usr/local/bin:$PATH` (the jjhouse shim

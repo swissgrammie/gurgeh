@@ -22,6 +22,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Check curve25519 backend
+        run: bash scripts/check-curve-backend.sh
       - name: rustfmt
         run: cargo fmt --check
       - name: clippy

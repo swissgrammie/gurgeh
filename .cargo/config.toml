@@ -1,0 +1,3 @@
+# RUSTSEC-2026-0620 mitigation and override caveats are documented in AGENTS.md.
+[build]
+rustflags = ["--cfg", 'curve25519_dalek_backend="serial"']
