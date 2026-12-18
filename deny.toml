@@ -1,13 +1,13 @@
 # cargo-deny policy (BUSINESS_PLAN §12.2: supply-chain scanning).
-# Run locally with `cargo deny check`; CI enforces it on every push.
+# Run locally with `cargo deny --locked check --warn unmaintained`, as in CI.
 
 [graph]
 all-features = true
 
 [advisories]
-# Advisories are enforced by cargo-audit in CI (fail on new vulns); here we
-# only keep deny's db check as a second witness. Unsound/unmaintained are
-# warnings — triaged via the runbook, not auto-failing the build.
+# Both cargo-audit and cargo-deny reject vulnerabilities in CI. The CI
+# command prints unmaintained notices as warnings so they remain visible
+# without blocking patches; it does not exempt unsound or yanked crates.
 version = 2
 yanked = "deny"
 

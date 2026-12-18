@@ -8,9 +8,9 @@
 |---|---|---|
 | `supply-chain` job in `ci.yml` | every push/PR | dependency changes vs current advisory DB |
 | `audit.yml` (Mondays 06:00 UTC + manual) | weekly | NEW advisories against unchanged code |
-| `cargo deny check` (same CI job) | every push/PR | license/ban/source policy drift, yanked crates |
+| `cargo deny --locked check --warn unmaintained` (same CI job) | every push/PR | vulnerabilities, unsound or yanked crates, license/ban/source policy drift |
 
-A red run on either workflow is the alert. There is no silent path: both fail loudly.
+A red run on either workflow is the alert. Unmaintained dependencies are still reported as warnings in both scanners; read and triage those findings even when the run passes.
 
 ## Triage steps (agent-runnable; founder decides on releases)
 
@@ -19,7 +19,7 @@ A red run on either workflow is the alert. There is no silent path: both fail lo
 3. **Fix**: usually `cargo update -p <crate>` (semver-compatible). If the fix needs a major bump or upstream hasn't released one:
    - reachable/exploitable → founder decision on mitigation timeline (may warrant a patch release)
    - not reachable → add a dated `[advisories] ignore` entry to `deny.toml`/`audit.toml` **with the Linear issue linked** and a revisit date. Never ignore without a paper trail.
-4. **Verify**: `cargo audit && cargo deny check && cargo test --workspace` green, push, confirm CI green.
+4. **Verify**: `cargo audit && cargo deny --locked check --warn unmaintained && cargo machete && cargo test --workspace --locked` green, push, confirm CI green.
 5. **Release call (founder-only)**: if the fixed dependency ships in released binaries and the vulnerability is reachable, founder decides whether to cut a patch release (release checklist in PLAN-DEVOPS when it lands — ITW-41).
 
 ## Policy files
