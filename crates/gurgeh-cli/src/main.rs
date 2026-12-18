@@ -198,6 +198,33 @@ enum ShareAction {
 }
 
 #[derive(Subcommand)]
+enum LinkAction {
+    /// Publish one Infinitary project's bulletin and logbook to the team
+    Publish {
+        team: String,
+        /// The trial project's key, name or id; no other project is followed
+        #[arg(long)]
+        project: String,
+        /// Private licence list (JSON); never kept in a public repository
+        #[arg(long)]
+        licence_list: PathBuf,
+        #[arg(long, default_value = "infinitary-axi")]
+        axi: PathBuf,
+        /// Publish what is waiting and stop
+        #[arg(long)]
+        once: bool,
+    },
+    /// Serve teammates' entries to Infinitary as a loopback MCP server
+    Reader {
+        team: String,
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+        #[arg(long, default_value_t = 15)]
+        interval_secs: u64,
+    },
+}
+
+#[derive(Subcommand)]
 enum TeamAction {
     /// Show the verified team roster and feed heads
     Status { team: String },
@@ -228,6 +255,11 @@ enum TeamAction {
         token: String,
         #[arg(long)]
         carrier: PathBuf,
+    },
+    /// Share Infinitary work with the team and read teammates' work back
+    Link {
+        #[command(subcommand)]
+        action: LinkAction,
     },
 }
 
@@ -383,6 +415,23 @@ fn cmd_share(action: ShareAction) -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
+fn cmd_link(action: LinkAction) -> Result<(), Box<dyn std::error::Error>> {
+    match action {
+        LinkAction::Publish {
+            team,
+            project,
+            licence_list,
+            axi,
+            once,
+        } => gurgeh_cli::link::run_publisher(&team, &project, &licence_list, axi, once),
+        LinkAction::Reader {
+            team,
+            port,
+            interval_secs,
+        } => gurgeh_cli::link::run_reader(&team, port, interval_secs),
+    }
+}
+
 fn cmd_team(action: TeamAction) -> Result<(), Box<dyn std::error::Error>> {
     match action {
         TeamAction::Status { team } => {
@@ -474,6 +523,7 @@ fn cmd_team(action: TeamAction) -> Result<(), Box<dyn std::error::Error>> {
             println!("join request sent; compare this safety code with an admin: {code}");
             Ok(())
         }
+        TeamAction::Link { action } => cmd_link(action),
     }
 }
 

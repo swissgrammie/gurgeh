@@ -171,6 +171,16 @@ or `resume.json`. The script collects no emails — public GitHub profile fields
 and repo metadata only. The register is for targeting (individual outreach),
 never bulk cold email (UK GDPR/PECR).
 
+## Infinitary link (team publisher and reader)
+
+`crates/gurgeh-cli/src/link/` publishes one Infinitary project's bulletin and
+logbook to the team feed (`gurgeh team link publish`) and serves teammates'
+entries to Infinitary as a loopback MCP server (`gurgeh team link reader`).
+The publisher reads `infinitary-axi` (watch + `api inf:tasks:detail`); only
+`link/acl.rs` decides what leaves. The licence list it cleans against is
+private people data: pass it with `--licence-list`, never commit one. Sessions
+are never published by this path. Details: docs/team-logbook.md, "Infinitary link".
+
 ## Maintaining this file
 
 This file is maintained by agents as they learn durable project knowledge:

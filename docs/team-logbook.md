@@ -56,6 +56,41 @@ a zero byte, and the entry hash. Each device increments its own sequence and
 links to its previous signed entry. Timestamps and carrier ordering do not
 establish feed order.
 
-The separate integration producing bulletin and logbook contents must define
-and enforce its own content policy. The carrier is a file boundary, not a
-Syncthing installation or a guarantee of real-time delivery.
+The producer of bulletin and logbook contents must define and enforce its own
+content policy; `gurgeh team link` below is the Infinitary one. The carrier is
+a file boundary, not a Syncthing installation or a guarantee of real-time
+delivery.
+
+## Infinitary link
+
+`gurgeh team link publish <team> --project <key|name|id> --licence-list <file>
+[--axi <path>] [--once]` follows `infinitary-axi watch` on `inf:tasks:delta` and `inf:tasks` (task
+deltas and whole-board pushes) and reads `api inf:tasks:detail` by task id, for that one project.
+Starting it is the opt-in; it never publishes sessions. A task whose record is
+gone from the board is skipped; any other read failure stops it.
+
+`gurgeh team link reader <team> [--port] [--interval-secs]` serves the verified
+entries at `127.0.0.1` as an MCP server (streamable HTTP, protocol 2025-06-18):
+tools `team_now` and `entries_for_board_item` (both read-only) and the resource
+`team-link://feed`, announced as updated after changes settle.
+
+Cleaning is by the private licence list, never committed to this repository. It
+is the team-board runbook's list: `computers`, `accounts`, `signIns`,
+`customers`, `customerRepos`, `licenceFileNames` and `licenceKeyPatterns`
+(`[{kind?, re}]`) are all required, `codeLinesMax` defaults to 12, `status` is
+accepted and unknown keys are refused. Names match after folding case,
+apostrophes, dashes and whitespace. An entry holding anything on the list, or a
+code block over the limit, is refused whole; text that passes goes through
+`redact_for_egress`. A goal naming a customer is withheld; a task in a customer
+repository sends its bulletin only.
+
+Entry bodies (`kind` is `bulletin` or `logbook`):
+
+- bulletin: `who`, `task`, `title`, `goal` (or null with `goal_withheld`),
+  `state`, `board_item`.
+- logbook: `who`, `task`, `board_item`, `kind` (`plan`, `card`, `report`,
+  `check` or `choice`), `text`, `at` (integer milliseconds), `item` (a stable
+  id that keeps an entry from being listed twice).
+
+`board_item` is the first Linear issue (`https://linear.app/<ws>/issue/<KEY-N>`)
+or Trello card (`https://trello.com/c/<id>`) link in the task's goal, or null.
