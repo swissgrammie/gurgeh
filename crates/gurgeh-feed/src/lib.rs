@@ -20,6 +20,7 @@ pub mod error;
 pub mod import;
 pub mod invite;
 pub mod keys;
+pub mod live;
 pub mod member;
 pub mod roster;
 pub mod seal;

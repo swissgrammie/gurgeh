@@ -233,8 +233,13 @@ pub fn append(
     kind: &str,
     body: serde_json::Value,
 ) -> Result<SignedEntry> {
-    if !matches!(kind, kind::BULLETIN | kind::LOGBOOK) {
-        return Err("only bulletin and logbook entries are supported".into());
+    if !matches!(
+        kind,
+        kind::BULLETIN | kind::LOGBOOK | kind::REVIEW | kind::PROMOTE | kind::INTENT
+    ) {
+        return Err(
+            "only bulletin, logbook, review, promote and intent entries are supported".into(),
+        );
     }
     let cfg = load_config(ctx, team_id)?;
     let lock_path = ctx.layout.team_dir(team_dir(team_id)?).join("writer.lock");
@@ -373,12 +378,13 @@ pub(crate) fn recover_outbox(ctx: &TeamCtx, cfg: &crate::team::TeamConfig) -> Re
             .ok_or("invalid outbox filename")?;
         let bytes = std::fs::read(&path)?;
         if name == "join.age" || name.starts_with("welcome-") {
-            let target = if name == "join.age" {
-                format!("join-{}.age", cfg.device_id.replace(':', "-"))
+            let written = if name == "join.age" {
+                let target = format!("join-{}.age", cfg.device_id.replace(':', "-"));
+                carrier.write_join_request(&target, &bytes)
             } else {
-                name.to_owned()
+                carrier.write_bundle(name, &bytes)
             };
-            match carrier.write_bundle(&target, &bytes) {
+            match written {
                 Ok(_) => {}
                 Err(gurgeh_feed::FeedError::AlreadyExists(path)) => {
                     eprintln!("carrier bundle differs from outbox: {}", path.display());
@@ -643,9 +649,10 @@ mod tests {
             "ben",
             Role::Voting,
             chrono::Utc::now() + chrono::Duration::days(7),
+            None,
         )
         .unwrap();
-        join(&ben, &token, &folder_a).unwrap();
+        join(&ben, &token, &folder_a, None).unwrap();
         let mut ben_cfg = load_config(&ben, &cfg.team_id).unwrap();
         accept(&ana, &cfg.team_id, &ben_cfg.device_id).unwrap();
         let entry = append(

@@ -26,6 +26,9 @@ pub struct Invite {
     pub team_name: String,
     pub admins: Vec<PublicDevice>,
     pub carrier_hint: Option<String>,
+    /// The inviting device's Syncthing ID, so the joiner can pair with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub syncthing_device_id: Option<String>,
     pub code: String,
     pub name: String,
     pub role: Role,
@@ -101,6 +104,9 @@ pub struct JoinRequest {
     pub name: String,
     pub device: PublicDevice,
     pub invite_id: String,
+    /// The joiner's Syncthing ID, so the admin can share the team folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub syncthing_device_id: Option<String>,
     /// HMAC-SHA256(key = invite code, msg = JCS(device)), base64url.
     pub proof: String,
 }
@@ -122,13 +128,19 @@ pub struct SignedJoinRequest {
 impl SignedJoinRequest {
     /// # Errors
     /// Serialization errors.
-    pub fn create(invite: &Invite, name: &str, keys: &DeviceKeys) -> Result<Self> {
+    pub fn create(
+        invite: &Invite,
+        name: &str,
+        keys: &DeviceKeys,
+        syncthing_device_id: Option<String>,
+    ) -> Result<Self> {
         let device = keys.public();
         let request = JoinRequest {
             team_id: invite.team_id.clone(),
             name: name.to_string(),
             proof: proof(&invite.code, &device)?,
             invite_id: invite_id(&invite.code),
+            syncthing_device_id,
             device,
         };
         let msg = [JOIN_NAMESPACE, canonical_json(&request)?.as_bytes()].concat();
@@ -212,6 +224,7 @@ mod tests {
             team_name: "payments".into(),
             admins: vec![admin.public()],
             carrier_hint: Some("syncthing".into()),
+            syncthing_device_id: None,
             code: "9QF2MT7CHW4PKD3R".into(),
             name: "ben".into(),
             role: Role::Voting,
@@ -236,7 +249,7 @@ mod tests {
             DeviceKeys::generate().unwrap(),
         );
         let inv = invite(&a);
-        let req = SignedJoinRequest::create(&inv, "ben", &b).unwrap();
+        let req = SignedJoinRequest::create(&inv, "ben", &b, None).unwrap();
         req.verify().unwrap();
         assert!(req.request.proves(&inv.code).unwrap());
         assert!(!req.request.proves("WRONGCODE0000000").unwrap());

@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use tokio::sync::{broadcast, mpsc};
 
 use super::model::Model;
+use crate::room::Room;
 use crate::team::TeamCtx;
 
 const SUPPORTED: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -27,15 +28,40 @@ pub struct Reader {
     model: RwLock<Model>,
     resource_uri: String,
     updates: broadcast::Sender<()>,
+    room: Option<Arc<Room>>,
 }
 
 impl Reader {
     pub fn new(model: Model, resource_uri: &str) -> Arc<Self> {
+        Self::with_room(model, resource_uri, None)
+    }
+
+    /// A reader that also offers the room's tools.
+    pub fn with_room(model: Model, resource_uri: &str, room: Option<Arc<Room>>) -> Arc<Self> {
         Arc::new(Self {
             model: RwLock::new(model),
             resource_uri: resource_uri.to_owned(),
             updates: broadcast::channel(16).0,
+            room,
         })
+    }
+
+    /// Tell subscribers the resource changed (after a write changed the verified entries).
+    pub fn announce(&self) {
+        self.updates.send(()).ok();
+    }
+
+    /// Reload the room's view of the folder and announce it when it changed.
+    pub fn refresh(&self) {
+        let Some(room) = &self.room else { return };
+        match room.reload() {
+            Ok(fresh) => {
+                if self.replace(fresh) {
+                    self.announce();
+                }
+            }
+            Err(e) => eprintln!("could not read the team entries: {e}"),
+        }
     }
 
     fn model(&self) -> Model {
@@ -81,15 +107,24 @@ fn tool_list() -> Value {
     ])
 }
 
-fn call_tool(reader: &Reader, params: &Value) -> Option<String> {
+fn call_tool(reader: &Reader, params: &Value) -> Option<Result<String, String>> {
+    let name = params.get("name").and_then(Value::as_str)?;
     let model = reader.model();
-    match params.get("name").and_then(Value::as_str)? {
-        "team_now" => Some(model.team_now()),
+    match name {
+        "team_now" => Some(Ok(model.team_now())),
         "entries_for_board_item" => {
             let item = params.get("arguments")?.get("board_item")?.as_str()?;
-            Some(model.entries_for_board_item(item))
+            Some(Ok(model.entries_for_board_item(item)))
         }
-        _ => None,
+        _ => {
+            let room = reader.room.as_ref()?;
+            let args = params.get("arguments").cloned().unwrap_or(Value::Null);
+            let result = room.call(name, &args, &model)?;
+            if result.is_ok() && crate::room::WRITE_TOOLS.contains(&name) {
+                reader.refresh();
+            }
+            Some(result)
+        }
     }
 }
 
@@ -114,9 +149,24 @@ pub fn handle_rpc(reader: &Reader, request: &Value) -> Option<Value> {
             })
         }
         "ping" | "resources/subscribe" | "resources/unsubscribe" => json!({}),
-        "tools/list" => json!({"tools": tool_list()}),
+        "tools/list" => {
+            let mut tools = tool_list();
+            if reader.room.is_some() {
+                if let (Some(all), Some(room_tools)) =
+                    (tools.as_array_mut(), crate::room::tool_list().as_array())
+                {
+                    all.extend(room_tools.iter().cloned());
+                }
+            }
+            json!({"tools": tools})
+        }
         "tools/call" => match call_tool(reader, &params) {
-            Some(text) => json!({"content": [{"type": "text", "text": text}], "isError": false}),
+            Some(Ok(text)) => {
+                json!({"content": [{"type": "text", "text": text}], "isError": false})
+            }
+            Some(Err(text)) => {
+                json!({"content": [{"type": "text", "text": text}], "isError": true})
+            }
             None => return Some(error(id, -32602, "unknown tool or missing board_item")),
         },
         "resources/list" => json!({"resources": [{
@@ -173,7 +223,9 @@ async fn loopback_only(request: Request, next: Next) -> Response {
 }
 
 async fn post_mcp(State(reader): State<Arc<Reader>>, Json(body): Json<Value>) -> Response {
-    let (answers, initialize) = match &body {
+    // Tools write files and open sockets; keep them off the async threads.
+    let work = body.clone();
+    let Ok((answers, initialize)) = tokio::task::spawn_blocking(move || match &work {
         Value::Array(batch) => (
             batch
                 .iter()
@@ -185,6 +237,10 @@ async fn post_mcp(State(reader): State<Arc<Reader>>, Json(body): Json<Value>) ->
             handle_rpc(&reader, single).into_iter().collect(),
             single.get("method").and_then(Value::as_str) == Some("initialize"),
         ),
+    })
+    .await
+    else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     if answers.is_empty() {
         return StatusCode::ACCEPTED.into_response();
@@ -279,7 +335,11 @@ pub async fn refresh_loop(
     loop {
         let make = Arc::clone(&make_ctx);
         let team = team_id.clone();
+        let room = reader.room.clone();
         let loaded = tokio::task::spawn_blocking(move || {
+            if let Some(room) = room {
+                return room.reload();
+            }
             let ctx = make()?;
             if let Err(e) = crate::share::sync(&ctx, &team) {
                 eprintln!("sync failed, serving the last verified entries: {e}");
@@ -308,6 +368,7 @@ mod tests {
     fn reader() -> Arc<Reader> {
         Reader::new(
             Model::from_entries(vec![TeamEntry {
+                hash: String::new(),
                 device: "a".into(),
                 seq: 0,
                 kind: "bulletin".into(),

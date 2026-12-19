@@ -187,6 +187,8 @@ Encryption is **mandatory** (F4) and happens **after signing**: sign, then encry
   feeds/<device_id>/<seq:012>-<entry_hash8>.age   # single writer per directory, never rewritten
   blobs/<sha256-of-ciphertext>.age                 # write-once
   bundles/                                         # optional drop zone for push carriers
+<team_id>-join/                                    # sibling folder, the only one shared before accept
+  requests/join-<device_id>.age                    # sealed join requests, write-once
 ```
 
 Each device writes **only its own `feeds/<device_id>/`**, so sync tools never see concurrent writes to the same file (F1 at the filesystem level). The protocol never trusts the carrier for ordering, completeness, honesty or deduplication. Every byte is verified.
@@ -227,6 +229,17 @@ pub struct SignedEntry { pub entry: FeedEntry, pub entry_hash: String, pub sig: 
 | `resend` | `{device_id, from_seq}`. Only meaningful on push carriers | `Sidetrack` resend request |
 | `promote` | `{subject, change_id, target: "trunk", coverage: {approved, quorum}, forced: bool}`. Valid when quorum is met, or when the author forces it | none; Co-op committed on acceptance |
 | `erase` | `{blob_digest, reason}` | none (new) |
+
+**Room bodies.** The team room (`crates/gurgeh-cli/src/room`) uses three of these kinds with narrower bodies, each carrying `at` in integer milliseconds. The author is always the signing device, never a body field.
+
+| Room action | `kind` | Body |
+|---|---|---|
+| comment, question | `logbook` | `{room:"comment", text, question?, options?}`; a question's entry hash is its `scope_root` |
+| ping | `logbook` | `{room:"ping", kind, text, target?, id}`; `id` is shared with the live copy |
+| progress | `logbook` | `{room:"progress", part, text}` |
+| ready | `review` | `{subject:{kind:"question", id:scope_root}, ready, choice}` |
+| decide now | `promote` | `{subject:{kind:"question", id:scope_root}, forced:true, choice, coverage:{ready, voters, required}}`; written by the host, who is the admin, not by the subject's author |
+| take / give back | `intent` | `{subject, part, action:"take"\|"give_back"}`; a part's `subject` is `{kind:"part", id}` |
 
 **Re-ingest stability carries over:** publishing the same v3 events twice yields the same `event_id`s, and receivers deduplicate by `event_id` (schema §4.2). A feed entry is new each time because its `seq` is new, but the facts inside it aren't duplicated.
 
@@ -278,7 +291,7 @@ join request sent. Ask Ana to accept.
 safety code: 4471 9023 1185
 ```
 
-Ben's Gurgeh writes `bundles/join-<ben-x1>.age`. It contains his name and public keys plus `HMAC(invite code, his keys)`. It is signed by Ben and encrypted to Ana's admin devices. This is Co-op's `ScriptKindJoinRequest` (`co-op/ScriptKind.h`). Ben can't read anything yet, because nothing has been encrypted to him.
+Ben's Gurgeh writes `<team_id>-join/requests/join-<ben-x1>.age`, in a sibling folder that is the only one shared with him before accept. It contains his name and public keys plus `HMAC(invite code, his keys)`. It is signed by Ben and encrypted to Ana's admin devices. This is Co-op's `ScriptKindJoinRequest` (`co-op/ScriptKind.h`). Ben can't read anything yet, because nothing has been encrypted to him.
 
 **Step 5: Ana accepts.** The board shows *"Join request: Ben (ben-x1) · invite 9QF2 ✔ · safety code 4471 9023 1185"*. Ana compares the safety code with Ben by voice, video or in person. The code is derived from both device keys and the `team_id`, like Signal safety numbers, and a man-in-the-middle can't make the codes match.
 
@@ -298,9 +311,10 @@ This publishes `member add {Ben, ben-x1 keys, voting, invite: 9QF2}` in Ana's fe
   feeds/<ana-mbp>/000000000000-a1….age   # genesis: Ana admin + policy
   feeds/<ana-mbp>/000000000001-c7….age   # member add Ben
   feeds/<ben-x1>/000000000000-e2….age    # Ben's first entry (heads = sees Ana@1)
-  bundles/join-<ben-x1>.age              # consumed; GC after accept is seen
   bundles/welcome-<ben-x1>.age           # history re-encrypted to Ben
   blobs/…                                 # transcripts, encrypted to roster
+<team_id>-join/
+  requests/join-<ben-x1>.age             # consumed; GC after accept is seen
 ```
 
 #### Other membership operations

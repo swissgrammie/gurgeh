@@ -1,5 +1,7 @@
-//! The reader's read model: verified bulletin and logbook entries from the
-//! local team index, shaped for the two questions the reader answers.
+//! The reader's read model: the verified entries of every kind from the local
+//! team index, with the verified roster when one could be read. `team_now` and
+//! `entries_for_board_item` answer from its bulletin and logbook entries; the
+//! team room folds the rest.
 
 use std::collections::BTreeMap;
 
@@ -8,12 +10,14 @@ use gurgeh_storage::index::SqliteIndex;
 use serde_json::Value;
 
 use super::acl::board_item;
+use crate::room::model::RosterView;
 use crate::team::{load_config, TeamCtx};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TeamEntry {
+    pub hash: String,
     pub device: String,
     pub seq: u64,
     pub kind: String,
@@ -23,6 +27,7 @@ pub struct TeamEntry {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Model {
     entries: Vec<TeamEntry>,
+    roster: Option<RosterView>,
 }
 
 const GOAL_SHOWN: usize = 200;
@@ -33,12 +38,12 @@ fn text<'a>(body: &'a Value, field: &str) -> &'a str {
 
 impl Model {
     pub fn from_entries(entries: Vec<TeamEntry>) -> Self {
-        let mut entries: Vec<_> = entries
-            .into_iter()
-            .filter(|e| e.kind == kind::BULLETIN || e.kind == kind::LOGBOOK)
-            .collect();
+        let mut entries = entries;
         entries.sort_by(|a, b| (&a.device, a.seq).cmp(&(&b.device, b.seq)));
-        Self { entries }
+        Self {
+            entries,
+            roster: None,
+        }
     }
 
     /// Read what the last synchronization verified.
@@ -48,6 +53,7 @@ impl Model {
         Ok(Self::from_entries(
             rows.into_iter()
                 .map(|r| TeamEntry {
+                    hash: r.entry_hash,
                     device: r.device_id,
                     seq: r.seq,
                     kind: r.kind,
@@ -55,6 +61,21 @@ impl Model {
                 })
                 .collect(),
         ))
+    }
+
+    /// Attach the verified roster; the room reads members and quorum from it.
+    #[must_use]
+    pub fn with_roster(mut self, roster: RosterView) -> Self {
+        self.roster = Some(roster);
+        self
+    }
+
+    pub fn roster(&self) -> Option<&RosterView> {
+        self.roster.as_ref()
+    }
+
+    pub fn entries(&self) -> &[TeamEntry] {
+        &self.entries
     }
 
     /// A short, stable identity: the reader notifies only when this changes.
@@ -152,6 +173,7 @@ mod tests {
             seq,
             kind: kind.into(),
             body,
+            hash: String::new(),
         }
     }
 

@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::room;
 use crate::team::TeamCtx;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -74,14 +75,43 @@ pub fn run_publisher(
     Ok(())
 }
 
+/// Where the live link listens and whom it sends to; `None` keeps the room on the folder alone.
+#[derive(Debug, Default, Clone)]
+pub struct LiveOptions {
+    pub bind: Option<String>,
+    pub peers: Vec<String>,
+}
+
+const HEARTBEAT: Duration = Duration::from_secs(3);
+
 /// Serve the reader at 127.0.0.1 until stopped; prints the address to add to Infinitary.
-pub fn run_reader(team: &str, port: u16, interval_secs: u64) -> Result<()> {
-    let model = model::Model::load(&default_ctx()?, team)?;
+/// The room's tools are always on; the live link starts when `live.bind` is given.
+pub fn run_reader(team: &str, port: u16, interval_secs: u64, live: &LiveOptions) -> Result<()> {
+    let ctx = default_ctx()?;
     let runtime = tokio::runtime::Runtime::new()?;
     runtime.block_on(async {
-        let reader = reader::Reader::new(model, "team-link://feed");
+        let live_link = match &live.bind {
+            Some(bind) => {
+                let keys = ctx.keystore.load(team)?.ok_or("device keys not found")?;
+                let (link, addr) = room::live::Live::start(keys, team, bind, live.peers.clone())?;
+                println!("live link on {addr}");
+                Some(link)
+            }
+            None => None,
+        };
+        let room = Arc::new(room::Room::new(
+            team,
+            Arc::new(|| default_ctx().map_err(|e| e.to_string())),
+            live_link.clone(),
+            room::syncthing::Syncthing::from_env(),
+        ));
+        let model = room.reload()?;
+        let reader = reader::Reader::with_room(model, "team-link://feed", Some(room));
         let listener = reader::bind_loopback(port).await?;
         println!("reader at http://{}/mcp", listener.local_addr()?);
+        if let Some(link) = live_link {
+            tokio::spawn(room::live::heartbeat_loop(link, HEARTBEAT));
+        }
         let (changes, pings) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(reader::debounce_updates(
             Arc::clone(&reader),

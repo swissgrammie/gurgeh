@@ -219,8 +219,14 @@ enum LinkAction {
         team: String,
         #[arg(long, default_value_t = 0)]
         port: u16,
-        #[arg(long, default_value_t = 15)]
+        #[arg(long, default_value_t = 5)]
         interval_secs: u64,
+        /// Address for the live link (presence, pointers, pings), e.g. 0.0.0.0:7727
+        #[arg(long)]
+        live_bind: Option<String>,
+        /// A teammate's live link address (host:port); repeat for each teammate
+        #[arg(long)]
+        live_peer: Vec<String>,
     },
 }
 
@@ -428,7 +434,17 @@ fn cmd_link(action: LinkAction) -> Result<(), Box<dyn std::error::Error>> {
             team,
             port,
             interval_secs,
-        } => gurgeh_cli::link::run_reader(&team, port, interval_secs),
+            live_bind,
+            live_peer,
+        } => gurgeh_cli::link::run_reader(
+            &team,
+            port,
+            interval_secs,
+            &gurgeh_cli::link::LiveOptions {
+                bind: live_bind,
+                peers: live_peer,
+            },
+        ),
     }
 }
 
@@ -485,7 +501,7 @@ fn cmd_team(action: TeamAction) -> Result<(), Box<dyn std::error::Error>> {
             };
             println!(
                 "{}",
-                gurgeh_cli::team::invite(&ctx, &team, &name, role, expiry)?
+                gurgeh_cli::room::invite_with_syncthing(&ctx, &team, &name, role, expiry)?
             );
             Ok(())
         }
@@ -519,8 +535,9 @@ fn cmd_team(action: TeamAction) -> Result<(), Box<dyn std::error::Error>> {
                     .ok_or("home directory is unavailable")?,
                 keystore: gurgeh_cli::keystore::open_keystore(),
             };
-            let code = gurgeh_cli::team::join(&ctx, &token, &carrier)?;
+            let (code, syncthing) = gurgeh_cli::room::join_with_syncthing(&ctx, &token, &carrier)?;
             println!("join request sent; compare this safety code with an admin: {code}");
+            println!("{syncthing}");
             Ok(())
         }
         TeamAction::Link { action } => cmd_link(action),

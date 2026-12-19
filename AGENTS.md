@@ -164,7 +164,9 @@ entries to Infinitary as a loopback MCP server (`gurgeh team link reader`).
 The publisher reads `infinitary-axi` (watch + `api inf:tasks:detail`); only
 `link/acl.rs` decides what leaves. The licence list it cleans against is
 private people data: pass it with `--licence-list`, never commit one. Sessions
-are never published by this path. Details: docs/team-logbook.md, "Infinitary link".
+are never published by this path. The reader also serves the team room (`crates/gurgeh-cli/src/room/`):
+write tools through `share::append`, a read model, a Syncthing client and a live link. Details:
+docs/team-logbook.md, "Infinitary link" and "Team room".
 
 ## Maintaining this file
 

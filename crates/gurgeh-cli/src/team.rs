@@ -211,6 +211,7 @@ pub fn invite(
     name: &str,
     role: Role,
     expires_at: chrono::DateTime<chrono::Utc>,
+    syncthing_device_id: Option<String>,
 ) -> Result<String> {
     if name.trim().is_empty() || expires_at <= chrono::Utc::now() {
         return Err("name and future expiry are required".into());
@@ -232,6 +233,7 @@ pub fn invite(
         team_name: cfg.team_name,
         admins,
         carrier_hint: None,
+        syncthing_device_id,
         code,
         name: name.to_owned(),
         role,
@@ -246,8 +248,105 @@ pub fn invite(
     Ok(inv.encode()?)
 }
 
+/// Invitations that can still be used: unexpired, issued within `window`, and
+/// not yet turned into a roster member.
+pub fn open_invites(ctx: &TeamCtx, team_id: &str, window: chrono::Duration) -> Result<usize> {
+    let cfg = load_config(ctx, team_id)?;
+    let roster = own_roster(ctx, &cfg)?;
+    let dir = ctx.layout.team_dir(team_dir(team_id)?).join("invites");
+    let files = match std::fs::read_dir(&dir) {
+        Ok(files) => files,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e.into()),
+    };
+    let now = chrono::Utc::now();
+    let mut open = 0usize;
+    for file in files {
+        let file = file?;
+        let Ok(invite) = serde_json::from_slice::<Invite>(&std::fs::read(file.path())?) else {
+            continue;
+        };
+        let issued: chrono::DateTime<chrono::Utc> = file.metadata()?.modified()?.into();
+        let fresh = issued
+            .checked_add_signed(window)
+            .is_some_and(|end| now < end);
+        let joined = roster.members().any(|(name, _)| *name == invite.name);
+        if fresh && invite.expires_at > now && !joined {
+            open = open.saturating_add(1);
+        }
+    }
+    Ok(open)
+}
+
+/// Open invitations across every team this computer hosts: Syncthing's
+/// pending devices belong to the computer, not to one team.
+pub fn open_invites_anywhere(ctx: &TeamCtx, window: chrono::Duration) -> usize {
+    let Ok(teams) = std::fs::read_dir(ctx.layout.teams_dir()) else {
+        return 0;
+    };
+    teams
+        .flatten()
+        .filter_map(|dir| {
+            let id = format!("sha256:{}", dir.file_name().to_string_lossy());
+            open_invites(ctx, &id, window).ok()
+        })
+        .fold(0, usize::saturating_add)
+}
+
+fn paired_file(ctx: &TeamCtx) -> std::path::PathBuf {
+    ctx.layout.root().join("syncthing-paired.json")
+}
+
+/// Syncthing devices this computer added for a join and has not yet admitted.
+pub fn paired_syncthing(ctx: &TeamCtx) -> Result<std::collections::BTreeSet<String>> {
+    match std::fs::read(paired_file(ctx)) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok(std::collections::BTreeSet::default())
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Hold the exclusive lock over the pairing record until the file drops;
+/// every read-modify-write of it must happen under this lock, because the
+/// readers of every team on the computer share it.
+pub fn lock_paired_syncthing(ctx: &TeamCtx) -> Result<std::fs::File> {
+    let file = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(ctx.layout.root().join("syncthing-paired.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Replace the pairing record; unchanged records are not rewritten.
+///
+/// # Errors
+/// The storage root cannot be written.
+pub fn set_paired_syncthing(
+    ctx: &TeamCtx,
+    peers: &std::collections::BTreeSet<String>,
+) -> Result<()> {
+    if &paired_syncthing(ctx)? == peers {
+        return Ok(());
+    }
+    let path = paired_file(ctx);
+    let dir = path.parent().ok_or("the storage root has no folder")?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(&serde_json::to_vec(peers)?)?;
+    file.persist(path)?;
+    Ok(())
+}
+
 /// Write a signed, sealed request without granting access to team history.
-pub fn join(ctx: &TeamCtx, token: &str, carrier_root: &Path) -> Result<String> {
+pub fn join(
+    ctx: &TeamCtx,
+    token: &str,
+    carrier_root: &Path,
+    syncthing_device_id: Option<String>,
+) -> Result<String> {
     let invite = Invite::decode(token)?;
     if invite.expires_at <= chrono::Utc::now() {
         return Err("invite has expired".into());
@@ -255,7 +354,7 @@ pub fn join(ctx: &TeamCtx, token: &str, carrier_root: &Path) -> Result<String> {
     let admin = invite.admins.first().ok_or("invite has no admin")?;
     admin.check_id()?;
     let keys = DeviceKeys::generate()?;
-    let request = SignedJoinRequest::create(&invite, &invite.name, &keys)?;
+    let request = SignedJoinRequest::create(&invite, &invite.name, &keys, syncthing_device_id)?;
     let recipients = invite
         .admins
         .iter()
@@ -305,6 +404,7 @@ pub struct JoinRequestInfo {
     pub device_id: String,
     pub name: String,
     pub safety_code: String,
+    pub syncthing_device_id: Option<String>,
 }
 
 fn read_request(
@@ -327,8 +427,8 @@ fn read_request(
         .ok_or("device keys not found")?;
     let carrier = Carrier::new(&cfg.carrier_root, &cfg.team_id)?;
     let path = carrier
-        .root()
-        .join("bundles")
+        .join_root()
+        .join("requests")
         .join(format!("join-{}.age", device_id.replace(':', "-")));
     let req: SignedJoinRequest =
         serde_json::from_slice(&open(&std::fs::read(path)?, keys.age_identity())?)?;
@@ -371,7 +471,7 @@ pub fn requests(ctx: &TeamCtx, team_id: &str) -> Result<Vec<JoinRequestInfo>> {
     }
     let keys = ctx.keystore.load(team_id)?.ok_or("device keys not found")?;
     let carrier = Carrier::new(&cfg.carrier_root, team_id)?;
-    let dir = carrier.root().join("bundles");
+    let dir = carrier.join_root().join("requests");
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -393,6 +493,7 @@ pub fn requests(ctx: &TeamCtx, team_id: &str) -> Result<Vec<JoinRequestInfo>> {
                     device_id: device,
                     name: request.request.name,
                     safety_code: safety_code(team_id, &keys.public(), &request.request.device),
+                    syncthing_device_id: request.request.syncthing_device_id,
                 });
             }
         }
@@ -523,22 +624,24 @@ mod tests {
             "ben",
             Role::Voting,
             chrono::Utc::now() + chrono::Duration::days(7),
+            None,
         )
         .unwrap();
         let root = home.path().join("join-carrier");
         let carrier = Carrier::new(&root, &cfg.team_id).unwrap();
         std::fs::create_dir_all(carrier.root()).unwrap();
-        let blocked = carrier.root().join("bundles");
+        let blocked = carrier.join_root().join("requests");
+        std::fs::create_dir_all(carrier.join_root()).unwrap();
         std::fs::write(&blocked, b"not a directory").unwrap();
-        let code = join(&joiner, &token, &root).unwrap();
+        let code = join(&joiner, &token, &root, None).unwrap();
         assert_eq!(code.len(), 14);
         assert!(load_config(&joiner, &cfg.team_id).is_ok());
         std::fs::remove_file(blocked).unwrap();
         crate::share::sync(&joiner, &cfg.team_id).unwrap();
         let joiner_cfg = load_config(&joiner, &cfg.team_id).unwrap();
         assert!(carrier
-            .root()
-            .join("bundles")
+            .join_root()
+            .join("requests")
             .join(format!(
                 "join-{}.age",
                 joiner_cfg.device_id.replace(':', "-")
@@ -563,19 +666,20 @@ mod tests {
             "ben",
             Role::Voting,
             chrono::Utc::now() + chrono::Duration::days(7),
+            None,
         )
         .unwrap();
-        let code = join(&ben, &token, &carrier_path).unwrap();
+        let code = join(&ben, &token, &carrier_path, None).unwrap();
         let ben_cfg = load_config(&ben, &cfg.team_id).unwrap();
         let carrier = Carrier::new(&carrier_path, &cfg.team_id).unwrap();
         let path = carrier
-            .root()
-            .join("bundles")
+            .join_root()
+            .join("requests")
             .join(format!("join-{}.age", ben_cfg.device_id.replace(':', "-")));
         let ciphertext = std::fs::read(path).unwrap();
         let ana_keys = ana.keystore.load(&cfg.team_id).unwrap().unwrap();
         let ben_keys = ben.keystore.load(&cfg.team_id).unwrap().unwrap();
-        assert!(join(&ben, &token, &carrier_path).is_err());
+        assert!(join(&ben, &token, &carrier_path, None).is_err());
         assert_eq!(
             ben.keystore.load(&cfg.team_id).unwrap().unwrap().public(),
             ben_keys.public()

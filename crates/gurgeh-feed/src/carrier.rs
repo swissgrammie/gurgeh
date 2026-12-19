@@ -43,6 +43,18 @@ impl Carrier {
         &self.root
     }
 
+    /// A sibling folder that holds only join requests. A device that is not
+    /// yet a member can be given this folder alone, so it never receives the
+    /// team's feeds.
+    pub fn join_root(&self) -> PathBuf {
+        let name = self
+            .root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.root.with_file_name(format!("{name}-join"))
+    }
+
     /// # Errors
     /// Invalid identifiers or a failed write, including an existing file.
     pub fn write_entry(
@@ -72,6 +84,16 @@ impl Carrier {
         write_once(
             &self.root.join("feeds").join(device.replace(':', "-")),
             &name,
+            ciphertext,
+        )
+    }
+
+    /// # Errors
+    /// Invalid file name or failed write.
+    pub fn write_join_request(&self, name: &str, ciphertext: &[u8]) -> Result<PathBuf> {
+        write_once(
+            &self.join_root().join("requests"),
+            component(name)?,
             ciphertext,
         )
     }
@@ -117,6 +139,27 @@ fn write_once(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn join_requests_live_beside_the_team_folder_never_inside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = format!("sha256:{}", "ab".repeat(32));
+        let carrier = Carrier::new(dir.path(), &id).unwrap();
+        let written = carrier.write_join_request("join-x.age", b"sealed").unwrap();
+        assert_eq!(
+            carrier.join_root(),
+            dir.path().join(format!("{}-join", "ab".repeat(32)))
+        );
+        assert_eq!(
+            written,
+            carrier.join_root().join("requests").join("join-x.age")
+        );
+        assert!(!carrier.join_root().starts_with(carrier.root()));
+        assert!(
+            !carrier.root().exists(),
+            "nothing is written into the team folder"
+        );
+    }
 
     #[test]
     fn approved_carrier_never_replaces_a_published_entry() {
