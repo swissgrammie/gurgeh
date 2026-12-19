@@ -67,7 +67,6 @@ crates/
 specs/                 — Specifications with citations between them
 design/                — UI mockups (HTML) and design rationale
 scripts/
-  rfm_register.py      — RFM targeting register builder (marketing, ITW-69); see below
 test-data/
   jsonl/               — JSONL fixture files for reader tests
 .claude/
@@ -156,20 +155,6 @@ Non-negotiable:
   breaks 14 scope tests otherwise).
 - Supply chain: `cargo audit`, `cargo deny check`, and `cargo machete`
   are CI gates; unused deps are removed, not ignored.
-
-## Marketing tooling: RFM register (ITW-69)
-
-`scripts/rfm_register.py` builds the private RFM targeting register: it walks
-GitHub's search API (token from `gh auth token` at runtime — never a token in
-the repo) over four agent-signed signals, day-bucketed over a bounded recent
-window, and scores candidates by recency/frequency/monetary/buyer signals.
-
-**Privacy is non-negotiable:** the register is private people data. Output goes
-to `~/.gurgeh-register/` (mode 700/600, gitignored if ever in-repo; the script
-refuses in-repo output without `--allow-in-repo`). Never commit `register.csv`
-or `resume.json`. The script collects no emails — public GitHub profile fields
-and repo metadata only. The register is for targeting (individual outreach),
-never bulk cold email (UK GDPR/PECR).
 
 ## Infinitary link (team publisher and reader)
 

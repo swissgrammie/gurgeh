@@ -142,7 +142,7 @@ Dashboard showing recent activity since last visit, grouped by project:
 ```
 Since you were last here (2h ago)
 ─────────────────────────────────
-heirloom/tree-sitter-jcl
+example/tree-sitter-jcl
   ✓ "implement feature 1" — 10 tasks, all passed     [review]
   ✗ "fix parser edge cases" — 3 tasks, 1 failing     [review]
 

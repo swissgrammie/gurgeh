@@ -420,7 +420,7 @@ mod tests {
     fn fixture() -> FakeAxi {
         let mut axi = FakeAxi {
             board: json!({
-                "projects": [{"id": "p-hed", "key": "HED", "name": "Heirloom"},
+                "projects": [{"id": "p-hed", "key": "HED", "name": "Example"},
                              {"id": "p-oth", "key": "OTH", "name": "Other"}],
                 "tasks": [row("EXA-1", "p-hed"), row("EXA-2", "p-hed"), row("OTH-1", "p-oth")],
             }),
@@ -445,7 +445,7 @@ mod tests {
     fn delta(ids: &[(&str, &str)]) -> Value {
         let upserts: Vec<_> = ids.iter().map(|(k, p)| row(k, p)).collect();
         json!({"cursor": "e-7", "changes": [{"channel": "inf:tasks:delta", "payload": {
-            "projects": [{"id": "p-hed", "key": "HED", "name": "Heirloom"}], "upserts": upserts}}]})
+            "projects": [{"id": "p-hed", "key": "HED", "name": "Example"}], "upserts": upserts}}]})
     }
 
     #[test]

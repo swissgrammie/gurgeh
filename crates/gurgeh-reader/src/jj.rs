@@ -911,7 +911,7 @@ new file mode 100644
 
     #[test]
     fn merge_tags_changes_with_their_repo_roots_across_a_workspace() {
-        // The heirloomx shape: session cwd is a plain workspace directory,
+        // The examplex shape: session cwd is a plain workspace directory,
         // Write/Edit changes land in two jj-colocated clones inside it. The
         // merge must find BOTH repos' commits and tag each change with the
         // repo it came from.

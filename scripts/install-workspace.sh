@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # install-workspace.sh — set up gurgeh for a WORKSPACE directory: a plain
-# directory containing many git clones (e.g. ~/Downloads/heirloomx), where
+# directory containing many git clones (e.g. ~/Downloads/examplex), where
 # Claude Code sessions start at the workspace root and touch several repos.
 #
 # What it does (idempotent, re-run any time to pick up new clones):

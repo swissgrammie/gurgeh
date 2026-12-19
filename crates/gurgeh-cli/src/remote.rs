@@ -350,7 +350,7 @@ mod tests {
             Some(RemoteBackend::GitHub)
         );
         assert_eq!(
-            detect_backend_from_remote("GIT@gitlab.example.com:group/repo.git"),
+            detect_backend_from_remote("GIT@GITLAB.EXAMPLE.COM:group/repo.git"),
             Some(RemoteBackend::GitLab)
         );
     }

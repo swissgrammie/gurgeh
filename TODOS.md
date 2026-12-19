@@ -34,15 +34,15 @@ Items deferred from the engineering review of Approach B (`/plan-eng-review` on 
 
 **What:** Per-repo configuration file checked into version control with the GitLab base URL + project ID + upstream ref. Token still via env var (`GURGEH_GITLAB_TOKEN`).
 
-**Why:** Engineers working across multiple GitLab instances (e.g., Heirloom + a personal project on gitlab.com) need different config per repo. Env-var-only requires direnv or shell-rc tricks. Per-repo config is cleaner.
+**Why:** Engineers working across multiple GitLab instances (e.g., Example + a personal project on gitlab.com) need different config per repo. Env-var-only requires direnv or shell-rc tricks. Per-repo config is cleaner.
 
 **Pros:** Multi-GitLab case clean. New engineer cloning a Gurgeh-enabled repo gets the integration config for free.
 
 **Cons:** Repo-level config in version control. Adds a per-repo onboarding step (someone authors the config once).
 
-**Context:** Approach B chose env vars only (Q4=B). This TODO is the multi-GitLab upgrade for when Gurgeh gets used outside Heirloom.
+**Context:** Approach B chose env vars only (Q4=B). This TODO is the multi-GitLab upgrade for when Gurgeh gets used outside Example.
 
-**Depends on / blocked by:** Heirloom adopting Gurgeh. External users requesting multi-GitLab support.
+**Depends on / blocked by:** Example adopting Gurgeh. External users requesting multi-GitLab support.
 
 ## T4 — Auto-create MR if doesn't exist on first push
 

@@ -87,7 +87,7 @@ impl GithubClient {
     ///
     /// Required:
     /// - `GITHUB_TOKEN` — personal access token.
-    /// - `GURGEH_GITHUB_OWNER` — repo owner (e.g. `heirloom`).
+    /// - `GURGEH_GITHUB_OWNER` — repo owner (e.g. `example`).
     /// - `GURGEH_GITHUB_REPO` — repo name (e.g. `gurgeh`).
     ///
     /// Optional:
@@ -341,7 +341,7 @@ mod tests {
         GithubClient::new(
             &server.uri(),
             "test-token-ghp".to_string(),
-            "heirloom".to_string(),
+            "example".to_string(),
             "gurgeh".to_string(),
         )
     }
@@ -351,28 +351,28 @@ mod tests {
     #[test]
     fn parse_owner_repo_https() {
         assert_eq!(
-            parse_owner_repo_from_remote("https://github.com/heirloom/gurgeh.git"),
-            Some(("heirloom".to_string(), "gurgeh".to_string()))
+            parse_owner_repo_from_remote("https://github.com/example/gurgeh.git"),
+            Some(("example".to_string(), "gurgeh".to_string()))
         );
         assert_eq!(
-            parse_owner_repo_from_remote("https://github.com/heirloom/gurgeh"),
-            Some(("heirloom".to_string(), "gurgeh".to_string()))
+            parse_owner_repo_from_remote("https://github.com/example/gurgeh"),
+            Some(("example".to_string(), "gurgeh".to_string()))
         );
     }
 
     #[test]
     fn parse_owner_repo_ssh() {
         assert_eq!(
-            parse_owner_repo_from_remote("git@github.com:heirloom/gurgeh.git"),
-            Some(("heirloom".to_string(), "gurgeh".to_string()))
+            parse_owner_repo_from_remote("git@github.com:example/gurgeh.git"),
+            Some(("example".to_string(), "gurgeh".to_string()))
         );
     }
 
     #[test]
     fn parse_owner_repo_enterprise() {
         assert_eq!(
-            parse_owner_repo_from_remote("https://github.example.com/heirloom/gurgeh.git"),
-            Some(("heirloom".to_string(), "gurgeh".to_string()))
+            parse_owner_repo_from_remote("https://github.example.com/example/gurgeh.git"),
+            Some(("example".to_string(), "gurgeh".to_string()))
         );
     }
 
@@ -435,12 +435,12 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _g = EnvGuard::set(&[
             ("GITHUB_TOKEN", Some("ghp_xxxx")),
-            ("GURGEH_GITHUB_OWNER", Some("heirloom")),
+            ("GURGEH_GITHUB_OWNER", Some("example")),
             ("GURGEH_GITHUB_REPO", Some("gurgeh")),
             ("GURGEH_GITHUB_API_URL", None),
         ]);
         let client = GithubClient::from_env().expect("from_env should succeed");
-        assert_eq!(client.owner, "heirloom");
+        assert_eq!(client.owner, "example");
         assert_eq!(client.repo, "gurgeh");
         assert_eq!(client.base_url, "https://api.github.com");
     }
@@ -452,7 +452,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _g = EnvGuard::set(&[
             ("GITHUB_TOKEN", Some("ghp_xxxx")),
-            ("GURGEH_GITHUB_OWNER", Some("heirloom")),
+            ("GURGEH_GITHUB_OWNER", Some("example")),
             ("GURGEH_GITHUB_REPO", Some("gurgeh")),
             (
                 "GURGEH_GITHUB_API_URL",
@@ -470,7 +470,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _g = EnvGuard::set(&[
             ("GITHUB_TOKEN", None),
-            ("GURGEH_GITHUB_OWNER", Some("heirloom")),
+            ("GURGEH_GITHUB_OWNER", Some("example")),
             ("GURGEH_GITHUB_REPO", Some("gurgeh")),
         ]);
         let err = GithubClient::from_env().unwrap_err();
@@ -488,8 +488,8 @@ mod tests {
     async fn locate_pr_happy_returns_first() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/repos/heirloom/gurgeh/pulls"))
-            .and(query_param("head", "heirloom:feat/x"))
+            .and(path("/repos/example/gurgeh/pulls"))
+            .and(query_param("head", "example:feat/x"))
             .and(query_param("state", "open"))
             .and(header("Authorization", "Bearer test-token-ghp"))
             .respond_with(ResponseTemplate::new(200).set_body_string(
@@ -508,7 +508,7 @@ mod tests {
     async fn locate_pr_empty_returns_none() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/repos/heirloom/gurgeh/pulls"))
+            .and(path("/repos/example/gurgeh/pulls"))
             .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
             .mount(&server)
             .await;
@@ -524,7 +524,7 @@ mod tests {
     async fn locate_pr_unauthorized() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/repos/heirloom/gurgeh/pulls"))
+            .and(path("/repos/example/gurgeh/pulls"))
             .respond_with(ResponseTemplate::new(401))
             .mount(&server)
             .await;
@@ -537,7 +537,7 @@ mod tests {
     async fn locate_pr_5xx_is_network() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/repos/heirloom/gurgeh/pulls"))
+            .and(path("/repos/example/gurgeh/pulls"))
             .respond_with(ResponseTemplate::new(503))
             .mount(&server)
             .await;
@@ -552,7 +552,7 @@ mod tests {
     async fn fetch_pr_description_captures_etag() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/repos/heirloom/gurgeh/pulls/3"))
+            .and(path("/repos/example/gurgeh/pulls/3"))
             .respond_with(
                 ResponseTemplate::new(200)
                     .insert_header("ETag", "W/\"abc\"")
@@ -570,7 +570,7 @@ mod tests {
     async fn fetch_pr_description_null_body_becomes_empty_string() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/repos/heirloom/gurgeh/pulls/3"))
+            .and(path("/repos/example/gurgeh/pulls/3"))
             .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"body":null}"#))
             .mount(&server)
             .await;
@@ -583,7 +583,7 @@ mod tests {
     async fn fetch_pr_description_not_found() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/repos/heirloom/gurgeh/pulls/999"))
+            .and(path("/repos/example/gurgeh/pulls/999"))
             .respond_with(ResponseTemplate::new(404))
             .mount(&server)
             .await;
@@ -598,7 +598,7 @@ mod tests {
     async fn patch_pr_description_happy_no_etag() {
         let server = MockServer::start().await;
         Mock::given(method("PATCH"))
-            .and(path("/repos/heirloom/gurgeh/pulls/3"))
+            .and(path("/repos/example/gurgeh/pulls/3"))
             .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"body":"new"}"#))
             .mount(&server)
             .await;
@@ -610,7 +610,7 @@ mod tests {
     async fn patch_pr_description_sends_if_match_when_etag_provided() {
         let server = MockServer::start().await;
         Mock::given(method("PATCH"))
-            .and(path("/repos/heirloom/gurgeh/pulls/3"))
+            .and(path("/repos/example/gurgeh/pulls/3"))
             .and(header("If-Match", "W/\"abc\""))
             .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"body":"new"}"#))
             .mount(&server)
@@ -627,13 +627,13 @@ mod tests {
         let server = MockServer::start().await;
         // First the PATCH returns 412
         Mock::given(method("PATCH"))
-            .and(path("/repos/heirloom/gurgeh/pulls/3"))
+            .and(path("/repos/example/gurgeh/pulls/3"))
             .respond_with(ResponseTemplate::new(412))
             .mount(&server)
             .await;
         // Then the client refetches via GET
         Mock::given(method("GET"))
-            .and(path("/repos/heirloom/gurgeh/pulls/3"))
+            .and(path("/repos/example/gurgeh/pulls/3"))
             .respond_with(
                 ResponseTemplate::new(200).set_body_string(r#"{"body":"latest-from-server"}"#),
             )
@@ -656,7 +656,7 @@ mod tests {
     async fn patch_pr_description_401_is_unauthorized() {
         let server = MockServer::start().await;
         Mock::given(method("PATCH"))
-            .and(path("/repos/heirloom/gurgeh/pulls/3"))
+            .and(path("/repos/example/gurgeh/pulls/3"))
             .respond_with(ResponseTemplate::new(401))
             .mount(&server)
             .await;
@@ -672,7 +672,7 @@ mod tests {
     async fn patch_pr_description_5xx_is_network() {
         let server = MockServer::start().await;
         Mock::given(method("PATCH"))
-            .and(path("/repos/heirloom/gurgeh/pulls/3"))
+            .and(path("/repos/example/gurgeh/pulls/3"))
             .respond_with(ResponseTemplate::new(503))
             .mount(&server)
             .await;

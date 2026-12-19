@@ -804,8 +804,8 @@ mod tests {
             "-Users-example-code-gurgeh"
         );
         assert_eq!(
-            claude_project_dir_name("/Users/example/Downloads/gurgeh 4"),
-            "-Users-example-Downloads-gurgeh-4"
+            claude_project_dir_name("/Users/exampleuser/Downloads/gurgeh 4"),
+            "-Users-exampleuser-Downloads-gurgeh-4"
         );
     }
 
@@ -819,15 +819,15 @@ mod tests {
         //     (the old /-and-space-only encoder kept `_` and looked up a
         //     directory that doesn't exist -> `gurgeh ingest` silently
         //     found zero sessions)
-        //   - local ~/.claude/projects: .../agentic/heirloom_src/vscode
-        //       -> ...-agentic-heirloom-src-vscode
+        //   - local ~/.claude/projects: .../agentic/example_src/vscode
+        //       -> ...-agentic-example-src-vscode
         assert_eq!(
             claude_project_dir_name("/home/runner/work/_temp/gurgeh-canary/project"),
             "-home-runner-work--temp-gurgeh-canary-project"
         );
         assert_eq!(
             claude_project_dir_name("/Users/example/proj"),
-            "-Users-example-cunningham-proj"
+            "-Users-example-proj"
         );
         assert_eq!(claude_project_dir_name("/srv/a_b.c d/e"), "-srv-a-b-c-d-e");
     }

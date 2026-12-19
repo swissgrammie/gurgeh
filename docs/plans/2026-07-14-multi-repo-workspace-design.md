@@ -1,12 +1,12 @@
 # Multi-repo workspace sessions — design
 
-**Status:** APPROVED (founder, 2026-07-14, session "gurgehheirloomx")
+**Status:** APPROVED (founder, 2026-07-14, session "gurgehexamplex")
 **Linear:** ITW-62 (capture), ITW-63 (viewing), ITW-64 (action guard rails), ITW-65 (install script)
 
 ## Problem
 
 A Claude Code session started in a *workspace directory* — a plain directory
-containing many git clones (concrete case: `~/Downloads/heirloomx`, 17 clones
+containing many git clones (concrete case: `~/Downloads/examplex`, 17 clones
 plus loose files) — touches files in several repos in one session. Gurgeh
 today assumes one repo root per session, and that root is the session `cwd`
 verbatim (`jsonl.rs` sets `session.repo_root = cwd`; no upward or downward

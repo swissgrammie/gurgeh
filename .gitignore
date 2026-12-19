@@ -18,9 +18,6 @@
 # Gurgeh local data (don't commit user's session data)
 .gurgeh/
 
-# RFM register output (PRIVATE people data — never commit; see scripts/rfm_register.py)
-.gurgeh-register/
-
 # Playwright
 playwright-profile/
 .playwright-mcp/
@@ -33,6 +30,9 @@ node_modules/
 # Environment
 .env
 .env.local
+
+# Claude Code local settings (per-machine permissions)
+.claude/settings.local.json
 
 # Claude Code worktrees (created by Agent tool with isolation: "worktree")
 .claude/worktrees/

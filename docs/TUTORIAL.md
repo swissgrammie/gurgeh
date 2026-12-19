@@ -208,7 +208,7 @@ Output for GitHub:
 
 ```
 Updated MR !17
-  https://github.com/heirloom/gurgeh/pull/17
+  https://github.com/example/gurgeh/pull/17
 ```
 
 (The CLI says `MR !N` for both forges right now — same internal type. The URL tells you which forge. A future iteration may say `PR #N` for GitHub specifically.)

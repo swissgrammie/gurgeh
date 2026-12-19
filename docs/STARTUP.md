@@ -125,7 +125,7 @@ Set these in your shell rc (`~/.zshrc`, `~/.bashrc`, etc.):
 
 ```bash
 export GITHUB_TOKEN="ghp_xxxxxxxxxxxxxxxxxxxx"               # see 4a-i
-export GURGEH_GITHUB_OWNER="heirloom"                     # repo owner
+export GURGEH_GITHUB_OWNER="example"                     # repo owner
 export GURGEH_GITHUB_REPO="gurgeh"                     # repo name
 # Optional, only for GitHub Enterprise:
 # export GURGEH_GITHUB_API_URL="https://github.example.com/api/v3"
@@ -343,7 +343,7 @@ The author manually edited the MR description and removed only one of the `<!-- 
 ## Where to next
 
 - [TUTORIAL.md](./TUTORIAL.md) — walk the full Approach B flow on a sample task.
-- The design doc at `~/.gstack/projects/swissgrammie-gurgeh/example-zrpnppvltlnq-design-*.md` is the source of truth for the wedge's scope and decisions.
-- The eng review test plan at `~/.gstack/projects/swissgrammie-gurgeh/example-zrpnppvltlnq-eng-review-test-plan-*.md` lists the named acceptance scenarios.
+- The design doc at `~/.gstack/projects/swissgrammie-gurgeh/exampleuser-zrpnppvltlnq-design-*.md` is the source of truth for the wedge's scope and decisions.
+- The eng review test plan at `~/.gstack/projects/swissgrammie-gurgeh/exampleuser-zrpnppvltlnq-eng-review-test-plan-*.md` lists the named acceptance scenarios.
 
 When you hit something this guide doesn't cover, file an issue with the exact command, expected output, and actual output. The wedge is small on purpose — most rough edges have known recovery paths.

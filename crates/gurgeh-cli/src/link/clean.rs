@@ -166,7 +166,7 @@ mod tests {
         "status": "confirmed",
         "computers": ["Studio Mac", "Jo\u2019s Laptop"], "accounts": ["jdoe"], "signIns": ["jdoe-gh"],
         "customers": ["Acme Mutual"], "customerRepos": ["acme-claims"],
-        "licenceFileNames": ["heirloom.lic"],
+        "licenceFileNames": ["example.lic"],
         "licenceKeyPatterns": [{"kind": "licence key", "re": "\\bHLX-[A-Z0-9]{5}(?:-[A-Z0-9]{5}){3}\\b"}],
         "codeLinesMax": 3 }"#;
 
@@ -185,7 +185,7 @@ mod tests {
             ("in repo acme-claims", "customer repository"),
             ("key HLX-ABCDE-12345-FGHIJ-67890", "licence key"),
             ("```\na\nb\nc\nd\n```", "code block over 3 lines"),
-            ("copied heirloom.lic over", "licence file"),
+            ("copied example.lic over", "licence file"),
             ("on Jo's Laptop", "computer name"),
             ("on studio\nmac", "computer name"),
             ("for acme-mutual", "customer"),

@@ -137,7 +137,7 @@ mod tests {
 
     #[test]
     fn files_across_multiple_repos_are_all_discovered() {
-        // The heirloomx shape: cwd is a plain workspace dir, changes land in
+        // The examplex shape: cwd is a plain workspace dir, changes land in
         // two of its clones.
         let ws = TempDir::new().unwrap();
         let a = mkrepo(ws.path(), "repo-a");

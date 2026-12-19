@@ -16,7 +16,7 @@ message first; the chosen skeleton becomes the real site.
 | `index-d-before-the-commit.html` | **Fused A+B: pre-commit review** (the capture-point argument, post-Entire) | "Review your agent's work *before* it becomes history." | You take the 2026-07-06 positioning direction (ITW-24 comment): capture-at-turn strictly dominates capture-at-commit; observed-vs-narrated is the differentiator; sharing/attestation is act two. Adds the "Before the commit" comparison section neither A nor B has. |
 
 ## Open decision this surfaces
-The Entire finding (`docs/research/2026-07-02-veris-deep-dive.md`) argues "cross-tool
+The Entire finding (internal competitor research, not published here) argues "cross-tool
 Switzerland" is no longer differentiating. Variant **A** is the pre-Entire plan copy;
 **B** and **C** embody the post-Entire positioning shift. Choosing between them is the
 positioning call flagged as pending-founder — the pages make it concrete.

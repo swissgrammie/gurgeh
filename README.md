@@ -152,7 +152,7 @@ Env vars (set whichever forges you target — both can coexist):
 ```bash
 # GitHub
 export GITHUB_TOKEN="ghp_xxx"
-export GURGEH_GITHUB_OWNER="heirloom"
+export GURGEH_GITHUB_OWNER="example"
 export GURGEH_GITHUB_REPO="gurgeh"
 # Optional for GitHub Enterprise:
 # export GURGEH_GITHUB_API_URL="https://github.example.com/api/v3"
@@ -359,4 +359,4 @@ for current status. For a live local count, run
 
 ## License
 
-MIT
+Gurgeh is released under the MIT License; see [LICENSE](LICENSE). The vendored gitleaks secret-detection rules in `crates/gurgeh-reader/rulesets/` are MIT-licensed by their author and are attributed in [NOTICE](NOTICE).
