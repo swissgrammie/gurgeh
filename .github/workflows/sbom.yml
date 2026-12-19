@@ -32,7 +32,7 @@ jobs:
   sbom:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           # On a tag push this is the tag itself, so the SBOM describes exactly
           # the source that was released.
