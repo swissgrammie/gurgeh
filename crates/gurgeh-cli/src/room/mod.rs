@@ -278,10 +278,16 @@ impl Room {
             members: Vec::new(),
             quorum: Quorum::Majority,
         };
+        let device = self
+            .ctx()
+            .and_then(|ctx| load_config(&ctx, &self.team_id).map_err(failed))
+            .ok()
+            .map(|cfg| cfg.device_id);
         model::room(
             model.entries(),
             model.roster().unwrap_or(&empty),
             &live,
+            device.as_deref(),
             now_ms(),
         )
     }

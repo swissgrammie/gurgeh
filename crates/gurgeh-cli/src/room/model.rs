@@ -323,17 +323,17 @@ impl Fold<'_> {
     }
 
     fn parts(&self) -> Vec<Value> {
-        let mut holders: BTreeMap<String, Holding> = BTreeMap::new();
+        let mut holdings: BTreeMap<String, Holding> = BTreeMap::new();
         let mut progress: BTreeMap<String, Vec<Value>> = BTreeMap::new();
         for e in &self.ordered {
             let Some(by) = self.name_of(&e.device) else {
                 continue;
             };
             if e.kind == kind::INTENT {
-                let part = holders
+                let holding = holdings
                     .entry(issue_key(text(&e.body, "part")))
-                    .or_insert_with(|| (text(&e.body, "part").to_owned(), BTreeSet::new(), false));
-                apply_intent(part, text(&e.body, "action"), by);
+                    .or_default();
+                apply_intent(holding, &e.body, by);
             }
         }
         for e in self.logbook("progress") {
@@ -344,16 +344,19 @@ impl Fold<'_> {
                     .push(json!({"by": by, "text": text(&e.body, "text"), "at": at(&e.body)}));
             }
         }
-        holders
+        holdings
             .iter()
-            .map(|(key, (part, who, ever))| {
-                let state = match who.len() {
-                    0 if *ever => "given_back",
+            .map(|(key, holding)| {
+                let state = match holding.holders.len() {
+                    0 if holding.ever => "given_back",
                     0 => "open",
                     1 => "taken",
                     _ => "contested",
                 };
-                json!({"part": part, "key": key, "state": state, "holders": who,
+                let who: BTreeSet<&String> = holding.holders.keys().collect();
+                json!({"part": holding.part_spelling(), "key": key, "state": state,
+                       "holders": who, "scope_root": holding.scope_root(),
+                       "taken_at": holding.holders.values().map(|t| t.at).min(),
                        "progress": progress.get(key).cloned().unwrap_or_default()})
             })
             .collect()
@@ -397,14 +400,62 @@ impl Fold<'_> {
     }
 }
 
-type Holding = (String, BTreeSet<String>, bool);
+struct Take {
+    part: String,
+    scope_root: String,
+    at: i64,
+}
 
-fn apply_intent(part: &mut Holding, action: &str, by: String) {
-    if action == "take" {
-        part.1.insert(by);
-        part.2 = true;
-    } else if action == "give_back" {
-        part.1.remove(&by);
+#[derive(Default)]
+struct Holding {
+    holders: BTreeMap<String, Take>,
+    ever: bool,
+    first_spelling: String,
+    last_scope_root: String,
+}
+
+impl Holding {
+    /// A link beats a bare key, and any current holder's link is kept; with no holder the first spelling stands.
+    fn part_spelling(&self) -> &str {
+        let spellings = || self.holders.values().map(|t| t.part.as_str());
+        spellings()
+            .find(|p| p.contains("linear.app/"))
+            .or_else(|| spellings().next())
+            .unwrap_or(&self.first_spelling)
+    }
+
+    fn scope_root(&self) -> &str {
+        self.holders
+            .values()
+            .map(|t| t.scope_root.as_str())
+            .find(|r| !r.is_empty())
+            .unwrap_or(&self.last_scope_root)
+    }
+}
+
+fn apply_intent(holding: &mut Holding, body: &Value, by: String) {
+    let part = text(body, "part");
+    let scope_root = subject_id(body);
+    if holding.first_spelling.is_empty() {
+        part.clone_into(&mut holding.first_spelling);
+    }
+    match text(body, "action") {
+        "take" => {
+            scope_root.clone_into(&mut holding.last_scope_root);
+            holding.ever = true;
+            holding.holders.insert(
+                by,
+                Take {
+                    part: part.to_owned(),
+                    scope_root: scope_root.to_owned(),
+                    at: at(body),
+                },
+            );
+        }
+        "give_back" => {
+            holding.holders.remove(&by);
+        }
+        _ => {}
     }
 }
 
@@ -423,7 +474,13 @@ fn plurality(choices: &BTreeMap<String, String>) -> String {
 }
 
 /// Build the room. Entries must be the verified set, any order.
-pub fn room(entries: &[TeamEntry], roster: &RosterView, live: &LiveSnapshot, now_ms: i64) -> Value {
+pub fn room(
+    entries: &[TeamEntry],
+    roster: &RosterView,
+    live: &LiveSnapshot,
+    device: Option<&str>,
+    now_ms: i64,
+) -> Value {
     let mut ordered: Vec<&TeamEntry> = entries.iter().collect();
     ordered.sort_by(|a, b| (&a.device, a.seq).cmp(&(&b.device, b.seq)));
     let fold = Fold {
@@ -442,7 +499,13 @@ pub fn room(entries: &[TeamEntry], roster: &RosterView, live: &LiveSnapshot, now
             Some(n) if n.at > q.at => Some(n),
             _ => Some(q),
         });
+    let you = device.and_then(|d| {
+        let m = member_of(&roster.members, d)?;
+        Some(json!({"name": m.name, "device": d, "role": m.role,
+                    "host": m.role == Role::Admin, "votes": m.role.votes()}))
+    });
     json!({
+        "you": you,
         "members": fold.members.iter().map(|m| json!({
             "name": m.name, "role": m.role, "votes": m.role.votes(),
             "host": m.role == Role::Admin,
@@ -515,7 +578,7 @@ mod tests {
 
     #[test]
     fn members_come_from_the_roster_and_observers_do_not_vote() {
-        let r = room(&[], &roster(), &LiveSnapshot::default(), 0);
+        let r = room(&[], &roster(), &LiveSnapshot::default(), None, 0);
         let names: Vec<&str> = r["members"]
             .as_array()
             .unwrap()
@@ -533,9 +596,9 @@ mod tests {
         entries.push(ready("b", 0, "q1", "table"));
         let mut all = roster();
         all.quorum = Quorum::All;
-        let r = room(&entries, &all, &LiveSnapshot::default(), 100);
+        let r = room(&entries, &all, &LiveSnapshot::default(), None, 100);
         assert_eq!(r["open_question"]["coverage"]["required"], 3);
-        let r = room(&entries, &roster(), &LiveSnapshot::default(), 100);
+        let r = room(&entries, &roster(), &LiveSnapshot::default(), None, 100);
         assert_eq!(r["open_question"]["coverage"]["required"], 2);
     }
 
@@ -544,7 +607,7 @@ mod tests {
         let mut entries: Vec<TeamEntry> = vec![question("a", 0, "q1", 10)];
         entries.push(ready("b", 0, "q1", ""));
         entries.push(ready("c", 0, "q1", "table"));
-        let r = room(&entries, &roster(), &LiveSnapshot::default(), 100);
+        let r = room(&entries, &roster(), &LiveSnapshot::default(), None, 100);
         assert_eq!(r["decisions"][0]["choice"], "table");
     }
 
@@ -559,7 +622,7 @@ mod tests {
         ));
         entries.push(ready("b", 1, "q1", "table"));
         entries.push(ready("c", 0, "q1", "table"));
-        let r = room(&entries, &roster(), &LiveSnapshot::default(), 100);
+        let r = room(&entries, &roster(), &LiveSnapshot::default(), None, 100);
         assert!(r["open_question"].is_null());
         assert_eq!(r["questions"][0]["text"], "Which view?");
         assert_eq!(r["questions"][0]["options"], json!(["table", "stream"]));
@@ -597,7 +660,7 @@ mod tests {
             ],
             ..LiveSnapshot::default()
         };
-        let r = room(&entries, &roster(), &live, 100);
+        let r = room(&entries, &roster(), &live, None, 100);
         let kinds: Vec<(&str, &str)> = r["pings"]
             .as_array()
             .unwrap()
@@ -612,12 +675,12 @@ mod tests {
         let mut entries: Vec<TeamEntry> = Vec::new();
         entries.push(question("a", 4, "q1", 10));
         entries.push(ready("b", 0, "q1", "table"));
-        let r = room(&entries, &roster(), &LiveSnapshot::default(), 100);
+        let r = room(&entries, &roster(), &LiveSnapshot::default(), None, 100);
         assert_eq!(r["open_question"]["scope_root"], "q1");
         assert_eq!(r["open_question"]["coverage"]["required"], 2);
         assert!(r["decisions"].as_array().unwrap().is_empty());
         entries.push(ready("c", 0, "q1", "table"));
-        let r = room(&entries, &roster(), &LiveSnapshot::default(), 100);
+        let r = room(&entries, &roster(), &LiveSnapshot::default(), None, 100);
         assert!(r["open_question"].is_null());
         assert_eq!(r["decisions"][0]["choice"], "table");
         assert_eq!(r["decisions"][0]["forced"], false);
@@ -631,7 +694,7 @@ mod tests {
             ready("b", 0, "q1", "table"),
             ready("d", 0, "q1", "table"),
         ];
-        let r = room(&entries, &roster(), &LiveSnapshot::default(), 100);
+        let r = room(&entries, &roster(), &LiveSnapshot::default(), None, 100);
         assert_eq!(r["open_question"]["coverage"]["ready"], 1);
         assert!(r["decisions"].as_array().unwrap().is_empty());
     }
@@ -647,7 +710,7 @@ mod tests {
             json!({"subject": {"kind": "question", "id": "q1"}, "forced": true, "choice": "stream",
                    "coverage": {"ready": 0, "voters": 3, "required": 2}}),
         ));
-        let r = room(&entries, &roster(), &LiveSnapshot::default(), 100);
+        let r = room(&entries, &roster(), &LiveSnapshot::default(), None, 100);
         assert!(
             r["decisions"].as_array().unwrap().is_empty(),
             "ben is no host"
@@ -659,7 +722,7 @@ mod tests {
             json!({"subject": {"kind": "question", "id": "q1"}, "forced": true, "choice": "table",
                    "coverage": {"ready": 1, "voters": 3, "required": 2}}),
         ));
-        let r = room(&entries, &roster(), &LiveSnapshot::default(), 100);
+        let r = room(&entries, &roster(), &LiveSnapshot::default(), None, 100);
         assert_eq!(r["decisions"][0]["forced"], true);
         assert_eq!(r["decisions"][0]["choice"], "table");
         assert_eq!(r["decisions"][0]["coverage"]["ready"], 1);
@@ -673,16 +736,73 @@ mod tests {
             entry(d, s, "intent", json!({"part": part, "action": action}))
         };
         entries.push(take("b", 0, "https://linear.app/e/issue/EXA-1", "take"));
-        let r = room(&entries, &roster(), &LiveSnapshot::default(), 0);
+        let r = room(&entries, &roster(), &LiveSnapshot::default(), None, 0);
         assert_eq!(r["parts"][0]["state"], "taken");
         entries.push(take("c", 0, "exa-1", "take"));
-        let r = room(&entries, &roster(), &LiveSnapshot::default(), 0);
+        let r = room(&entries, &roster(), &LiveSnapshot::default(), None, 0);
         assert_eq!(r["parts"].as_array().unwrap().len(), 1);
         assert_eq!(r["parts"][0]["state"], "contested");
         entries.push(take("b", 1, "EXA-1", "give_back"));
         entries.push(take("c", 1, "EXA-1", "give_back"));
-        let r = room(&entries, &roster(), &LiveSnapshot::default(), 0);
+        let r = room(&entries, &roster(), &LiveSnapshot::default(), None, 0);
         assert_eq!(r["parts"][0]["state"], "given_back");
+    }
+
+    #[test]
+    fn you_is_this_device_s_member_or_null_off_the_roster() {
+        let r = room(&[], &roster(), &LiveSnapshot::default(), Some("b"), 0);
+        assert_eq!(
+            r["you"],
+            json!({"name": "ben", "device": "b", "role": "voting", "host": false, "votes": true})
+        );
+        let r = room(&[], &roster(), &LiveSnapshot::default(), Some("zz"), 0);
+        assert!(r["you"].is_null());
+        let r = room(&[], &roster(), &LiveSnapshot::default(), None, 0);
+        assert!(r["you"].is_null());
+    }
+
+    #[test]
+    fn a_part_keeps_its_decision_time_and_the_link_any_current_holder_gave() {
+        let take = |d: &str, s: u64, part: &str, action: &str, at: i64| {
+            entry(
+                d,
+                s,
+                "intent",
+                json!({"subject": {"kind": "question", "id": "root-1"},
+                       "part": part, "action": action, "at": at}),
+            )
+        };
+        let entries = vec![
+            take("b", 0, "EXA-14", "take", 500),
+            take(
+                "c",
+                0,
+                "https://linear.app/examples/issue/EXA-14",
+                "take",
+                700,
+            ),
+            take("b", 1, "EXA-14", "give_back", 900),
+        ];
+        let both = room(
+            &entries[..2],
+            &roster(),
+            &LiveSnapshot::default(),
+            None,
+            1000,
+        );
+        assert_eq!(both["parts"][0]["state"], "contested");
+        assert_eq!(
+            both["parts"][0]["part"],
+            "https://linear.app/examples/issue/EXA-14"
+        );
+        assert_eq!(both["parts"][0]["taken_at"], 500);
+        let r = room(&entries, &roster(), &LiveSnapshot::default(), None, 1000);
+        let part = &r["parts"][0];
+        assert_eq!(part["state"], "taken");
+        assert_eq!(part["holders"], json!(["cy"]));
+        assert_eq!(part["part"], "https://linear.app/examples/issue/EXA-14");
+        assert_eq!(part["scope_root"], "root-1");
+        assert_eq!(part["taken_at"], 700);
     }
 
     #[test]
@@ -706,7 +826,7 @@ mod tests {
             }],
             pointers: BTreeMap::from([("b".to_owned(), ("option table".to_owned(), 99_000))]),
         };
-        let r = room(&entries, &roster(), &live, 100_000);
+        let r = room(&entries, &roster(), &live, None, 100_000);
         let states: Vec<&str> = r["presence"]
             .as_array()
             .unwrap()
@@ -728,7 +848,7 @@ mod tests {
             "logbook",
             json!({"room": "ping", "kind": "like", "who": "ana", "at": 1}),
         ));
-        let r = room(&entries, &roster(), &LiveSnapshot::default(), 2);
+        let r = room(&entries, &roster(), &LiveSnapshot::default(), None, 2);
         assert_eq!(r["pings"][0]["by"], "ben");
     }
 }
