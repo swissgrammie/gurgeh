@@ -21,7 +21,7 @@ path = "src/main.rs"
 
 [dependencies]
 gurgeh-feed = { path = "../gurgeh-feed" }
-keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
+keyring-core = "1.1"
 gurgeh-schema = { path = "../gurgeh-schema" }
 gurgeh-reader = { path = "../gurgeh-reader" }
 gurgeh-storage = { path = "../gurgeh-storage" }
@@ -40,6 +40,15 @@ sha2 = "0.11.0"
 tempfile = "3"
 regex = "1.13.0"
 futures-util = "0.3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-native-keyring-store = "1"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+dbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust", "vendored"] }
 
 [dev-dependencies]
 wiremock = "0.6"

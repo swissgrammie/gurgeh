@@ -29,5 +29,6 @@ A red run on either workflow is the alert. Unmaintained dependencies are still r
 
 ## History
 
+- 2026-12-29: cleared RUSTSEC-2026-0724 (`zbus`, denial of service) by replacing `keyring` 3 with `keyring-core` and one store crate per platform. `keyring` 3's `crypto-rust` feature locked `zbus` 4 although Gurgeh never compiled it. RUSTSEC-2026-0374 (`basic-toml` unmaintained, build-time only) stays a warning: it comes from `age` through `i18n-config`, whose move to `toml` is [awaiting a release](https://github.com/kellpossible/cargo-i18n/issues/188).
 - 2026-12-18: temporarily ignored RUSTSEC-2026-0620 with the serial backend and stable release toolchain as mitigations; revisit by 2027-03-18 ([HEI-4](Linear HEI-4)).
 - 2026-07-13: first audit run caught RUSTSEC-2026-0185 (quinn-proto 0.11.14, high 7.5, remote memory exhaustion) + RUSTSEC-2026-0190 (anyhow unsound warning). Both fixed by `cargo update` the same day, before the gate was even wired into CI.

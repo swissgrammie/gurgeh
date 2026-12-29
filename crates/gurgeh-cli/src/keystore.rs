@@ -4,9 +4,20 @@
 
 use std::path::PathBuf;
 
+#[cfg(target_os = "macos")]
+use apple_native_keyring_store::keychain::Store as PlatformStore;
+#[cfg(all(unix, not(target_os = "macos")))]
+use dbus_secret_service_keyring_store::Store as PlatformStore;
 use gurgeh_feed::keys::{DeviceKeys, ExportedSecrets};
+use keyring_core::{api::CredentialStoreApi, Entry};
+#[cfg(windows)]
+use windows_native_keyring_store::Store as PlatformStore;
 
 const SERVICE: &str = "gurgeh-team";
+
+fn keychain_entry(team_id: &str) -> keyring_core::Result<Entry> {
+    PlatformStore::new()?.build(SERVICE, team_id, None)
+}
 
 pub trait KeyStore {
     fn load(&self, team_id: &str) -> Result<Option<DeviceKeys>, Box<dyn std::error::Error>>;
@@ -38,21 +49,21 @@ pub struct KeychainKeyStore;
 
 impl KeyStore for KeychainKeyStore {
     fn load(&self, team_id: &str) -> Result<Option<DeviceKeys>, Box<dyn std::error::Error>> {
-        let entry = keyring::Entry::new(SERVICE, team_id)?;
+        let entry = keychain_entry(team_id)?;
         match entry.get_password() {
             Ok(json) => Ok(Some(DeviceKeys::import_secrets(&serde_json::from_str::<
                 ExportedSecrets,
             >(&json)?)?)),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
             Err(e) => Err(e.into()),
         }
     }
 
     fn save(&self, team_id: &str, keys: &DeviceKeys) -> Result<(), Box<dyn std::error::Error>> {
-        let entry = keyring::Entry::new(SERVICE, team_id)?;
+        let entry = keychain_entry(team_id)?;
         match entry.get_password() {
             Ok(_) => return Err("device keys already exist for this team".into()),
-            Err(keyring::Error::NoEntry) => {}
+            Err(keyring_core::Error::NoEntry) => {}
             Err(error) => return Err(error.into()),
         }
         let json = serde_json::to_string(&keys.export_secrets())?;
